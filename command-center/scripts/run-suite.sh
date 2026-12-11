@@ -7,6 +7,7 @@ set -euo pipefail
 guard_not_production
 suite="${1:?suite}"; shift || true
 STAGE="${STAGE:-S0}"
+export PYTHONPATH="$CC_ROOT/tools${PYTHONPATH:+:$PYTHONPATH}"
 cd "$CC_ROOT"
 if [ -n "$(git -C "$CC_ROOT/.." status --porcelain --untracked-files=no -- command-center docs)$(git -C "$CC_ROOT/.." status --porcelain -- command-center)" ] && [ "${ALLOW_DIRTY:-0}" != 1 ]; then
   echo "working tree dirty: commit first (evidence must bind to an exact candidate SHA)" >&2; exit 4

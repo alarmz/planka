@@ -2,7 +2,8 @@
 SHELL := /bin/bash
 .SHELLFLAGS := -euo pipefail -c
 STAGE ?= S0
-PY := .venv/bin/python
+PY := PYTHONPATH=tools .venv/bin/python
+export PYTHONPATH := tools
 
 .PHONY: doctor bootstrap build lint test-unit test-contract test-integration env-up seed test-e2e test-fault test-security test-perf test-live evidence-verify env-down gate regression
 
