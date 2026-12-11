@@ -157,11 +157,9 @@ def _collect_pytest(b: _Builder, raw: Path, statuses: dict[str, list[str]], coun
 
 
 def _aggregate(seen: list[str]) -> str:
-    if any(s == "FAIL" for s in seen):
-        return "FAIL"
-    if "PASS" in seen and any(s != "PASS" for s in seen):
-        return "FLAKY"
-    for s in ("INFRA_ERROR", "BLOCKED", "SKIPPED"):
+    """Statuses of all testcases/attempts of one case within ONE run: the strictest wins.
+    Flakiness (same test, same candidate, different outcomes across runs) is the gate's job, not this function's."""
+    for s in ("FAIL", "INFRA_ERROR", "BLOCKED", "SKIPPED"):
         if s in seen:
             return s
     return "PASS" if seen else "NOT_RUN"
