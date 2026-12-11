@@ -215,3 +215,56 @@ def test_invalid_metadata_raises(tmp_path):
     write_logs(run)
     with pytest.raises(ValueError):
         collect.build_manifest(run, run_id="not-a-uuid", key=KEY, expected_case_ids=["B0-001"], **META)
+
+
+# --- regressions from independent review of 7ca18511 ---
+
+def test_nonzero_runner_exit_with_all_pass_is_infra_error(tmp_path):
+    run = tmp_path / "run"
+    make_playwright_raw(run / "raw")
+    write_logs(run)
+    m = collect.build_manifest(run, run_id="11111111-1111-4111-8111-11111111112a", key=KEY, expected_case_ids=["B0-001"], runner_exit=1, **META)
+    assert m["verdict"] == "INFRA_ERROR" and m["results"][0]["status"] == "INFRA_ERROR"
+
+
+def test_nonzero_exit_explained_by_blocked_keeps_blocked(tmp_path):
+    run = tmp_path / "run"
+    make_pytest_raw(run, "fail", "Failed: BLOCKED: D-01")
+    write_logs(run)
+    m = collect.build_manifest(run, run_id="11111111-1111-4111-8111-11111111112b", key=KEY, expected_case_ids=["B0-004"], runner_exit=1, **META)
+    assert m["results"][0]["status"] == "BLOCKED"
+
+
+def test_recorded_failed_assertion_downgrades_pass(tmp_path):
+    run = tmp_path / "run"
+    make_pytest_raw(run, "pass")
+    (run / "raw-terminal" / "B0-004" / "assertions.json").write_text(json.dumps(
+        [{"case_id": "B0-004", "assertion": "teardown", "ok": False}, {"case_id": "B0-004", "assertion": "x", "ok": True}]))
+    write_logs(run)
+    m = collect.build_manifest(run, run_id="11111111-1111-4111-8111-11111111112c", key=KEY, expected_case_ids=["B0-004"], **META)
+    assert m["results"][0]["status"] == "FAIL"
+
+
+def test_results_list_executed_tests(tmp_path):
+    run = tmp_path / "run"
+    make_pytest_raw(run, "pass")
+    write_logs(run)
+    m = collect.build_manifest(run, run_id="11111111-1111-4111-8111-11111111112d", key=KEY, expected_case_ids=["B0-004"], **META)
+    assert m["results"][0]["tests"] == [{"name": "test_B0_004_report", "status": "PASS"}]
+
+
+def test_playwright_results_list_test_titles(tmp_path):
+    run = tmp_path / "run"
+    make_playwright_raw(run / "raw")
+    write_logs(run)
+    m = collect.build_manifest(run, run_id="11111111-1111-4111-8111-11111111112e", key=KEY, expected_case_ids=["B0-001"], **META)
+    assert m["results"][0]["tests"] == [{"name": "B0-001 | x", "status": "PASS"}]
+
+
+def test_traces_and_videos_marked_restricted(tmp_path):
+    """Traces/videos contain the synthetic login and bearer tokens: restrict them (review of 7ca18511)."""
+    run = tmp_path / "run"
+    make_playwright_raw(run / "raw")
+    write_logs(run)
+    m = collect.build_manifest(run, run_id="11111111-1111-4111-8111-11111111112f", key=KEY, expected_case_ids=["B0-001"], **META)
+    assert {a["sensitivity"] for a in m["artifacts"] if a["type"] in ("trace", "video")} == {"restricted"}

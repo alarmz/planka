@@ -63,14 +63,8 @@ env_json() {
              chrome:$chrome, playwright:$playwright, claude_cli:$claude, codex_cli:$codex, asciinema:$asciinema}}'
 }
 
-blocking='[
- {"id":"D-01","topic":"PLANKA Community License internal-modification terms confirmed by company legal","owner":"Owner/Legal"},
- {"id":"D-02","topic":"GitLab sandbox project, company CA, token scopes, tier and branch protection for S4","owner":"Owner/GitLab admin"},
- {"id":"D-03","topic":"Per-account CLI auth/seat status and approved headless automation policy for the 8 accounts (needs admin-run probe)","owner":"Owner/Admin"},
- {"id":"D-04","topic":"LLM data-egress policy and cost budget for live profile (S6)","owner":"Owner/Security"},
- {"id":"D-05","topic":"Independent reviewer identity (codex-*) able to review this repo; protected CI runner ownership","owner":"Owner"},
- {"id":"D-06","topic":"8 agent accounts already run agentctl processes (existing Kandev system?): confirm they may be reused or need dedicated accounts","owner":"Owner/Admin"}
-]'
+# Open decisions come from the owner-maintained register (git-tracked, reviewed), not from literals in this script.
+blocking="$(jq -c '[.decisions[] | select(.status != "resolved") | {id, topic, owner}]' "$ROOT/docs/acceptance/decisions.json")"
 
 jq -n --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson env "$(env_json)" --argjson planka "$(planka_json)" \
       --argjson agents "$(agents_json)" --argjson gitlab "$(gitlab_json)" --argjson blocking "$blocking" \

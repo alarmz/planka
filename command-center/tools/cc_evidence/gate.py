@@ -30,6 +30,8 @@ class GateInputs:
     review: dict[str, Any] | None
     approvals: dict[str, bool]
     author_identities: set[str] = field(default_factory=set)
+    required_tests: dict[str, list[str]] = field(default_factory=dict)
+    spec_digest: str | None = None
     allowed_profiles: dict[str, set[str]] = field(default_factory=lambda: {"fake": {"fake"}, "sandbox": {"sandbox"}, "live": {"live"}})
 
 
@@ -48,14 +50,23 @@ def evaluate(inp: GateInputs) -> dict[str, Any]:
     # Collect results from verified runs of this exact candidate only.
     statuses: dict[str, list[str]] = {}
     ui_passes: set[str] = set()
+    passed_tests: dict[str, set[str]] = {}
+    passed_types: dict[str, set[str]] = {}
     for rd in inp.run_dirs:
         try:
             m = json.loads((rd / "manifest.json").read_text())
         except (OSError, json.JSONDecodeError):
-            evidence_errors.append(f"{rd.name}: unreadable manifest")
+            # A run without a readable manifest (crashed collector, deleted file) must not silently disappear.
+            evidence_errors.append(f"{rd.name}: run without readable manifest (crashed/incomplete run)")
             continue
         if m.get("candidate_sha") != inp.candidate_sha:
             checks.append({"name": f"run:{rd.name}", "status": "blocked", "detail": "different candidate_sha; ignored"})
+            continue
+        if m.get("stage") != inp.stage and m.get("stage") in STAGES and STAGES.index(m["stage"]) > STAGES.index(inp.stage):
+            checks.append({"name": f"run:{rd.name}", "status": "blocked", "detail": f"run stage {m.get('stage')} is later than gate stage; ignored"})
+            continue
+        if inp.spec_digest and m.get("spec_digest") != inp.spec_digest:
+            checks.append({"name": f"run:{rd.name}", "status": "blocked", "detail": "collected under a different spec digest; ignored"})
             continue
         terminal_cases = {a.get("case_id") for a in m.get("artifacts", []) if a.get("type") in ("command_log", "terminal_recording")}
         run_modes = {r["case_id"]: "terminal" if r["case_id"] in terminal_cases else modes.get(r["case_id"], "terminal") for r in m.get("results", [])}
@@ -69,8 +80,12 @@ def evaluate(inp: GateInputs) -> dict[str, Any]:
                 statuses.setdefault(cid, []).append("FAIL")
                 continue
             statuses.setdefault(cid, []).append(r["status"])
-            if r["status"] == "PASS" and run_modes.get(cid) == "ui" and not errs:
-                ui_passes.add(cid)
+            if r["status"] == "PASS" and not errs:
+                passed_tests.setdefault(cid, set()).update(t["name"] for t in r.get("tests", []) if t.get("status") == "PASS")
+                ids = set(r.get("evidence_ids", []))
+                passed_types.setdefault(cid, set()).update(a["type"] for a in m.get("artifacts", []) if a.get("id") in ids)
+                if run_modes.get(cid) == "ui":
+                    ui_passes.add(cid)
 
     missing, failed = [], []
     for c in required:
@@ -92,6 +107,15 @@ def evaluate(inp: GateInputs) -> dict[str, Any]:
             if c["mode"] == "ui" and cid not in ui_passes:
                 checks.append({"name": f"ui-evidence:{cid}", "status": "blocked", "detail": "no passing run with video/trace/screenshots"})
                 missing.append(cid)
+            need_tests = set(inp.required_tests.get(cid, []))
+            if need_tests - passed_tests.get(cid, set()):
+                checks.append({"name": f"tests:{cid}", "status": "blocked",
+                               "detail": f"registered tests not passed on candidate: {sorted(need_tests - passed_tests.get(cid, set()))}"})
+                missing.append(cid)
+            need_ev = set(c.get("required_evidence", []))
+            if need_ev - passed_types.get(cid, set()):
+                checks.append({"name": f"required-evidence:{cid}", "status": "fail", "detail": f"missing {sorted(need_ev - passed_types.get(cid, set()))}"})
+                failed.append(cid)
         elif any(s in ("FAIL", "EVIDENCE_INCOMPLETE", "FLAKY") for s in seen):
             checks.append({"name": f"case:{cid}", "status": "fail", "detail": ",".join(seen)})
             failed.append(cid)
@@ -105,6 +129,9 @@ def evaluate(inp: GateInputs) -> dict[str, Any]:
     review_id = None
     if rv is None:
         checks.append({"name": "review", "status": "blocked", "detail": "no independent review recorded"})
+    elif not all(isinstance(rv.get(k), str) and rv.get(k) for k in ("review_id", "author", "reviewer", "candidate_sha", "verdict")):
+        review_id = rv.get("review_id") if isinstance(rv.get("review_id"), str) else None
+        checks.append({"name": "review", "status": "blocked", "detail": "review record incomplete (needs review_id/author/reviewer/candidate_sha/verdict)"})
     else:
         review_id = rv.get("review_id")
         if rv.get("reviewer") in inp.author_identities or rv.get("reviewer") == rv.get("author"):
@@ -122,6 +149,8 @@ def evaluate(inp: GateInputs) -> dict[str, Any]:
 
     if missing:
         checks.append({"name": "coverage", "status": "blocked", "detail": f"missing {sorted(missing)}"})
+    if not required:
+        checks.append({"name": "required-cases", "status": "blocked", "detail": "stage has zero required cases; refusing vacuous GO"})
 
     statuses_all = {c["status"] for c in checks}
     verdict = "NO-GO" if "fail" in statuses_all or failed else "BLOCKED" if "blocked" in statuses_all else "GO"

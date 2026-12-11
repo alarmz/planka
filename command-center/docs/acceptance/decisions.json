@@ -1,0 +1,11 @@
+{
+  "_note": "Owner decision register (Phase 0). Only the Owner changes status to \"resolved\" (with by/date/ref) via a reviewed commit; doctor and B0-004 read this file. Agents must not edit it.",
+  "decisions": [
+    {"id": "D-01", "topic": "PLANKA Community License internal-modification terms confirmed by company legal", "owner": "Owner/Legal", "status": "open"},
+    {"id": "D-02", "topic": "GitLab sandbox project, company CA, token scopes, tier and branch protection for S4", "owner": "Owner/GitLab admin", "status": "open"},
+    {"id": "D-03", "topic": "Per-account CLI auth/seat status and approved headless automation policy for the 8 accounts (needs admin-run probe)", "owner": "Owner/Admin", "status": "open"},
+    {"id": "D-04", "topic": "LLM data-egress policy and cost budget for live profile (S6)", "owner": "Owner/Security", "status": "open"},
+    {"id": "D-05", "topic": "Independent reviewer identity (codex-*) and protected CI verifier holding the signing key", "owner": "Owner", "status": "open"},
+    {"id": "D-06", "topic": "8 agent accounts already run agentctl processes (existing Kandev system?): share or create dedicated accounts", "owner": "Owner/Admin", "status": "open"}
+  ]
+}

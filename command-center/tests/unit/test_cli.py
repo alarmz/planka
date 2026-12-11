@@ -58,8 +58,12 @@ def test_verify_detects_tamper(isolated):
 
 
 def test_gate_exit_codes(isolated, monkeypatch):
-    monkeypatch.setattr(cli, "catalog", lambda: [{"case_id": "B0-001", "stage": "S0", "mode": "ui", "required": True, "profile": "fake"}])
+    ui_ev = ["video", "trace", "final_screenshot", "checkpoint_screenshot", "assertion_result", "service_log"]
+    monkeypatch.setattr(cli, "catalog", lambda: [{"case_id": "B0-001", "stage": "S0", "mode": "ui", "required": True, "profile": "fake",
+                                                  "required_evidence": ui_ev}])
     monkeypatch.setattr(cli, "registry", lambda: {"B0-001": "tests/e2e/baseline/B0-001.spec.ts"})
+    monkeypatch.setattr(cli, "required_tests", lambda: {"B0-001": ["B0-001 | x"]})
+    monkeypatch.setattr(cli, "spec_digest", lambda: "c" * 64)
     run = isolated / "artifacts" / "S0" / CAND / "11111111-1111-4111-8111-111111111123"
     make_playwright_raw(run / "raw")
     write_logs(run)
@@ -76,3 +80,16 @@ def test_gate_exit_codes(isolated, monkeypatch):
     assert cli.main(["gate", "--stage", "S0", "--candidate", CAND, "--authors", "claude-ai01"]) == 1
     assert list((isolated / "artifacts" / "S0" / CAND).glob("gate-*.json"))
     assert KEY  # fixture key unused here; CLI uses its own isolated key
+
+
+
+def test_approval_values_must_be_literal_true(isolated, monkeypatch):
+    (isolated / "docs" / "acceptance" / "approvals.json").write_text(json.dumps(
+        {"license": {"approved": "false"}, "security_plan": {"approved": 1}, "contracts_freeze": {"approved": True}}))
+    assert cli.load_approvals() == {"license": False, "security_plan": False, "contracts_freeze": True}
+
+
+def test_registry_required_tests_loaded():
+    rt = cli.required_tests()
+    assert rt["B0-004"] == ["test_B0_004_report_contents_and_redaction", "test_B0_004_no_unresolved_blocking_decisions"]
+    assert set(rt["B0-003"]) == {"B0-003 | positive control", "test_B0_003_negative_control_fails_and_gate_rejects"}

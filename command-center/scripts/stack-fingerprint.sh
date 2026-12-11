@@ -13,4 +13,7 @@ select 'count.comment',count(*)::text from comment union all
 select 'count.user_account',count(*)::text from user_account union all
 select 'count.board_membership',count(*)::text from board_membership union all
 select 'digest.cards',md5(coalesce(string_agg(id::text||':'||list_id::text||':'||name, ',' order by id),'')) from card" | tr '|' ' '
-docker run --rm -v "${stack}_planka-data:/d:ro" "$PGIMG" sh -c 'cd /d && find . -type f -print0 | sort -z | xargs -0 -r sha256sum' | sha256sum | awk '{print "digest.files", $1}'
+docker volume inspect "${stack}_planka-data" >/dev/null  # fail instead of silently creating an empty volume
+files="$(docker run --rm -v "${stack}_planka-data:/d:ro" "$PGIMG" sh -c 'cd /d && find . -type f -print0 | sort -z | xargs -0 -r sha256sum')"
+echo "count.files $(printf '%s' "$files" | grep -c . || true)"
+printf '%s\n' "$files" | sha256sum | awk '{print "digest.files", $1}'

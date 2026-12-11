@@ -16,7 +16,11 @@ SHA="$(git rev-parse HEAD)"
 RUN_ID="${RUN_ID:-$(cat /proc/sys/kernel/random/uuid)}"
 case "$suite" in negative) BUCKET="$STAGE-negative-control" ;; *) BUCKET="$STAGE" ;; esac
 [ "${ALLOW_DIRTY:-0}" = 1 ] && BUCKET="dev-dirty"
+# Any extra runner arguments (-k, file filters, --grep...) may select a subset of tests: never gate-eligible.
+[ "$#" -gt 0 ] && BUCKET="dev-partial"
 RUN_DIR="$CC_ROOT/artifacts/command-center/$BUCKET/$SHA/$RUN_ID"
+# Run IDs are never reused: refuse to write into an existing run directory (SPEC §9.4).
+[ -e "$RUN_DIR" ] && { echo "run directory already exists: $RUN_DIR" >&2; exit 5; }
 mkdir -p "$RUN_DIR"/{app-logs,terminal,build}
 load_env
 STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -63,7 +67,7 @@ extra=()
 [ "$suite" = contract ] && extra+=(--case-override B0-006 --terminal)
 [ "$suite" = terminal ] && extra+=(--terminal)
 .venv/bin/python -m cc_evidence.cli collect --run-dir "$RUN_DIR" --stage "$STAGE" --expected "${CASES:-}" \
-  --env-digest "$ENV_DIGEST" --command-ref "run-suite.sh $suite" --started-at "$STARTED" --finished-at "$FINISHED" "${extra[@]}" \
+  --env-digest "$ENV_DIGEST" --command-ref "run-suite.sh $suite $*" --started-at "$STARTED" --finished-at "$FINISHED" --runner-exit "$rc" "${extra[@]}" \
   | tee "$RUN_DIR/collect.out"
 echo "RUN_DIR=$RUN_DIR"
 echo "RUNNER_EXIT=$rc"

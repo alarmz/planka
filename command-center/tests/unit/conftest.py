@@ -16,7 +16,7 @@ SPEC = "c" * 64
 KEY = b"unit-test-verifier-key"
 
 UI_TYPES = ["video", "trace", "final_screenshot", "checkpoint_screenshot", "assertion_result", "service_log"]
-TERM_TYPES = ["command_log", "assertion_result", "service_log"]
+TERM_TYPES = ["terminal_recording", "command_log", "assertion_result", "service_log"]
 
 
 def _video(path: Path) -> None:
@@ -25,7 +25,7 @@ def _video(path: Path) -> None:
 
 
 def write_artifact(run_dir: Path, case_id: str, typ: str, idx: int = 0) -> dict:
-    ext = {"video": "webm", "trace": "zip", "final_screenshot": "png", "checkpoint_screenshot": "png"}.get(typ, "json")
+    ext = {"video": "webm", "trace": "zip", "final_screenshot": "png", "checkpoint_screenshot": "png", "terminal_recording": "typescript"}.get(typ, "json")
     rel = f"e2e/{case_id}/0/{typ}-{idx}.{ext}"
     p = run_dir / rel
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -61,7 +61,7 @@ def make_run(tmp_path: Path):
                 artifacts.append(a)
                 ids.append(a["id"])
             results.append({"case_id": cid, "revision": 1, "status": status, "attempt": 0, "duration_ms": 10,
-                            "assertions_count": 3, "evidence_ids": ids})
+                            "assertions_count": 3, "evidence_ids": ids, "tests": [{"name": f"{cid}-t", "status": status}]})
         m = {"schema_version": 1, "run_id": run_id, "project_id": "command-center", "task_id": None, "stage": stage,
              "profile": "fake", "spec_digest": SPEC, "commit_sha": candidate, "candidate_sha": candidate, "target_sha": None,
              "env_digest": "d" * 64, "started_at": "2026-12-11T00:00:00Z", "finished_at": "2026-12-11T00:01:00Z",

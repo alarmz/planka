@@ -50,12 +50,23 @@ def registry() -> dict[str, str]:
     return {e["case_id"]: e["executable_path"] for e in json.loads(REGISTRY.read_text())["entries"]}
 
 
+def required_tests() -> dict[str, list[str]]:
+    return {e["case_id"]: list(e["test_nodes"]) for e in json.loads(REGISTRY.read_text())["entries"]}
+
+
+def load_approvals() -> dict[str, bool]:
+    """Owner approvals; only a literal JSON true counts ("false", 1, "yes" do not)."""
+    f = CC_ROOT / "docs" / "acceptance" / "approvals.json"
+    data = json.loads(f.read_text()) if f.exists() else {}
+    return {k: isinstance(v, dict) and v.get("approved") is True for k, v in data.items()}
+
+
 def cmd_collect(a: argparse.Namespace) -> int:
     run_dir = Path(a.run_dir)
     sha = a.candidate or _git("rev-parse", "HEAD")
     m = collect.build_manifest(
         run_dir, run_id=run_dir.name, key=verifier_key(), expected_case_ids=[c for c in a.expected.split(",") if c],
-        terminal_case_override=a.case_override, project_id="command-center", stage=a.stage, profile=a.profile,
+        terminal_case_override=a.case_override, runner_exit=a.runner_exit, project_id="command-center", stage=a.stage, profile=a.profile,
         spec_digest=spec_digest(), commit_sha=sha, candidate_sha=sha, target_sha=None, env_digest=a.env_digest,
         runner_identity=os.environ.get("USER", "unknown"), verifier_identity="cc-verifier-s0 (same identity; ADR-0006)",
         command_ref=a.command_ref, started_at=a.started_at, finished_at=a.finished_at)
@@ -74,13 +85,12 @@ def cmd_verify(a: argparse.Namespace) -> int:
 
 def cmd_gate(a: argparse.Namespace) -> int:
     sha = a.candidate or _git("rev-parse", "HEAD")
-    runs = sorted(p.parent for st in gate.STAGES for p in (ARTIFACTS / st / sha).glob("*/manifest.json"))
+    # every run directory, with or without manifest: crashed runs must surface (review of 7ca18511)
+    runs = sorted(d for st in gate.STAGES if (ARTIFACTS / st / sha).is_dir() for d in (ARTIFACTS / st / sha).iterdir() if d.is_dir())
     review_file = CC_ROOT / "docs" / "acceptance" / "reviews" / f"{sha}.json"
-    approvals_file = CC_ROOT / "docs" / "acceptance" / "approvals.json"
-    approvals = json.loads(approvals_file.read_text()) if approvals_file.exists() else {}
     inp = gate.GateInputs(stage=a.stage, candidate_sha=sha, catalog=catalog(), registry=registry(), run_dirs=runs, key=verifier_key(),
                           review=json.loads(review_file.read_text()) if review_file.exists() else None,
-                          approvals={k: bool(v.get("approved")) for k, v in approvals.items()},
+                          approvals=load_approvals(), required_tests=required_tests(), spec_digest=spec_digest(),
                           author_identities=set(a.authors.split(",")) if a.authors else set())
     result = gate.evaluate(inp)
     out = ARTIFACTS / a.stage / sha / f"gate-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}.json"
@@ -105,6 +115,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--candidate")
     c.add_argument("--case-override")
     c.add_argument("--terminal", action="store_true")
+    c.add_argument("--runner-exit", type=int, default=0)
     c.set_defaults(fn=cmd_collect)
     v = sub.add_parser("verify")
     v.add_argument("--run-dir", required=True)

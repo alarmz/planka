@@ -11,7 +11,8 @@ export CC_PLANKA_PORT="${CC_PLANKA_PORT:-47100}"
 
 # Refuse anything that looks like a production target (SPEC §9.4).
 guard_not_production() {
-  case "$CC_STACK_NAME" in *prod*|planka|kandev*|paperclip*|archon*) echo "refusing stack name $CC_STACK_NAME" >&2; exit 3;; esac
+  # Allowlist (not denylist): only Command Center test stacks named ccs<digit>[a-z0-9]* may be touched.
+  [[ "$CC_STACK_NAME" =~ ^ccs[0-9][a-z0-9]*$ ]] || { echo "refusing stack name $CC_STACK_NAME (allowlist ^ccs[0-9][a-z0-9]*$)" >&2; exit 3; }
   case "$CC_PLANKA_PORT" in 47[0-9][0-9][0-9]) ;; *) echo "port $CC_PLANKA_PORT outside reserved test range 47000-47999" >&2; exit 3;; esac
 }
 load_env() { [ -f "$ENV_FILE" ] || { echo "missing $ENV_FILE; run scripts/env-up.sh" >&2; exit 2; }; set -a; . "$ENV_FILE"; set +a; }

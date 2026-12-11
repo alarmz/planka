@@ -60,7 +60,7 @@ def _iter_specs(node: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _collect_playwright(b: _Builder, raw: Path, statuses: dict[str, list[str]], counts: dict[str, int], durations: dict[str, int],
-                        attempts: dict[str, int]) -> None:
+                        attempts: dict[str, int], tests: dict[str, list[dict[str, str]]], failed_asserts: set[str]) -> None:
     results_file = raw / "results.json"
     if not results_file.is_file():
         return
@@ -77,7 +77,9 @@ def _collect_playwright(b: _Builder, raw: Path, statuses: dict[str, list[str]], 
             for res in test.get("results", []):
                 retry = int(res.get("retry", 0))
                 base = b.run_dir / "e2e" / cid / str(retry)
-                statuses.setdefault(cid, []).append(PW_STATUS.get(res.get("status", ""), "INFRA_ERROR"))
+                st = PW_STATUS.get(res.get("status", ""), "INFRA_ERROR")
+                statuses.setdefault(cid, []).append(st)
+                tests.setdefault(cid, []).append({"name": spec.get("title", "?"), "status": st})
                 durations[cid] = durations.get(cid, 0) + int(res.get("duration", 0))
                 attempts[cid] = max(attempts.get(cid, 0), retry)
                 step = 0
@@ -86,10 +88,11 @@ def _collect_playwright(b: _Builder, raw: Path, statuses: dict[str, list[str]], 
                     src: Path | bytes | None = Path(att["path"]) if att.get("path") else (base64.b64decode(att["body"]) if att.get("body") else None)
                     if src is None or (isinstance(src, Path) and not src.is_file()):
                         continue
+                    # traces/videos contain the synthetic login and bearer tokens -> restricted (review of 7ca18511)
                     if name == "video":
-                        b.add("video", cid, b.place(src, base / "video.webm"))
+                        b.add("video", cid, b.place(src, base / "video.webm"), sensitivity="restricted")
                     elif name == "trace":
-                        b.add("trace", cid, b.place(src, base / "trace.zip"))
+                        b.add("trace", cid, b.place(src, base / "trace.zip"), sensitivity="restricted")
                     elif name == "screenshot" and ctype == "image/png":
                         b.add("final_screenshot", cid, b.place(src, base / "final.png"))
                     elif name.startswith("checkpoint-") and ctype == "image/png":
@@ -103,6 +106,8 @@ def _collect_playwright(b: _Builder, raw: Path, statuses: dict[str, list[str]], 
                 if af:
                     d = json.loads(af.read_text())
                     counts[cid] = counts.get(cid, 0) + len(d.get("assertions", []))
+                    if any(a.get("ok") is False for a in d.get("assertions", [])):
+                        failed_asserts.add(cid)
                     b.add("assertion_result", cid, b.place(af, base / "result.json"))
     for name, typ in (("junit.xml", "junit"), ("results.json", "results_json")):
         if (raw / name).is_file():
@@ -112,7 +117,10 @@ def _collect_playwright(b: _Builder, raw: Path, statuses: dict[str, list[str]], 
 
 
 def _collect_pytest(b: _Builder, raw: Path, statuses: dict[str, list[str]], counts: dict[str, int], durations: dict[str, int],
-                    case_override: str | None = None) -> list[str]:
+                    case_override: str | None = None, suite_ref: str = "", tests: dict[str, list[dict[str, str]]] | None = None,
+                    failed_asserts: set[str] | None = None) -> list[str]:
+    tests = tests if tests is not None else {}
+    failed_asserts = failed_asserts if failed_asserts is not None else set()
     junit = raw / "junit.xml"
     seen: list[str] = []
     if not junit.is_file():
@@ -130,19 +138,28 @@ def _collect_pytest(b: _Builder, raw: Path, statuses: dict[str, list[str]], coun
         durations[cid] = durations.get(cid, 0) + int(float(tc.get("time", "0")) * 1000)
         fails = [e for e in tc if e.tag in ("failure", "error")]
         if any(e.tag == "skipped" for e in tc):
-            statuses.setdefault(cid, []).append("SKIPPED")
+            st = "SKIPPED"
         elif not fails:
-            statuses.setdefault(cid, []).append("PASS")
+            st = "PASS"
         elif all(BLOCKED_MSG.match(e.get("message") or "") for e in fails):
-            statuses.setdefault(cid, []).append("BLOCKED")
+            st = "BLOCKED"
         else:
-            statuses.setdefault(cid, []).append("FAIL")
+            st = "FAIL"
+        statuses.setdefault(cid, []).append(st)
+        if not m and case_override:
+            continue  # suite-level case: individual names are not registry nodes; summarised below
+        tests.setdefault(cid, []).append({"name": tc.get("name", "?"), "status": st})
     b.add("junit", None, junit)
     term = b.run_dir / "terminal"
     for cid in seen:
         af = raw / cid / "assertions.json"
+        if case_override == cid and not af.is_file():
+            tests.setdefault(cid, []).append({"name": f"@suite:{suite_ref}", "status": _aggregate(statuses.get(cid, []))})
         if af.is_file():
-            counts[cid] = len(json.loads(af.read_text()))
+            recs = json.loads(af.read_text())
+            counts[cid] = len(recs)
+            if any(r.get("ok") is False for r in recs):
+                failed_asserts.add(cid)
         elif case_override == cid:  # suite mapped wholesale to one case: each passing testcase is >= 1 assertion
             counts[cid] = sum(1 for _ in ET.parse(junit).getroot().iter("testcase"))  # noqa: S314
             af.parent.mkdir(parents=True, exist_ok=True)
@@ -166,14 +183,16 @@ def _aggregate(seen: list[str]) -> str:
 
 
 def build_manifest(run_dir: Path, *, run_id: str, key: bytes, expected_case_ids: list[str], terminal_case_override: str | None = None,
-                   **meta: Any) -> dict[str, Any]:
+                   suite_ref: str = "tests/contract", runner_exit: int = 0, **meta: Any) -> dict[str, Any]:
     b = _Builder(run_dir)
     statuses: dict[str, list[str]] = {}
     counts: dict[str, int] = {}
     durations: dict[str, int] = {}
     attempts: dict[str, int] = {}
-    _collect_playwright(b, run_dir / "raw", statuses, counts, durations, attempts)
-    terminal_cases = _collect_pytest(b, run_dir / "raw-terminal", statuses, counts, durations, terminal_case_override)
+    tests: dict[str, list[dict[str, str]]] = {}
+    failed_asserts: set[str] = set()
+    _collect_playwright(b, run_dir / "raw", statuses, counts, durations, attempts, tests, failed_asserts)
+    terminal_cases = _collect_pytest(b, run_dir / "raw-terminal", statuses, counts, durations, terminal_case_override, suite_ref, tests, failed_asserts)
 
     logs = sorted((run_dir / "app-logs").glob("*.log")) if (run_dir / "app-logs").is_dir() else []
     for cid in statuses:
@@ -186,10 +205,19 @@ def build_manifest(run_dir: Path, *, run_id: str, key: bytes, expected_case_ids:
         status = _aggregate(statuses.get(cid, []))
         mode = "terminal" if cid in terminal_cases else "ui"
         present = {types_by_id[i] for i in b.by_case.get(cid, [])}
+        if status == "PASS" and cid in failed_asserts:
+            status = "FAIL"  # a recorded assertion failed even though the runner reported pass
         if status == "PASS" and any(t not in present for t in REQUIRED[mode]):
             status = "EVIDENCE_INCOMPLETE"
         results.append({"case_id": cid, "revision": 1, "status": status, "attempt": attempts.get(cid, 0),
-                        "duration_ms": durations.get(cid, 0), "assertions_count": counts.get(cid, 0), "evidence_ids": b.by_case.get(cid, [])})
+                        "duration_ms": durations.get(cid, 0), "assertions_count": counts.get(cid, 0), "evidence_ids": b.by_case.get(cid, []),
+                        "tests": tests.get(cid, [])})
+
+    # Runner exit code must agree with results (SPEC §10): non-zero exit not explained by a FAIL/BLOCKED/... result = INFRA_ERROR.
+    if runner_exit != 0 and all(r["status"] in ("PASS", "NOT_RUN") for r in results):
+        for r in results:
+            if r["status"] == "PASS":
+                r["status"] = "INFRA_ERROR"
 
     st = {r["status"] for r in results}
     verdict = next((v for v in VERDICT_ORDER if v in st), None)

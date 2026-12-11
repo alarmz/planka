@@ -5,6 +5,8 @@ import path from 'node:path';
 import { test, expect, checkpoint, uiLogin, PlankaApi, seedBoardWithCardAndAttachment } from '../support/fixtures';
 
 const ROOT = path.resolve(__dirname, '../../..');
+const startedAt = () => ['planka', 'postgres'].map((s) =>
+  execFileSync('docker', ['inspect', '-f', '{{.State.StartedAt}}', `${process.env.CC_STACK_NAME ?? 'ccs0'}-${s}-1`], { encoding: 'utf8' }).trim());
 const fingerprint = () => execFileSync('bash', [path.join(ROOT, 'scripts/stack-fingerprint.sh'), process.env.CC_STACK_NAME ?? 'ccs0'], { encoding: 'utf8' });
 
 test('B0-002 | 原生看板重啟', {
@@ -21,8 +23,12 @@ test('B0-002 | 原生看板重啟', {
   await expect(page.getByText(`${label} 卡片`)).toBeVisible();
   await checkpoint(page, info, '01-before-restart');
   const before = fingerprint();
+  const startedBefore = startedAt();
 
   execFileSync('bash', [path.join(ROOT, 'scripts/stack-restart.sh')], { stdio: 'inherit', timeout: 280_000 });
+  const startedAfter = startedAt();
+  expect(startedAfter[0], 'planka container really restarted').not.toBe(startedBefore[0]);
+  expect(startedAfter[1], 'postgres container really restarted').not.toBe(startedBefore[1]);
 
   // Session survives or re-login is required; either way the user must get back in through the real form.
   await page.context().clearCookies();

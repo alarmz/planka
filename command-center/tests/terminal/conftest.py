@@ -28,10 +28,13 @@ def record(request):
 
     def _rec(case_id: str, name: str, ok: bool, detail: object = None) -> bool:
         items.append({"case_id": case_id, "assertion": name, "ok": bool(ok), "detail": detail})
+        # Append (never overwrite): several tests of one case share the file (review of 7ca18511).
         d = out / case_id
         d.mkdir(parents=True, exist_ok=True)
-        (d / "assertions.json").write_text(json.dumps(
-            [i for i in items if i["case_id"] == case_id], ensure_ascii=False, indent=2))
+        f = d / "assertions.json"
+        existing = json.loads(f.read_text()) if f.exists() else []
+        existing.append({**items[-1], "test": request.node.name})
+        f.write_text(json.dumps(existing, ensure_ascii=False, indent=2))
         return bool(ok)
 
     yield _rec

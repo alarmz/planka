@@ -17,7 +17,7 @@ from . import manifest as mf
 
 REQUIRED = {
     "ui": ("video", "trace", "final_screenshot", "checkpoint_screenshot", "assertion_result", "service_log"),
-    "terminal": ("command_log", "assertion_result", "service_log"),
+    "terminal": ("terminal_recording", "command_log", "assertion_result", "service_log"),
 }
 MAGIC = {"final_screenshot": b"\x89PNG", "checkpoint_screenshot": b"\x89PNG", "trace": b"PK\x03\x04"}
 

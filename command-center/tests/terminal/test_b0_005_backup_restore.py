@@ -20,6 +20,7 @@ def test_B0_005_backup_restore_roundtrip(record):
     c = "B0-005"
     src = _fp(os.environ.get("CC_STACK_NAME", "ccs0"))
     assert record(c, "source has seeded cards and attachments", int(src["count.card"]) > 0 and int(src["count.attachment"]) > 0, src)
+    assert record(c, "attachment volume has files (digest not vacuous)", int(src["count.files"]) > 0, src["count.files"])
     with tempfile.TemporaryDirectory(dir=ROOT / ".state") as tmp:
         b = run(["bash", "scripts/backup.sh", tmp])
         assert record(c, "backup exit 0", b.returncode == 0, b.stderr[-2000:])
@@ -39,4 +40,4 @@ def test_B0_005_backup_restore_roundtrip(record):
         finally:
             env = {**os.environ, "CC_STACK_NAME": RESTORE_STACK, "CC_PLANKA_PORT": RESTORE_PORT, "CC_STATE_DIR": str(ROOT / ".state"), "PURGE": "1"}
             d = run(["bash", "-c", f'. scripts/lib.sh; ENV_FILE=.state/{RESTORE_STACK}.env; dc down -v'], env=env)
-            record(c, "restored stack torn down", d.returncode == 0, d.stderr[-500:])
+            assert record(c, "restored stack torn down", d.returncode == 0, d.stderr[-500:])
