@@ -1,0 +1,244 @@
+"""`python -m cc_engine.admin <sub>` (ADR-0010 §2): host-side administration of the isolated stack. One JSON line on stdout.
+
+Secrets never go to stdout: runner tokens are written to a 0600 file, the Planka service API key into the 0600 env file.
+Runs with the Engine owner DSN (CC_ENGINE_DB_DSN) and, for Planka setup, the stack's synthetic admin (CC_ADMIN_*).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import secrets
+import sys
+from pathlib import Path
+from typing import Any
+
+from cc_engine import auth
+from cc_engine.adapters.planka.client import Planka, PlankaError, admin_login
+from cc_engine.db import migrate
+from cc_engine.db.conn import must, tx
+from cc_engine.domain import service
+from cc_engine.scheduler.claim import token_hash
+
+UNIX_USERS = {f"{p}-{s}" for p in ("claude", "codex") for s in ("ai01", "ai02", "mis", "alarmchang")}  # contract Agent.unix_user
+SERVICE_USERNAME = "cc_engine_svc"
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def out(obj: dict[str, Any]) -> int:
+    print(json.dumps(obj))
+    return 0
+
+
+def dsn() -> str:
+    return os.environ["CC_ENGINE_DB_DSN"]
+
+
+def env_file() -> Path:
+    return Path(os.environ.get("CC_ENV_FILE", ROOT / ".state" / "s1.env"))
+
+
+def set_env_key(key: str, value: str) -> None:
+    """Replace or append KEY=value in the 0600 stack env file (never printed)."""
+    f = env_file()
+    lines = [ln for ln in f.read_text().splitlines() if not ln.startswith(f"{key}=")] if f.exists() else []
+    lines.append(f"{key}={value}")
+    f.write_text("\n".join(lines) + "\n")
+    f.chmod(0o600)
+
+
+# ---------------------------------------------------------------- Planka admin session (cached; 10 logins/60 s limit)
+def planka_url() -> str:
+    return os.environ.get("CC_PLANKA_URL") or f"http://127.0.0.1:{os.environ['CC_PLANKA_PORT']}"
+
+
+def planka_admin() -> Planka:
+    cache = ROOT / ".state" / f"{os.environ['CC_STACK_NAME']}.planka-admin-token"  # shared with the test kits, 0600
+    if cache.exists():
+        p = Planka(planka_url(), bearer=cache.read_text().strip())
+        try:
+            p.me()
+            return p
+        except PlankaError:
+            pass
+    tok = admin_login(planka_url(), os.environ["CC_ADMIN_EMAIL"], os.environ["CC_ADMIN_PASSWORD"])
+    cache.touch(mode=0o600)
+    cache.write_text(tok)
+    return Planka(planka_url(), bearer=tok)
+
+
+# ---------------------------------------------------------------- subcommands
+def cmd_migrate(_: argparse.Namespace) -> int:
+    migrate.upgrade(dsn())
+    return out({"migrated": True})
+
+
+def cmd_ensure_user(a: argparse.Namespace) -> int:
+    pw = os.environ.get(a.password_env, "")
+    if len(pw) < 12:
+        print(f"{a.password_env} missing or shorter than 12 chars", file=sys.stderr)
+        return 2
+    with tx(dsn()) as conn:
+        r = conn.execute("""insert into engine.users (username, password_hash) values (%s, %s)
+                            on conflict (username) do update set password_hash = excluded.password_hash returning id""",
+                         [a.username, auth.hash_password(pw)]).fetchone()
+    r = must(r)
+    return out({"user_id": str(r["id"])})
+
+
+def cmd_bootstrap_planka(a: argparse.Namespace) -> int:
+    """Service user (boardUser) + its API key (into the env file) + the webhook pointing at the Engine."""
+    pk = planka_admin()
+    users = pk.req("GET", "/api/users")["items"]
+    svc = next((u for u in users if u["username"] == SERVICE_USERNAME), None)
+    if svc is None:
+        svc = pk.req("POST", "/api/users", {"email": f"{SERVICE_USERNAME}@cc-test.invalid", "password": secrets.token_urlsafe(24) + "Aa1!",
+                                            "name": "Command Center Engine", "username": SERVICE_USERNAME, "role": "boardUser"})["item"]
+    if not os.environ.get("CC_PLANKA_SERVICE_API_KEY") or a.rotate:
+        key = pk.req("POST", f"/api/users/{svc['id']}/api-key")["included"]["apiKey"]
+        set_env_key("CC_PLANKA_SERVICE_API_KEY", key)
+    set_env_key("CC_PLANKA_SERVICE_USER_ID", str(svc["id"]))
+    hooks = pk.req("GET", "/api/webhooks")["items"]
+    if not any(h.get("name") == "cc-engine" for h in hooks):
+        pk.req("POST", "/api/webhooks", {"name": "cc-engine", "url": a.webhook_url, "accessToken": os.environ["CC_WEBHOOK_TOKEN"]})
+    return out({"service_user_id": str(svc["id"]), "webhook": "cc-engine"})
+
+
+def cmd_bind_board(a: argparse.Namespace) -> int:
+    mapping = json.loads(a.list_mapping)
+    ids_ok = all(isinstance(v, str) and re.fullmatch(r"\d{1,30}", v) for v in mapping.values())
+    if set(mapping) != {"backlog", "ready", "running", "review", "done"} or not ids_ok:
+        print("list-mapping must map backlog/ready/running/review/done to Planka list ids", file=sys.stderr)
+        return 2
+    pk = planka_admin()
+    board = pk.board(a.planka_board_id)
+    board_lists = {lst["id"] for lst in board["included"]["lists"]}
+    if not set(mapping.values()) <= board_lists:
+        print("list-mapping refers to lists outside the board", file=sys.stderr)
+        return 2
+    svc_id = os.environ.get("CC_PLANKA_SERVICE_USER_ID")
+    if not svc_id:
+        print("run bootstrap-planka first", file=sys.stderr)
+        return 2
+    members = {m["userId"] for m in board["included"].get("boardMemberships", [])}
+    if svc_id not in members:
+        pk.req("POST", f"/api/boards/{a.planka_board_id}/board-memberships", {"userId": svc_id, "role": "editor"})
+    with tx(dsn()) as conn:
+        existing = conn.execute("select id, project_id from engine.board_bindings where board_id = %s", [a.planka_board_id]).fetchone()
+        if existing:
+            return out({"project_id": str(existing["project_id"]), "binding_id": str(existing["id"])})
+        p = conn.execute("insert into engine.projects (name, planka_project_id) values (%s, %s) returning id",
+                         [board["item"]["name"], board["item"]["projectId"]]).fetchone()
+        p = must(p)
+        b = conn.execute("insert into engine.board_bindings (project_id, board_id, list_mapping) values (%s, %s, %s) returning id",
+                         [p["id"], a.planka_board_id, json.dumps(mapping)]).fetchone()
+        b = must(b)
+        service.audit(conn, "admin", "board.bind", f"board:{a.planka_board_id}", "ok", None)
+    return out({"project_id": str(p["id"]), "binding_id": str(b["id"])})
+
+
+def cmd_register_agent(a: argparse.Namespace) -> int:
+    if a.unix_user not in UNIX_USERS:
+        print(f"unix user must be one of the eight agent accounts: {sorted(UNIX_USERS)}", file=sys.stderr)
+        return 2
+    with tx(dsn()) as conn:
+        known = {str(r["id"]) for r in conn.execute("select id from engine.projects where id = any(%s::uuid[])", [a.project_id]).fetchall()}
+    if known != set(a.project_id):
+        print("unknown --project-id", file=sys.stderr)
+        return 2
+    token = secrets.token_urlsafe(32)
+    path = Path(a.token_out)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(token + "\n")
+    path.chmod(0o600)
+    with tx(dsn()) as conn:
+        r = conn.execute("""insert into engine.agents (unix_user, provider, capabilities, token_hash, state, heartbeat_at)
+                            values (%s, %s, %s, %s, 'idle', now()) returning id""",
+                         [a.unix_user, a.provider, sorted(set(a.capability)), token_hash(token)]).fetchone()
+        r = must(r)
+        for pid in sorted(set(a.project_id)):
+            conn.execute("insert into engine.agent_projects (agent_id, project_id) values (%s, %s)", [r["id"], pid])
+        service.audit(conn, "admin", "agent.register", f"agent:{r['id']}", "ok", None)
+    return out({"agent_id": str(r["id"])})
+
+
+def cmd_agent_state(a: argparse.Namespace) -> int:
+    with tx(dsn()) as conn:
+        r = conn.execute("update engine.agents set state = %s where id = %s returning id", [a.state, a.agent_id]).fetchone()
+    if r is None:
+        print("agent not found", file=sys.stderr)
+        return 2
+    return out({"agent_id": a.agent_id, "state": a.state})
+
+
+def cmd_grant(a: argparse.Namespace) -> int:
+    with tx(dsn()) as conn:
+        u = conn.execute("select id from engine.users where username = %s", [a.username]).fetchone()
+        p = conn.execute("select id from engine.projects where id = %s", [a.project_id]).fetchone()
+        if not u or not p:
+            print("unknown user or project", file=sys.stderr)
+            return 2
+        conn.execute("""insert into engine.project_grants (user_id, project_id, role) values (%s, %s, %s)
+                        on conflict (user_id, project_id) do update set role = excluded.role""", [u["id"], p["id"], a.role])
+        service.audit(conn, "admin", "project.grant", f"project:{a.project_id}", f"{a.username}:{a.role}", None)
+    return out({"granted": True})
+
+
+def cmd_import_run(a: argparse.Namespace) -> int:
+    from cc_engine.evidence.importer import import_run
+
+    try:
+        run_id = import_run(dsn(), Path(a.run_dir), a.project_id, a.task_id)
+    except ValueError as e:
+        print(f"import refused: {e}", file=sys.stderr)
+        return 3
+    return out({"run_id": run_id})
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="cc_engine.admin")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("migrate").set_defaults(fn=cmd_migrate)
+    s = sub.add_parser("ensure-user")
+    s.add_argument("--username", required=True)
+    s.add_argument("--password-env", required=True, help="name of the env var holding the password (never argv)")
+    s.set_defaults(fn=cmd_ensure_user)
+    s = sub.add_parser("bootstrap-planka")
+    s.add_argument("--webhook-url", required=True)
+    s.add_argument("--rotate", action="store_true")
+    s.set_defaults(fn=cmd_bootstrap_planka)
+    s = sub.add_parser("bind-board")
+    s.add_argument("--planka-board-id", required=True)
+    s.add_argument("--list-mapping", required=True)
+    s.set_defaults(fn=cmd_bind_board)
+    s = sub.add_parser("register-agent")
+    s.add_argument("--unix-user", required=True)
+    s.add_argument("--provider", required=True, choices=("claude", "codex"))
+    s.add_argument("--capability", required=True, action="append")
+    s.add_argument("--project-id", required=True, action="append", help="allowed project (repeatable); no project = no work")
+    s.add_argument("--token-out", required=True)
+    s.set_defaults(fn=cmd_register_agent)
+    s = sub.add_parser("agent-state")
+    s.add_argument("--agent-id", required=True)
+    s.add_argument("--state", required=True, choices=("idle", "offline", "draining", "disabled", "quarantined"))
+    s.set_defaults(fn=cmd_agent_state)
+    s = sub.add_parser("grant")
+    s.add_argument("--username", required=True)
+    s.add_argument("--project-id", required=True)
+    s.add_argument("--role", required=True, choices=("operator", "viewer"))
+    s.set_defaults(fn=cmd_grant)
+    s = sub.add_parser("import-run")
+    s.add_argument("--run-dir", required=True)
+    s.add_argument("--project-id", required=True)
+    s.add_argument("--task-id")
+    s.set_defaults(fn=cmd_import_run)
+    a = ap.parse_args(argv)
+    rc: int = a.fn(a)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

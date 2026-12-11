@@ -1,0 +1,57 @@
+"""Import a REAL evidence run (manifest + artifacts) into the Engine's test-run index (W7, SPEC §10).
+
+The manifest is verified first with the same verifier the gate uses (signature, artifact hashes, required
+evidence); anything that fails verification is refused and nothing is written. Artifacts stay where they are;
+only metadata and the manifest are indexed.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+from psycopg.types.json import Jsonb
+
+from cc_engine.db.conn import tx
+
+ROOT = Path(__file__).resolve().parents[3]
+KEY_FILE = ROOT / ".state" / "verifier.key"
+
+
+def _verify(run_dir: Path) -> list[str]:
+    from cc_evidence import verify  # tools/ on PYTHONPATH (host-side admin only)
+
+    if not KEY_FILE.exists():
+        return ["verifier key missing: cannot check the manifest signature"]
+    return verify.verify_run(run_dir, bytes.fromhex(KEY_FILE.read_text().strip()))
+
+
+def import_run(dsn: str, run_dir: Path, project_id: str, task_id: str | None) -> str:
+    mf = run_dir / "manifest.json"
+    if not mf.is_file():
+        raise ValueError("no manifest.json in run dir")
+    errs = _verify(run_dir)
+    if errs:
+        raise ValueError("; ".join(errs[:5]))
+    raw = mf.read_bytes()
+    m: dict[str, Any] = json.loads(raw)
+    with tx(dsn) as conn:
+        if task_id:
+            t = conn.execute("select project_id from engine.tasks where id = %s", [task_id]).fetchone()
+            if not t or str(t["project_id"]) != str(project_id):
+                raise ValueError("task does not belong to the project")
+        elif not conn.execute("select 1 from engine.projects where id = %s", [project_id]).fetchone():
+            raise ValueError("unknown project")
+        sha = hashlib.sha256(raw).hexdigest()
+        old = conn.execute("select manifest_sha256 from engine.test_runs where run_id = %s", [m["run_id"]]).fetchone()
+        if old and old["manifest_sha256"] != sha:
+            raise ValueError("a different manifest with the same run_id is already indexed")
+        if not old:
+            conn.execute("""insert into engine.test_runs (run_id, stage, commit_sha, candidate_sha, status, case_ids, manifest_sha256, manifest)
+                            values (%s,%s,%s,%s,%s,%s,%s,%s)""",
+                         [m["run_id"], m["stage"], m["commit_sha"], m.get("candidate_sha"), m["verdict"],
+                          [r["case_id"] for r in m["results"]], sha, Jsonb(m)])
+        conn.execute("""insert into engine.test_run_links (run_id, project_id, task_id) values (%s,%s,%s)
+                        on conflict do nothing""", [m["run_id"], project_id, task_id])
+    return str(m["run_id"])

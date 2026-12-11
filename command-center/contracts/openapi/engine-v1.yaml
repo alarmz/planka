@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Planka AI Command Center Engine API
-  version: 1.0.0-draft.2
+  version: 1.0.0-draft.3
   description: |
     Engine API v1 (SPEC §4.1). DRAFT pending owner freeze (ADR-0007). This is the Engine API, not Planka's.
     All state changes go through the domain transition service. Errors use error.schema.json.
@@ -26,6 +26,10 @@ paths:
       description: "Independent Command Center login (SPEC §2); sets cc_session cookie (HttpOnly, SameSite=Strict). Never trusts a browser-supplied user id.",
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [username, password], additionalProperties: false, properties: { username: { type: string, maxLength: 128 }, password: { type: string, maxLength: 256 } } } } } },
       responses: { '200': { description: logged in }, '401': { $ref: '#/components/responses/Error' }, '429': { $ref: '#/components/responses/Error' } } }
+  /auth/logout:
+    post: { tags: [health], operationId: logout,
+      description: "Ends the cc_session (server-side session row deleted, cookie cleared). Idempotent.",
+      responses: { '200': { description: logged out } } }
   /projects:
     get: { tags: [dashboard], operationId: listProjects, parameters: [{ $ref: '#/components/parameters/Cursor' }, { $ref: '#/components/parameters/Limit' }],
       responses: { '200': { description: RBAC-filtered page, content: { application/json: { schema: { $ref: '#/components/schemas/ProjectPage' } } } }, '401': { $ref: '#/components/responses/Error' } } }

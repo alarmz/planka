@@ -1,7 +1,7 @@
 [project]
 name = "cc-tools"
 version = "0.0.0"
-description = "Planka AI Command Center — W1 contracts + W8 evidence/gate tooling (S0)"
+description = "Planka AI Command Center — Engine, runner, contracts and W8 evidence/gate tooling"
 requires-python = "==3.12.*"
 dependencies = []
 
@@ -16,17 +16,30 @@ dev = [
   "pytest-cov==7.0.0",
   "types-jsonschema==4.25.1.20251009",
   "psycopg[binary]==3.2.*",
+  "httpx==0.29.0",
 ]
+engine = [  # Engine runtime (SPEC §2: FastAPI + Engine PostgreSQL + Alembic); exact pins, locked in uv.lock
+    "alembic==1.16.5",
+    "fastapi==0.118.3",
+    "psycopg[binary]==3.2.13",
+    "sqlalchemy==2.0.59",
+    "uvicorn==0.37.0",
+]
+
+[tool.uv]
+default-groups = ["dev", "engine"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/unit", "tests/contract", "tests/terminal"]
-pythonpath = ["tools"]
+pythonpath = ["tools", "engine", "runner"]
 
 [tool.ruff]
 line-length = 160
 target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S"]
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Body", "fastapi.Header"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S603", "S607"]
 "tools/cc_testkit/**" = ["S101", "S603", "S607", "S310"]  # black-box test kit: asserts are test failures; loopback test stack only
@@ -34,4 +47,8 @@ select = ["E", "F", "W", "I", "B", "UP", "S"]
 
 [tool.mypy]
 strict = true
-files = ["tools"]
+files = ["tools", "engine/cc_engine", "runner/cc_runner"]
+mypy_path = ["tools", "engine", "runner"]
+
+[tool.pyright]
+extraPaths = ["tools", "engine", "runner"]
