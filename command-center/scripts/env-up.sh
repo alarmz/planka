@@ -21,6 +21,23 @@ if [ ! -f "$ENV_FILE" ]; then
       echo "CC_WEBHOOK_TOKEN=$(openssl rand -hex 24)"; } >> "$ENV_FILE"
   fi
 fi
-dc up -d --wait
-wait_healthy 240
+if [ "$CC_STAGE" = S1 ]; then
+  # Engine bootstrap (ADR-0010 §1): DBs + Planka first, then schema, CC users, Planka service user + webhook, then the Engine.
+  dc up -d --wait planka postgres engine-db
+  wait_healthy 240
+  ( set -a; . "$ENV_FILE"; set +a
+    bash "$CC_ROOT/scripts/engine-admin.sh" migrate >/dev/null
+    bash "$CC_ROOT/scripts/engine-admin.sh" ensure-user --username "$CC_OPERATOR_USERNAME" --password-env CC_OPERATOR_PASSWORD >/dev/null
+    bash "$CC_ROOT/scripts/engine-admin.sh" ensure-user --username "$CC_OUTSIDER_USERNAME" --password-env CC_OUTSIDER_PASSWORD >/dev/null
+    bash "$CC_ROOT/scripts/engine-admin.sh" bootstrap-planka --webhook-url "http://engine:8000/api/v1/integrations/planka/webhook" >/dev/null )
+  ( cd "$CC_ROOT" && npm run -s build:web >/dev/null )
+  # Label the image with the commit it was built from; run-suite refuses evidence runs on any other image.
+  src=unknown; [ -z "$(git -C "$CC_ROOT" status --porcelain -- . 2>/dev/null)" ] && src="$(git -C "$CC_ROOT" rev-parse HEAD)"
+  dc build --build-arg CC_SOURCE_SHA="$src" engine
+  dc up -d --wait --wait-timeout 180 engine
+  echo "engine ready on http://127.0.0.1:${CC_ENGINE_PORT:-47210} (stack $CC_STACK_NAME)"
+else
+  dc up -d --wait
+  wait_healthy 240
+fi
 echo "planka ready on http://127.0.0.1:$CC_PLANKA_PORT (stack $CC_STACK_NAME)"

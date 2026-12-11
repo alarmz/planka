@@ -33,8 +33,18 @@ STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   sha256sum "$COMPOSE_FILE" package-lock.json uv.lock playwright.config.ts
   docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/plankanban/planka:2.3.1 postgres:16
   node --version; .venv/bin/python --version; jq -r .version node_modules/@playwright/test/package.json
+  if [ "$CC_STAGE" != S0 ]; then docker image inspect --format 'engine {{.Id}} source={{index .Config.Labels "cc.source_sha"}}' cc-engine:s1-local; fi
 } > "$RUN_DIR/build/env.txt" 2>&1
 ENV_DIGEST="$(sha256sum "$RUN_DIR/build/env.txt" | cut -d' ' -f1)"
+
+# S1+: evidence is only meaningful for an Engine image built from exactly this candidate (clean tree, same HEAD).
+if [ "$CC_STAGE" != S0 ] && [ "$suite" != contract ] && [ "$suite" != negative ]; then
+  img_src="$(docker image inspect --format '{{index .Config.Labels "cc.source_sha"}}' cc-engine:s1-local 2>/dev/null || true)"
+  if [ "$img_src" != "$(git rev-parse HEAD)" ]; then
+    echo "INFRA: engine image source '$img_src' != HEAD $(git rev-parse --short HEAD); rebuild with CC_STAGE=S1 scripts/env-up.sh on a clean tree" >&2
+    exit 2
+  fi
+fi
 
 rc=0
 case "$suite" in
@@ -59,7 +69,8 @@ FINISHED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "$(cat "$RUN_DIR/terminal/command.txt") -> exit $rc (started $STARTED finished $FINISHED)" > "$RUN_DIR/terminal/command.log"
 
 # Service logs for the run window (synthetic data only; redact anything that looks like a bearer token).
-for svc in planka postgres; do
+svcs=(planka postgres); [ "$CC_STAGE" != S0 ] && svcs+=(engine engine-db)
+for svc in "${svcs[@]}"; do
   {
     echo "=== service status at $FINISHED ==="
     dc ps --format "{{.Service}} {{.State}} {{.Status}} {{.Image}}" "$svc" 2>&1 || true
@@ -67,6 +78,12 @@ for svc in planka postgres; do
     dc logs --no-color --since "$STARTED" "$svc" 2>&1 | sed -E 's/(Bearer )[A-Za-z0-9._-]+/\1[REDACTED]/g' || true
   } > "$RUN_DIR/app-logs/$svc.log"
 done
+# Runner worker logs (host processes, S1+) written during this run: attempt ids and exit codes only, no tokens.
+if [ -d "$STATE_DIR/runners" ]; then
+  find "$STATE_DIR/runners" -maxdepth 1 -name '*.log' -newermt "$STARTED" -print0 2>/dev/null \
+    | xargs -0 -r cat > "$RUN_DIR/app-logs/runners.log" || true
+  [ -s "$RUN_DIR/app-logs/runners.log" ] || rm -f "$RUN_DIR/app-logs/runners.log"
+fi
 
 extra=()
 [ "$suite" = contract ] && extra+=(--case-override B0-006 --terminal)

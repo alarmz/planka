@@ -1,5 +1,5 @@
 # S1 isolated stack (ADR-0004, ADR-0010): S0 services + Engine PostgreSQL (separate database/role, SPEC §2).
-# The Engine API/scheduler/runner services are added by W1/W2/W3 when they exist. Test-only: synthetic users, loopback-bound,
+# engine = Engine API + same-origin web (W1/W4/W5/W7); runners are host processes started by scripts/runner-ctl.sh. Test-only: synthetic users, loopback-bound,
 # its own named volumes and network. It never touches production Planka/Kandev/Paperclip/Archon.
 # Images pinned by digest (SPEC §2: no "latest").
 name: ${CC_STACK_NAME:-ccs1}
@@ -64,6 +64,35 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
+
+  engine:
+    build:
+      context: ../..
+      dockerfile: deploy/s1/engine/Dockerfile
+    image: cc-engine:s1-local
+    restart: "no"
+    ports:
+      - "127.0.0.1:${CC_ENGINE_PORT:-47210}:8000"   # loopback only
+    environment:
+      - CC_ENGINE_DB_DSN=postgresql://cc_engine:${CC_ENGINE_DB_PASSWORD:?run CC_STAGE=S1 scripts/env-up.sh}@engine-db:5432/cc_engine
+      - CC_PLANKA_INTERNAL_URL=http://planka:1337
+      - CC_PLANKA_SERVICE_API_KEY=${CC_PLANKA_SERVICE_API_KEY:-}
+      - CC_WEBHOOK_TOKEN=${CC_WEBHOOK_TOKEN:?run CC_STAGE=S1 scripts/env-up.sh}
+    depends_on:
+      engine-db:
+        condition: service_healthy
+      planka:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=3).status == 200 else 1)"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
 
 configs:
   engine-db-init:
