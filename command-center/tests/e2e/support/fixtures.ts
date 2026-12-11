@@ -1,5 +1,7 @@
 // Shared E2E fixtures (W8). Real app only: no route.fulfill of product APIs (SPEC §9.3).
 import { test as base, expect, type Page, type APIRequestContext, type TestInfo } from '@playwright/test';
+import fs from 'node:fs';
+import path from 'node:path';
 
 export const ADMIN = {
   email: process.env.CC_ADMIN_EMAIL ?? '',
@@ -11,23 +13,42 @@ export async function checkpoint(page: Page, info: TestInfo, name: string) {
   await info.attach(`checkpoint-${name}`, { body: await page.screenshot(), contentType: 'image/png' });
 }
 
+/**
+ * Planka admin API token, shared across tests/processes of one stack via a 0600 file in .state.
+ * Planka 2.3.1 rate-limits logins (10 per identifier / 60 s, AUTH_RATE_LIMIT_*); re-logging in for every helper call
+ * trips it on cumulative regressions. The cached token is validated (GET /api/users/me) before use; a 401 forces a fresh login.
+ */
+export async function plankaAdminToken(request: APIRequestContext, base: string, email: string, password: string): Promise<string> {
+  const stack = process.env.CC_STACK_NAME ?? 'ccs0';
+  if (!/^ccs[0-9][a-z0-9]*$/.test(stack)) throw new Error(`refusing non-test stack ${stack}`);
+  const file = path.resolve(__dirname, '../../../.state', `${stack}.planka-admin-token`);
+  if (fs.existsSync(file)) {
+    const cached = fs.readFileSync(file, 'utf8').trim();
+    const me = await request.get(`${base}/api/users/me`, { headers: { Authorization: `Bearer ${cached}` }, failOnStatusCode: false });
+    if (me.ok()) return cached;
+  }
+  let res = await request.post(`${base}/api/access-tokens`, { data: { emailOrUsername: email, password }, failOnStatusCode: false });
+  if (res.status() === 403) {
+    const body = await res.json();
+    if (body.pendingToken) {
+      const terms = await (await request.get(`${base}/api/terms`)).json().catch(() => ({}));
+      res = await request.post(`${base}/api/access-tokens/accept-terms`, {
+        data: { pendingToken: body.pendingToken, signature: terms?.item?.signature }, failOnStatusCode: false,
+      });
+    }
+  }
+  expect(res.ok(), `API login status ${res.status()}`).toBeTruthy();
+  const token: string = (await res.json()).item;
+  fs.writeFileSync(file, token, { mode: 0o600 });
+  return token;
+}
+
 /** Independent server-side API client (verifies persistence apart from what the UI shows). */
 export class PlankaApi {
   constructor(private request: APIRequestContext, private token = '') {}
   static async login(request: APIRequestContext) {
     const api = new PlankaApi(request);
-    let res = await request.post('/api/access-tokens', { data: { emailOrUsername: ADMIN.email, password: ADMIN.password } });
-    if (res.status() === 403) {
-      const body = await res.json();
-      if (body.pendingToken) {
-        const terms = await (await request.get('/api/terms')).json().catch(() => ({}));
-        res = await request.post('/api/access-tokens/accept-terms', {
-          data: { pendingToken: body.pendingToken, signature: terms?.item?.signature },
-        });
-      }
-    }
-    expect(res.ok(), `API login status ${res.status()}`).toBeTruthy();
-    api.token = (await res.json()).item;
+    api.token = await plankaAdminToken(request, process.env.E2E_BASE_URL ?? 'http://127.0.0.1:47100', ADMIN.email, ADMIN.password);
     return api;
   }
   private h() { return { Authorization: `Bearer ${this.token}` }; }

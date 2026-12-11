@@ -25,6 +25,43 @@ def admin(*args: str) -> dict[str, Any]:
     return out
 
 
+def planka_admin(env: dict[str, str]) -> Client:
+    """Admin API client for the stack described by `env` (any stage). Token shared with the TS kit via
+    .state/<stack>.planka-admin-token (0600), validated before use: Planka 2.3.1 allows only 10 logins per
+    identifier per 60 s (AUTH_RATE_LIMIT_*), which cumulative regressions would otherwise trip."""
+    url = env.get("CC_PLANKA_URL") or f"http://127.0.0.1:{env['CC_PLANKA_PORT']}"
+    cache = ROOT / ".state" / f"{env['CC_STACK_NAME']}.planka-admin-token"
+    if cache.exists():
+        cached = Client(url, bearer=cache.read_text().strip())
+        if cached.get("/api/users/me").status == 200:
+            return cached
+    c = Client(url)
+    r = c.post("/api/access-tokens", {"emailOrUsername": env["CC_ADMIN_EMAIL"], "password": env["CC_ADMIN_PASSWORD"]})
+    if r.status == 403 and isinstance(r.body, dict) and "pendingToken" in r.body:
+        terms = c.get("/api/terms").body or {}
+        r = c.post("/api/access-tokens/accept-terms", {"pendingToken": r.body["pendingToken"], "signature": (terms.get("item") or {}).get("signature")})
+    assert r.status == 200, f"planka login HTTP {r.status}"
+    cache.touch(mode=0o600)
+    cache.write_text(r.body["item"])
+    return Client(url, bearer=r.body["item"])
+
+
+def seed_card_with_attachment(pk: Client, label: str, payload: bytes) -> dict[str, str]:
+    """Project/board/list/card plus one file attachment through the real Planka API (multipart upload)."""
+    proj = pk.post("/api/projects", {"type": "private", "name": f"{label} 專案"}).body["item"]
+    board = pk.post(f"/api/projects/{proj['id']}/boards", {"name": f"{label} 看板", "position": 65536}).body["item"]
+    lst = pk.post(f"/api/boards/{board['id']}/lists", {"type": "active", "name": f"{label} 清單", "position": 65536}).body["item"]
+    card = pk.post(f"/api/lists/{lst['id']}/cards", {"type": "project", "name": f"{label} 卡片", "position": 65536}).body["item"]
+    boundary = f"----cc{uuid.uuid4().hex}"
+    body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"type\"\r\n\r\nfile\r\n"
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\n{label}.txt\r\n"
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{label}.txt\"\r\n"
+            f"Content-Type: text/plain\r\n\r\n").encode() + payload + f"\r\n--{boundary}--\r\n".encode()
+    r = pk.req("POST", f"/api/cards/{card['id']}/attachments", raw=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    assert r.status == 200, f"attachment upload HTTP {r.status} {r.body}"
+    return {"project_id": proj["id"], "card_id": card["id"], "attachment_id": r.body["item"]["id"]}
+
+
 def idem() -> str:
     return f"test-{uuid.uuid4()}"
 
@@ -48,13 +85,7 @@ class Stack:
 
     # ---- Planka (admin via API, for fixtures)
     def planka(self) -> Client:
-        c = Client(self.planka_url)
-        r = c.post("/api/access-tokens", {"emailOrUsername": self.env["CC_ADMIN_EMAIL"], "password": self.env["CC_ADMIN_PASSWORD"]})
-        if r.status == 403 and isinstance(r.body, dict) and "pendingToken" in r.body:
-            terms = c.get("/api/terms").body or {}
-            r = c.post("/api/access-tokens/accept-terms", {"pendingToken": r.body["pendingToken"], "signature": (terms.get("item") or {}).get("signature")})
-        assert r.status == 200, f"planka login HTTP {r.status}"
-        return Client(self.planka_url, bearer=r.body["item"])
+        return planka_admin(self.env)
 
     def seed_board(self, label: str) -> dict[str, Any]:
         """Planka project/board with the five mapped lists, bound to an Engine project via the admin seam."""

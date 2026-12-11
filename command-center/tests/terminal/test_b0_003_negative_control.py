@@ -31,7 +31,8 @@ def test_B0_003_negative_control_fails_and_gate_rejects(record):
                   {"failed": failed, "total": len(asserts)})
     errs = verify_run(run_dir, verifier_key(), {"B0-003": "ui"})
     assert record(c, "negative-control evidence complete and readable", errs == [], errs)
-    g = gate.evaluate(gate.GateInputs(stage="S0", candidate_sha=m["candidate_sha"], catalog=[x for x in catalog() if x["case_id"] == "B0-003"],
+    # evaluate at the stage the negative run was collected under (S0, or S1 in cumulative regression)
+    g = gate.evaluate(gate.GateInputs(stage=env["STAGE"], candidate_sha=m["candidate_sha"], catalog=[x for x in catalog() if x["case_id"] == "B0-003"],
                                       registry=registry(), run_dirs=[run_dir], key=verifier_key(),
                                       review={"review_id": "control", "author": "a", "reviewer": "b",
                                               "candidate_sha": m["candidate_sha"], "verdict": "approve"},

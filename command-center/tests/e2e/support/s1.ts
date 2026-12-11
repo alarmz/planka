@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
-import type { ConsoleGuard } from './fixtures';
+import { plankaAdminToken, type ConsoleGuard } from './fixtures';
 
 export const ROOT = path.resolve(__dirname, '../../..');
 
@@ -290,17 +290,8 @@ export class PlankaS1 {
   private constructor(private ctx: APIRequestContext, private token: string) {}
   static async login(ctx: APIRequestContext): Promise<PlankaS1> {
     const e = s1Env();
-    const base = plankaUrl();
-    let res = await ctx.post(`${base}/api/access-tokens`, { data: { emailOrUsername: e.CC_ADMIN_EMAIL, password: e.CC_ADMIN_PASSWORD }, failOnStatusCode: false });
-    if (res.status() === 403) {
-      const body = await res.json();
-      if (body.pendingToken) {
-        const terms = await (await ctx.get(`${base}/api/terms`)).json().catch(() => ({}));
-        res = await ctx.post(`${base}/api/access-tokens/accept-terms`, { data: { pendingToken: body.pendingToken, signature: terms?.item?.signature } });
-      }
-    }
-    expect(res.status(), `Planka API login HTTP ${res.status()}`).toBe(200);
-    return new PlankaS1(ctx, (await res.json()).item);
+    process.env.CC_STACK_NAME = e.CC_STACK_NAME;
+    return new PlankaS1(ctx, await plankaAdminToken(ctx, plankaUrl(), e.CC_ADMIN_EMAIL, e.CC_ADMIN_PASSWORD));
   }
   private h() { return { Authorization: `Bearer ${this.token}` }; }
   async raw(method: string, p: string, data?: unknown) {

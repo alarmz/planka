@@ -3,8 +3,11 @@ Given 隔離 DB 有 seeded 卡片及附件; When 備份、復原到新 DB/volume
 import os
 import tempfile
 import urllib.request
+import uuid
 from pathlib import Path
 
+from cc_testkit import env as envmod
+from cc_testkit.stack import planka_admin, seed_card_with_attachment
 from conftest import ROOT, run
 
 RESTORE_STACK, RESTORE_PORT = "ccs0r", "47101"
@@ -18,6 +21,10 @@ def _fp(stack: str) -> dict[str, str]:
 
 def test_B0_005_backup_restore_roundtrip(record):
     c = "B0-005"
+    # Seed our own card + attachment: never depend on data left behind by other tests (cumulative S1 runs use a fresh stack).
+    stage_env = envmod.load(os.environ.get("CC_STAGE", "S0"))
+    seeded = seed_card_with_attachment(planka_admin(stage_env), f"B0-005-{uuid.uuid4().hex[:6]}", b"B0-005 backup payload\n" * 64)
+    assert record(c, "seeded card with attachment via Planka API", bool(seeded["attachment_id"]), seeded)
     src = _fp(os.environ.get("CC_STACK_NAME", "ccs0"))
     assert record(c, "source has seeded cards and attachments", int(src["count.card"]) > 0 and int(src["count.attachment"]) > 0, src)
     assert record(c, "attachment volume has files (digest not vacuous)", int(src["count.files"]) > 0, src["count.files"])

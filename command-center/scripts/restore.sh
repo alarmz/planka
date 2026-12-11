@@ -8,7 +8,9 @@ src="${1:?backup dir}"; export CC_STACK_NAME="${2:?stack}"; export CC_PLANKA_POR
 guard_not_production
 PGIMG='postgres:16@sha256:1beaa3084eee2676f20a9cd9928f0bf2c5bf674f8e49f81017912183d377c61c'
 ( cd "$src" && sha256sum -c --quiet SHA256SUMS )
-SRC_ENV="${CC_SRC_ENV:-$CC_ROOT/.state/s0.env}"
+SRC_ENV="${CC_SRC_ENV:-$ENV_FILE}"   # the env of the stage being backed up (lib.sh, CC_STAGE)
+# B0-005 scope is the Planka baseline (app DB + attachment volume); Engine DB restore is covered by a later-stage case.
+COMPOSE_FILE="$CC_ROOT/deploy/s0/compose.yml"
 ENV_FILE="$STATE_DIR/$CC_STACK_NAME.env"
 umask 077
 grep -E '^(CC_SECRET_KEY|CC_ADMIN_EMAIL|CC_ADMIN_PASSWORD)=' "$SRC_ENV" > "$ENV_FILE"
