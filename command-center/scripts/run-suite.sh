@@ -51,7 +51,12 @@ echo "$(cat "$RUN_DIR/terminal/command.txt") -> exit $rc (started $STARTED finis
 
 # Service logs for the run window (synthetic data only; redact anything that looks like a bearer token).
 for svc in planka postgres; do
-  dc logs --no-color --since "$STARTED" "$svc" 2>&1 | sed -E 's/(Bearer )[A-Za-z0-9._-]+/\1[REDACTED]/g' > "$RUN_DIR/app-logs/$svc.log" || true
+  {
+    echo "=== service status at $FINISHED ==="
+    dc ps --format "{{.Service}} {{.State}} {{.Status}} {{.Image}}" "$svc" 2>&1 || true
+    echo "=== logs since $STARTED ==="
+    dc logs --no-color --since "$STARTED" "$svc" 2>&1 | sed -E 's/(Bearer )[A-Za-z0-9._-]+/\1[REDACTED]/g' || true
+  } > "$RUN_DIR/app-logs/$svc.log"
 done
 
 extra=()
