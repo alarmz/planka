@@ -93,3 +93,26 @@ def test_registry_required_tests_loaded():
     rt = cli.required_tests()
     assert rt["B0-004"] == ["test_B0_004_report_contents_and_redaction", "test_B0_004_no_unresolved_blocking_decisions"]
     assert set(rt["B0-003"]) == {"B0-003 | positive control", "test_B0_003_negative_control_fails_and_gate_rejects"}
+
+
+def test_select_is_cumulative_by_stage_and_ignores_later_stages(tmp_path, monkeypatch):
+    """Stage regression = all cases of this and earlier stages (SPEC §8); later-stage RED tests must not leak in."""
+    for rel in ["tests/terminal/test_b0_004_doctor.py", "tests/terminal/test_c1_003_dual_scheduler.py", "tests/terminal/conftest.py",
+                "tests/e2e/baseline/B0-001.spec.ts", "tests/e2e/s1/C1-001.spec.ts", "tests/e2e/negative-control/B0-003-negative.spec.ts",
+                "tests/e2e/support/s1.ts", "tests/terminal/test_d2_001_x.py"]:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("")
+    monkeypatch.setattr(cli, "CC_ROOT", tmp_path)
+    monkeypatch.setattr(cli, "catalog", lambda: [{"case_id": "B0-001", "stage": "S0"}, {"case_id": "B0-004", "stage": "S0"},
+                                                 {"case_id": "C1-001", "stage": "S1"}, {"case_id": "C1-003", "stage": "S1"},
+                                                 {"case_id": "D2-001", "stage": "S2"}, {"case_id": "B0-003", "stage": "S0"}])
+    assert cli.select_tests("S0", "terminal") == ["tests/terminal/test_b0_004_doctor.py"]
+    assert cli.select_tests("S1", "terminal") == ["tests/terminal/test_b0_004_doctor.py", "tests/terminal/test_c1_003_dual_scheduler.py"]
+    assert cli.select_tests("S0", "e2e") == ["tests/e2e/baseline/B0-001.spec.ts"]
+    assert cli.select_tests("S1", "e2e") == ["tests/e2e/baseline/B0-001.spec.ts", "tests/e2e/s1/C1-001.spec.ts"]
+
+
+def test_select_with_no_matching_files_fails_loudly(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "CC_ROOT", tmp_path)
+    monkeypatch.setattr(cli, "catalog", lambda: [{"case_id": "B0-001", "stage": "S0"}])
+    assert cli.main(["select", "--stage", "S0", "--suite", "terminal"]) == 4

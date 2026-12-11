@@ -1,0 +1,98 @@
+"""The fake provider fixture itself (W3/W8 test infrastructure). A fixture that silently does not hang, spawn children
+or wait for its barrier would make the S1 fault tests vacuous, so its behaviour is tested like product code."""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+FAKE = Path(__file__).resolve().parents[2] / "tests/fixtures/fake_provider/fake_cli.py"
+
+
+def run(scenario: str, dialect: str = "claude", env: dict[str, str] | None = None, timeout: float = 20) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([sys.executable, str(FAKE), "--scenario", scenario, "--dialect", dialect], capture_output=True, text=True,
+                          timeout=timeout, check=False, env={**os.environ, **(env or {})})
+
+
+@pytest.mark.parametrize("dialect", ["claude", "codex"])
+@pytest.mark.parametrize(("scenario", "rc"), [("success", 0), ("exit_error", 2), ("auth", 1), ("rate_limit", 1), ("malformed", 0),
+                                              ("malformed_then_success", 0), ("unknown_event", 0)])
+def test_exit_codes(scenario, rc, dialect):
+    assert run(scenario, dialect).returncode == rc
+
+
+@pytest.mark.parametrize("dialect", ["claude", "codex"])
+def test_well_formed_scenarios_emit_only_json(dialect):
+    for s in ("success", "exit_error", "auth", "rate_limit", "unknown_event"):
+        for ln in run(s, dialect).stdout.splitlines():
+            json.loads(ln)
+
+
+def test_malformed_emits_unparseable_lines_and_no_terminal_result():
+    out = run("malformed").stdout.splitlines()
+    bad = []
+    for ln in out:
+        try:
+            obj = json.loads(ln)
+            assert obj.get("type") != "result"
+        except json.JSONDecodeError:
+            bad.append(ln)
+    assert len(bad) == 2
+
+
+def test_crash_dies_by_sigkill():
+    assert run("crash").returncode == -signal.SIGKILL
+
+
+def test_barrier_waits_until_file_exists(tmp_path):
+    barrier = tmp_path / "go"
+    p = subprocess.Popen([sys.executable, str(FAKE), "--scenario", "barrier"], stdout=subprocess.PIPE, text=True,
+                         env={**os.environ, "CC_FAKE_BARRIER": str(barrier), "CC_FAKE_TICK": "0.1"})
+    time.sleep(1.0)
+    assert p.poll() is None, "barrier scenario finished before the barrier opened"
+    barrier.touch()
+    assert p.wait(timeout=10) == 0
+    assert '"subtype": "success"' in (p.stdout.read() if p.stdout else "")
+
+
+def test_hang_ignore_term_survives_sigterm_and_dies_on_sigkill():
+    p = subprocess.Popen([sys.executable, str(FAKE), "--scenario", "hang_ignore_term"], stdout=subprocess.DEVNULL)
+    time.sleep(0.5)
+    p.send_signal(signal.SIGTERM)
+    time.sleep(0.5)
+    assert p.poll() is None, "must ignore SIGTERM so the runner's SIGKILL escalation is exercised"
+    p.kill()
+    assert p.wait(timeout=5) == -signal.SIGKILL
+
+
+def test_child_procs_spawns_descendants_in_its_process_group(tmp_path):
+    trace = tmp_path / "trace.jsonl"
+    p = subprocess.Popen([sys.executable, str(FAKE), "--scenario", "child_procs"], stdout=subprocess.DEVNULL, start_new_session=True,
+                         env={**os.environ, "CC_FAKE_TRACE": str(trace)})
+    try:
+        deadline = time.time() + 10
+        while not trace.exists() and time.time() < deadline:
+            time.sleep(0.1)
+        rec = json.loads(trace.read_text().splitlines()[-1])
+        assert len(rec["children"]) == 2
+        time.sleep(0.3)
+        members = subprocess.run(["pgrep", "-g", str(p.pid)], capture_output=True, text=True, check=False).stdout.split()
+        assert len(members) >= 4, f"expected fixture + 2 children + grandchild in pgid, got {members}"
+    finally:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait(timeout=5)
+    time.sleep(0.3)
+    assert subprocess.run(["pgrep", "-g", str(p.pid)], capture_output=True, check=False).returncode == 1, "group cleanup left processes"
+
+
+def test_trace_records_argv_and_env_keys_but_not_values(tmp_path):
+    trace = tmp_path / "t.jsonl"
+    run("success", env={"CC_FAKE_TRACE": str(trace), "CC_SOME_SECRET": "s3cr3t-value"})
+    rec = json.loads(trace.read_text())
+    assert "CC_SOME_SECRET" in rec["env_keys"] and "s3cr3t-value" not in trace.read_text()

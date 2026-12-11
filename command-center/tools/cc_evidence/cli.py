@@ -61,6 +61,35 @@ def load_approvals() -> dict[str, bool]:
     return {k: isinstance(v, dict) and v.get("approved") is True for k, v in data.items()}
 
 
+SUITE_GLOBS = {"terminal": ("tests/terminal", "test_*.py"), "e2e": ("tests/e2e", "*.spec.ts")}
+
+
+def select_tests(stage: str, suite: str) -> list[str]:
+    """Cumulative stage regression: files named after a case of this or an earlier stage (SPEC §8).
+    The negative-control project is excluded here; it has its own suite/bucket."""
+    upto = set(gate.STAGES[: gate.STAGES.index(stage) + 1])
+    ids = {c["case_id"].lower().replace("-", "_") for c in catalog() if c["stage"] in upto}
+    base, pattern = SUITE_GLOBS[suite]
+    out = []
+    for f in sorted((CC_ROOT / base).rglob(pattern)):
+        rel = f.relative_to(CC_ROOT).as_posix()
+        if "negative-control" in rel:
+            continue
+        key = f.name.lower().replace("-", "_")
+        if any(key.startswith(f"test_{i}_") or key.startswith(f"{i}.") or key.startswith(f"{i}_") for i in ids):
+            out.append(rel)
+    return out
+
+
+def cmd_select(a: argparse.Namespace) -> int:
+    files = select_tests(a.stage, a.suite)
+    if not files:
+        print(f"no {a.suite} tests for stage {a.stage}", file=sys.stderr)
+        return 4
+    print("\n".join(files))
+    return 0
+
+
 def cmd_collect(a: argparse.Namespace) -> int:
     run_dir = Path(a.run_dir)
     sha = a.candidate or _git("rev-parse", "HEAD")
@@ -120,6 +149,10 @@ def main(argv: list[str] | None = None) -> int:
     v = sub.add_parser("verify")
     v.add_argument("--run-dir", required=True)
     v.set_defaults(fn=cmd_verify)
+    sl = sub.add_parser("select")
+    sl.add_argument("--stage", required=True, choices=gate.STAGES)
+    sl.add_argument("--suite", required=True, choices=sorted(SUITE_GLOBS))
+    sl.set_defaults(fn=cmd_select)
     g = sub.add_parser("gate")
     g.add_argument("--stage", required=True)
     g.add_argument("--candidate")

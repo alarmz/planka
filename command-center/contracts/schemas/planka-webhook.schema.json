@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cc.invalid/contracts/planka-webhook.schema.json",
+  "title": "Inbound Planka 2.3.1 webhook body, as REALLY delivered (captured fixtures: tests/fixtures/planka_webhooks/captured). Planka sends no delivery/event id and no signature; the Engine dedups on sha256(canonical body) and re-fetches authoritative state (ADR-0003, ADR-0010 §4). Untrusted input: extra fields allowed, nothing here is believed without re-fetch.",
+  "type": "object",
+  "required": ["event", "data", "user"],
+  "properties": {
+    "event": { "type": "string", "pattern": "^[a-z][A-Za-z]{2,63}$" },
+    "data": {
+      "type": "object",
+      "required": ["item"],
+      "properties": {
+        "item": { "type": "object", "required": ["id"], "properties": { "id": { "$ref": "#/$defs/plankaId" } } },
+        "included": { "type": "object", "additionalProperties": { "type": "array" } }
+      }
+    },
+    "prevData": { "type": ["object", "null"] },
+    "user": { "type": "object", "required": ["id"], "properties": { "id": { "$ref": "#/$defs/plankaId" } } }
+  },
+  "$defs": { "plankaId": { "type": "string", "pattern": "^[0-9]{1,20}$" } }
+}

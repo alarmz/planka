@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Fake provider CLI (SPEC §6.1 "fake provider"): a REAL process that stands in only for the external LLM CLI.
+
+Emits provider-shaped JSONL on stdout, like `claude -p --output-format stream-json` (dialect=claude) or
+`codex exec --json` (dialect=codex). Shapes are approximations to be re-checked against the pinned CLI versions
+once the live probe (decision D-03) is allowed; adapters must treat anything unexpected as kind=unknown/malformed.
+
+Stdlib only, so any runner Unix account can execute it. Selection:
+  --scenario NAME | env CC_FAKE_SCENARIO     (default: success)
+  --dialect claude|codex | env CC_FAKE_DIALECT (default: claude)
+  env CC_FAKE_BARRIER=<path>   scenario "barrier" waits until this file exists
+  env CC_FAKE_TRACE=<path>     appends {"pid","pgid","argv","env_keys","children"} so tests can check what the runner passed
+  env CC_FAKE_TICK=<seconds>   progress interval (default 0.5)
+Scenarios: success exit_error hang hang_ignore_term auth rate_limit malformed malformed_then_success unknown_event
+           child_procs barrier long_task crash
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+import uuid
+
+SCENARIOS = ("success", "exit_error", "hang", "hang_ignore_term", "auth", "rate_limit", "malformed", "malformed_then_success",
+             "unknown_event", "child_procs", "barrier", "long_task", "crash")
+
+
+def emit(obj: object) -> None:
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def raw(line: str) -> None:
+    sys.stdout.write(line + "\n")
+    sys.stdout.flush()
+
+
+class Dialect:
+    def __init__(self, name: str, session: str) -> None:
+        self.name, self.session = name, session
+
+    def init(self) -> None:
+        if self.name == "claude":
+            emit({"type": "system", "subtype": "init", "session_id": self.session, "model": "fake-model", "tools": ["Bash", "Edit"]})
+        else:
+            emit({"type": "thread.started", "thread_id": self.session})
+            emit({"type": "turn.started"})
+
+    def message(self, text: str) -> None:
+        if self.name == "claude":
+            emit({"type": "assistant", "session_id": self.session, "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
+        else:
+            emit({"type": "item.completed", "item": {"id": f"item_{uuid.uuid4().hex[:8]}", "type": "agent_message", "text": text}})
+
+    def tool(self, cmd: str, output: str) -> None:
+        tid = f"toolu_{uuid.uuid4().hex[:12]}"
+        if self.name == "claude":
+            emit({"type": "assistant", "session_id": self.session,
+                  "message": {"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": cmd}}]}})
+            emit({"type": "user", "session_id": self.session,
+                  "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": output, "is_error": False}]}})
+        else:
+            emit({"type": "item.started", "item": {"id": tid, "type": "command_execution", "command": cmd, "status": "in_progress"}})
+            emit({"type": "item.completed", "item": {"id": tid, "type": "command_execution", "command": cmd, "aggregated_output": output,
+                                                     "exit_code": 0, "status": "completed"}})
+
+    def result(self, ok: bool, text: str, error_kind: str | None = None) -> None:
+        if self.name == "claude":
+            emit({"type": "result", "subtype": "success" if ok else "error_during_execution", "is_error": not ok, "result": text,
+                  "session_id": self.session, "num_turns": 1, "duration_ms": 10, "total_cost_usd": 0.0,
+                  **({"error": error_kind} if error_kind else {})})
+        elif ok:
+            emit({"type": "turn.completed", "usage": {"input_tokens": 1, "cached_input_tokens": 0, "output_tokens": 1}})
+        else:
+            emit({"type": "error", "message": text, **({"code": error_kind} if error_kind else {})})
+            emit({"type": "turn.failed", "error": {"message": text}})
+
+
+def trace(children: list[int] | None = None) -> None:
+    path = os.environ.get("CC_FAKE_TRACE")
+    if path:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"pid": os.getpid(), "pgid": os.getpgid(0), "argv": sys.argv, "env_keys": sorted(os.environ),
+                                "children": children or []}) + "\n")
+
+
+def tick() -> float:
+    return float(os.environ.get("CC_FAKE_TICK", "0.5"))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(add_help=True)
+    ap.add_argument("--scenario", default=os.environ.get("CC_FAKE_SCENARIO", "success"), choices=SCENARIOS)
+    ap.add_argument("--dialect", default=os.environ.get("CC_FAKE_DIALECT", "claude"), choices=("claude", "codex"))
+    ap.add_argument("rest", nargs=argparse.REMAINDER, help="ignored provider arguments (prompt etc.)")
+    a = ap.parse_args()
+    d = Dialect(a.dialect, str(uuid.uuid4()))
+    s = a.scenario
+    if s != "child_procs":
+        trace()
+
+    d.init()
+    if s == "success":
+        d.message("working on the task")
+        d.tool("make test-unit", "3 passed")
+        d.result(True, "done")
+        return 0
+    if s == "exit_error":
+        d.message("trying")
+        d.result(False, "tool failed: make test-unit exit 2")
+        return 2
+    if s in ("hang", "hang_ignore_term"):
+        if s == "hang_ignore_term":
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        d.message("thinking...")
+        while True:
+            time.sleep(3600)
+    if s == "auth":
+        d.result(False, "Invalid API key · Please run /login", "authentication_failed")
+        return 1
+    if s == "rate_limit":
+        d.result(False, "429 rate_limit_error: retry after 30s", "rate_limit")
+        return 1
+    if s == "malformed":
+        raw('{"type": "assistant", "message": {"content": [')  # truncated JSON
+        raw("Segmentation fault? not json at all")
+        return 0  # exit 0 WITHOUT a valid terminal result: must never become PASS
+    if s == "malformed_then_success":
+        d.message("before garbage")
+        raw('{"type": "assistant", "mess')
+        d.result(True, "done")
+        return 0
+    if s == "unknown_event":
+        emit({"type": "x_future_event", "payload": {"note": "an event type this adapter has never seen"}})
+        d.message("after unknown")
+        d.result(True, "done")
+        return 0
+    if s == "child_procs":
+        # two descendants in our process group plus one grandchild; a correct cancel must leave none behind
+        kids = [subprocess.Popen(["sleep", "3600"]).pid,  # noqa: S607 - fixture, PATH sleep
+                subprocess.Popen(["sh", "-c", "sleep 3600 & wait"]).pid]  # noqa: S607
+        trace(kids)
+        d.message("spawned helpers")
+        while True:
+            time.sleep(3600)
+    if s == "barrier":
+        path = os.environ["CC_FAKE_BARRIER"]
+        n = 0
+        while not os.path.exists(path):
+            n += 1
+            d.tool(f"echo waiting {n}", f"barrier closed ({n})")
+            time.sleep(tick())
+        d.result(True, "barrier released, done")
+        return 0
+    if s == "long_task":
+        for i in range(int(os.environ.get("CC_FAKE_STEPS", "10"))):
+            d.tool(f"step {i}", "ok")
+            time.sleep(tick())
+        d.result(True, "long task done")
+        return 0
+    if s == "crash":
+        d.message("about to crash")
+        os.kill(os.getpid(), signal.SIGKILL)
+    return 99
+
+
+if __name__ == "__main__":
+    sys.exit(main())

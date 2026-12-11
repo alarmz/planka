@@ -15,6 +15,7 @@ dev = [
   "mypy==1.18.2",
   "pytest-cov==7.0.0",
   "types-jsonschema==4.25.1.20251009",
+  "psycopg[binary]==3.2.*",
 ]
 
 [tool.pytest.ini_options]
@@ -28,6 +29,7 @@ target-version = "py312"
 select = ["E", "F", "W", "I", "B", "UP", "S"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S603", "S607"]
+"tools/cc_testkit/**" = ["S101", "S603", "S607", "S310"]  # black-box test kit: asserts are test failures; loopback test stack only
 "tools/workplan/gen.py" = ["E501"]  # static ticket/ownership tables
 
 [tool.mypy]

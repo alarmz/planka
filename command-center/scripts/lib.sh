@@ -4,10 +4,18 @@ set -euo pipefail
 CC_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export CC_ROOT
 STATE_DIR="${CC_STATE_DIR:-$CC_ROOT/.state}"
-ENV_FILE="$STATE_DIR/s0.env"
-COMPOSE_FILE="$CC_ROOT/deploy/s0/compose.yml"
-export CC_STACK_NAME="${CC_STACK_NAME:-ccs0}"
-export CC_PLANKA_PORT="${CC_PLANKA_PORT:-47100}"
+# CC_STAGE selects the isolated stack (S0: Planka baseline; S1: + Engine DB). Default S0 keeps every S0 script unchanged.
+export CC_STAGE="${CC_STAGE:-S0}"
+case "$CC_STAGE" in
+  S0) _stack=ccs0; _port=47100 ;;
+  S1) _stack=ccs1; _port=47110 ;;
+  *) echo "unsupported CC_STAGE=$CC_STAGE" >&2; exit 3 ;;
+esac
+_lc="$(echo "$CC_STAGE" | tr 'A-Z' 'a-z')"
+ENV_FILE="$STATE_DIR/$_lc.env"
+COMPOSE_FILE="$CC_ROOT/deploy/$_lc/compose.yml"
+export CC_STACK_NAME="${CC_STACK_NAME:-$_stack}"
+export CC_PLANKA_PORT="${CC_PLANKA_PORT:-$_port}"
 
 # Refuse anything that looks like a production target (SPEC §9.4).
 guard_not_production() {
