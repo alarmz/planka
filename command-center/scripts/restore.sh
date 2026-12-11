@@ -15,6 +15,10 @@ ENV_FILE="$STATE_DIR/$CC_STACK_NAME.env"
 umask 077
 grep -E '^(CC_SECRET_KEY|CC_ADMIN_EMAIL|CC_ADMIN_PASSWORD)=' "$SRC_ENV" > "$ENV_FILE"
 { echo "CC_STACK_NAME=$CC_STACK_NAME"; echo "CC_PLANKA_PORT=$CC_PLANKA_PORT"; echo "CC_DISPATCH_ENABLED=false"; echo "CC_RESTORED_FROM=$(basename "$src")"; } >> "$ENV_FILE"
+# Restore only into FRESH volumes: extracting over a leftover volume silently mixes in stale files (found by S1 run 7690ec32).
+for v in "${CC_STACK_NAME}_planka-data" "${CC_STACK_NAME}_db-data"; do
+  docker volume inspect "$v" >/dev/null 2>&1 && { echo "target volume $v already exists; refusing (restore needs fresh volumes)" >&2; exit 6; }
+done
 dc up -d --wait postgres
 docker exec -i "${CC_STACK_NAME}-postgres-1" pg_restore -U postgres -d planka --no-owner --exit-on-error < "$src/planka.dump"
 docker volume create "${CC_STACK_NAME}_planka-data" >/dev/null

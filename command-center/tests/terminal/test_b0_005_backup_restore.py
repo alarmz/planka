@@ -48,3 +48,7 @@ def test_B0_005_backup_restore_roundtrip(record):
             env = {**os.environ, "CC_STACK_NAME": RESTORE_STACK, "CC_PLANKA_PORT": RESTORE_PORT, "CC_STATE_DIR": str(ROOT / ".state"), "PURGE": "1"}
             d = run(["bash", "-c", f'. scripts/lib.sh; ENV_FILE=.state/{RESTORE_STACK}.env; dc down -v'], env=env)
             assert record(c, "restored stack torn down", d.returncode == 0, d.stderr[-500:])
+            # planka-data is created by restore.sh (not compose), so `down -v` leaves it: remove it explicitly and prove it is gone
+            run(["docker", "volume", "rm", f"{RESTORE_STACK}_planka-data"])
+            left = run(["docker", "volume", "ls", "-q", "--filter", f"name=^{RESTORE_STACK}_"]).stdout.split()
+            assert record(c, "no restore volumes left behind", left == [], left)
