@@ -1,0 +1,27 @@
+{
+  "task_id": "11111111-1111-4111-8111-111111111111",
+  "attempt_id": "22222222-2222-4222-8222-222222222222",
+  "epoch": 3,
+  "spec_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "instructions_ref": "instr:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "allowed_repo": "sandbox/cc-poc",
+  "allowed_ref": "main",
+  "base_sha": "cccccccccccccccccccccccccccccccccccccccc",
+  "stage_kind": "dev",
+  "capabilities": [
+    "python",
+    "web"
+  ],
+  "deadlines": {
+    "ack_s": 30,
+    "heartbeat_s": 15,
+    "lease_s": 60,
+    "inactivity_s": 600,
+    "total_s": 5400
+  },
+  "budget": {
+    "max_attempts": 3,
+    "max_tokens": null,
+    "max_cost_usd": null
+  }
+}

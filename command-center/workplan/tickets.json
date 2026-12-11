@@ -1,0 +1,4457 @@
+{
+ "schema_version": 1,
+ "generated_from_catalog_revision": 1,
+ "tickets": [
+  {
+   "task_id": "F-S0-W1-01",
+   "kind": "foundation",
+   "stage": "S0",
+   "workstream": "W1",
+   "agent": "claude-ai01",
+   "reviewer": "codex-ai01",
+   "title": "Phase 0 inventory, Planka capability report, ADR-0001..0009",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [],
+   "blocked_by_decisions": [],
+   "scope": [
+    "contracts/",
+    "engine/domain/",
+    "engine/db/",
+    "docs/adr/"
+   ],
+   "status": "IN_REVIEW"
+  },
+  {
+   "task_id": "F-S0-W1-02",
+   "kind": "foundation",
+   "stage": "S0",
+   "workstream": "W1",
+   "agent": "claude-ai01",
+   "reviewer": "codex-ai01",
+   "title": "Freeze OpenAPI v1 + JSON Schemas (contracts-v1.0.0)",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "F-S0-W1-01"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "contracts/",
+    "engine/domain/",
+    "engine/db/",
+    "docs/adr/"
+   ],
+   "status": "IN_REVIEW"
+  },
+  {
+   "task_id": "F-S0-W8-01",
+   "kind": "foundation",
+   "stage": "S0",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "Isolated stack, Playwright harness, evidence collector/verifier/gate, Makefile",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "F-S0-W1-01"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile"
+   ],
+   "status": "IN_REVIEW"
+  },
+  {
+   "task_id": "F-S0-W8-02",
+   "kind": "foundation",
+   "stage": "S0",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "GitLab CI pipeline + protected verifier job + artifact retention",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "F-S0-W8-01"
+   ],
+   "blocked_by_decisions": [
+    "D-02",
+    "D-05"
+   ],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile"
+   ],
+   "status": "BLOCKED"
+  },
+  {
+   "task_id": "F-S1-W1-01",
+   "kind": "foundation",
+   "stage": "S1",
+   "workstream": "W1",
+   "agent": "claude-ai01",
+   "reviewer": "codex-ai01",
+   "title": "Engine skeleton: FastAPI, Engine PG role/db, Alembic, domain transition service, outbox/inbox, idempotency",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "G-S0",
+    "F-S0-W1-02"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "contracts/",
+    "engine/domain/",
+    "engine/db/",
+    "docs/adr/"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "F-S1-W2-01",
+   "kind": "foundation",
+   "stage": "S1",
+   "workstream": "W2",
+   "agent": "codex-ai01",
+   "reviewer": "claude-ai02",
+   "title": "Scheduler: SKIP LOCKED claim, lease/epoch/fencing, partial unique indexes",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "F-S1-W1-01"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "engine/scheduler/",
+    "tests/fault/scheduler/"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "F-S1-W3-01",
+   "kind": "foundation",
+   "stage": "S1",
+   "workstream": "W3",
+   "agent": "claude-ai02",
+   "reviewer": "codex-ai02",
+   "title": "Runner gateway client + fake provider CLI fixture (success/error/hang/auth/429/malformed/child procs)",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "F-S0-W1-02"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "runner/",
+    "deploy/systemd/"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "F-S1-W4-01",
+   "kind": "foundation",
+   "stage": "S1",
+   "workstream": "W4",
+   "agent": "codex-ai02",
+   "reviewer": "claude-mis",
+   "title": "Planka adapter: service API key, webhook inbox, reconcile loop, list-ID projection, echo suppression",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "F-S1-W1-01"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "engine/adapters/planka/"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "F-S1-W5-01",
+   "kind": "foundation",
+   "stage": "S1",
+   "workstream": "W5",
+   "agent": "claude-mis",
+   "reviewer": "codex-mis",
+   "title": "Command Center web shell (React/TS, same-origin, auth) + task detail page",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "F-S0-W1-02"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "web/dashboard/",
+    "web/graph/",
+    "web/tasks/"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "F-S1-W7-01",
+   "kind": "foundation",
+   "stage": "S1",
+   "workstream": "W7",
+   "agent": "claude-alarmchang",
+   "reviewer": "codex-alarmchang",
+   "title": "Evidence store + finalize + query API wired to collector/manifest",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "F-S1-W1-01",
+    "F-S0-W8-01"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "web/studio/",
+    "web/evidence/",
+    "engine/evidence/",
+    "engine/specs/"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "F-S2-W3-01",
+   "kind": "foundation",
+   "stage": "S2",
+   "workstream": "W3",
+   "agent": "claude-ai02",
+   "reviewer": "codex-ai02",
+   "title": "systemd template units per agent account, cgroup limits, process-tree cancel",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "G-S1"
+   ],
+   "blocked_by_decisions": [
+    "D-03",
+    "D-06"
+   ],
+   "scope": [
+    "runner/",
+    "deploy/systemd/"
+   ],
+   "status": "BLOCKED"
+  },
+  {
+   "task_id": "F-S2-W5-01",
+   "kind": "foundation",
+   "stage": "S2",
+   "workstream": "W5",
+   "agent": "claude-mis",
+   "reviewer": "codex-mis",
+   "title": "Agent Center UI (states, drain/enable/disable, requested/confirmed)",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "G-S1"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "web/dashboard/",
+    "web/graph/",
+    "web/tasks/"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "F-S3-W1-01",
+   "kind": "foundation",
+   "stage": "S3",
+   "workstream": "W1",
+   "agent": "claude-ai01",
+   "reviewer": "codex-ai01",
+   "title": "RBAC per object, SSE with cursor/snapshot, revocation",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "G-S2"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "contracts/",
+    "engine/domain/",
+    "engine/db/",
+    "docs/adr/"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "F-S3-W7-01",
+   "kind": "foundation",
+   "stage": "S3",
+   "workstream": "W7",
+   "agent": "claude-alarmchang",
+   "reviewer": "codex-alarmchang",
+   "title": "Specification Studio (Markdown, images, sessions, digest-bound approval, materialize)",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "G-S2"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "web/studio/",
+    "web/evidence/",
+    "engine/evidence/",
+    "engine/specs/"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "F-S3-W5-01",
+   "kind": "foundation",
+   "stage": "S3",
+   "workstream": "W5",
+   "agent": "claude-mis",
+   "reviewer": "codex-mis",
+   "title": "Global View + DAG (React Flow) + attention inbox",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "G-S2",
+    "F-S3-W1-01"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "web/dashboard/",
+    "web/graph/",
+    "web/tasks/"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "F-S4-W6-01",
+   "kind": "foundation",
+   "stage": "S4",
+   "workstream": "W6",
+   "agent": "codex-mis",
+   "reviewer": "claude-alarmchang",
+   "title": "Git broker (bundle verify, safe config, controlled refs, MR dedup, candidate strategy)",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "G-S3"
+   ],
+   "blocked_by_decisions": [
+    "D-02"
+   ],
+   "scope": [
+    "git-broker/",
+    "engine/review/"
+   ],
+   "status": "BLOCKED"
+  },
+  {
+   "task_id": "F-S4-W6-02",
+   "kind": "foundation",
+   "stage": "S4",
+   "workstream": "W6",
+   "agent": "codex-mis",
+   "reviewer": "claude-alarmchang",
+   "title": "Cross-provider review pipeline + review schema",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "F-S4-W6-01"
+   ],
+   "blocked_by_decisions": [
+    "D-05"
+   ],
+   "scope": [
+    "git-broker/",
+    "engine/review/"
+   ],
+   "status": "BLOCKED"
+  },
+  {
+   "task_id": "F-S5-W7-01",
+   "kind": "foundation",
+   "stage": "S5",
+   "workstream": "W7",
+   "agent": "claude-alarmchang",
+   "reviewer": "codex-alarmchang",
+   "title": "Test & Evidence Center UI (catalog, history, playback, isolated report origin)",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "G-S4"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "web/studio/",
+    "web/evidence/",
+    "engine/evidence/",
+    "engine/specs/"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "F-S5-W8-01",
+   "kind": "foundation",
+   "stage": "S5",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "Retention, quota alarms, legal hold",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "G-S4"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "F-S6-W3-01",
+   "kind": "foundation",
+   "stage": "S6",
+   "workstream": "W3",
+   "agent": "claude-ai02",
+   "reviewer": "codex-ai02",
+   "title": "Live provider probes and adapters for claude/codex CLIs",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "G-S5"
+   ],
+   "blocked_by_decisions": [
+    "D-03",
+    "D-04"
+   ],
+   "scope": [
+    "runner/",
+    "deploy/systemd/"
+   ],
+   "status": "BLOCKED"
+  },
+  {
+   "task_id": "F-S6-W8-01",
+   "kind": "foundation",
+   "stage": "S6",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "Perf/soak/DR harness on representative environment",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "G-S5"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "F-S7-W8-01",
+   "kind": "foundation",
+   "stage": "S7",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "Runbooks, rollback, UAT scripts for two sample projects",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "G-S6"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "T-B0-001",
+   "kind": "acceptance",
+   "stage": "S0",
+   "workstream": "W4",
+   "agent": "codex-ai02",
+   "reviewer": "claude-mis",
+   "title": "原生看板 baseline",
+   "requirement_ids": [
+    "FR-B0-001"
+   ],
+   "case_ids": [
+    "B0-001"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "隔離 Planka 已啟動且 seeded 使用者可登入",
+   "when": "登入、建專案/清單/卡片、拖卡、留言、上傳附件、刷新",
+   "then": "資料與附件正確保存，權限與原生操作無退化",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S0-W8-01"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "engine/adapters/planka/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S0 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-B0-002",
+   "kind": "acceptance",
+   "stage": "S0",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "原生看板重啟",
+   "requirement_ids": [
+    "FR-B0-002"
+   ],
+   "case_ids": [
+    "B0-002"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "已有卡片與附件",
+   "when": "重啟 app/DB 並重新登入",
+   "then": "卡片、清單、附件、權限不變，無重複資料",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S0-W8-01"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S0 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-B0-003",
+   "kind": "acceptance",
+   "stage": "S0",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "證據正反控制",
+   "requirement_ids": [
+    "FR-B0-003"
+   ],
+   "case_ids": [
+    "B0-003"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "CI 啟動真 app",
+   "when": "執行正常 assertion 及故意失敗的獨立 negative-control run",
+   "then": "正常 run PASS；negative-control 真正 FAIL 且 gate 拒絕；兩者證據可讀（本控制案例本身 PASS）",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S0-W8-01"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S0 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-B0-004",
+   "kind": "acceptance",
+   "stage": "S0",
+   "workstream": "W1",
+   "agent": "claude-ai01",
+   "reviewer": "codex-ai01",
+   "title": "版本與授權盤點",
+   "requirement_ids": [
+    "FR-B0-004"
+   ],
+   "case_ids": [
+    "B0-004"
+   ],
+   "profile": "fake",
+   "mode": "terminal",
+   "given": "候選 Planka/CLI/GitLab 資源可查",
+   "when": "執行 doctor、檢查 pinned versions/license/API/CLI capabilities",
+   "then": "報告含版本、範圍、限制及 ADR；不印 secret；無未解決阻擋決策",
+   "required_evidence": [
+    "terminal_recording",
+    "command_log",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S0-W1-01"
+   ],
+   "blocked_by_decisions": [
+    "D-01",
+    "D-03",
+    "D-06"
+   ],
+   "scope": [
+    "contracts/",
+    "engine/domain/",
+    "engine/db/",
+    "docs/adr/",
+    "tests/terminal/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S0 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-B0-005",
+   "kind": "acceptance",
+   "stage": "S0",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "備份恢復 baseline",
+   "requirement_ids": [
+    "FR-B0-005"
+   ],
+   "case_ids": [
+    "B0-005"
+   ],
+   "profile": "fake",
+   "mode": "terminal",
+   "given": "隔離 DB 有 seeded 卡片及附件",
+   "when": "備份、復原到新 DB/volume，啟動應用",
+   "then": "資料計數及 hash 一致；恢復環境預設禁止派工",
+   "required_evidence": [
+    "terminal_recording",
+    "command_log",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S0-W8-01"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile",
+    "tests/terminal/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S0 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-B0-006",
+   "kind": "acceptance",
+   "stage": "S0",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "契約及門禁 baseline",
+   "requirement_ids": [
+    "FR-B0-006"
+   ],
+   "case_ids": [
+    "B0-006"
+   ],
+   "profile": "fake",
+   "mode": "terminal",
+   "given": "OpenAPI/JSON Schema 與 CI harness 已建立",
+   "when": "執行 contract tests，故意傳缺欄位及錯誤 schema",
+   "then": "合法契約通過；無效 payload 拒絕且 gate 不誤放行",
+   "required_evidence": [
+    "terminal_recording",
+    "command_log",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S0-W8-01"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile",
+    "tests/terminal/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S0 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-C1-001",
+   "kind": "acceptance",
+   "stage": "S1",
+   "workstream": "W2",
+   "agent": "codex-ai01",
+   "reviewer": "claude-ai02",
+   "title": "卡片到 runner 垂直切片",
+   "requirement_ids": [
+    "FR-C1-001"
+   ],
+   "case_ids": [
+    "C1-001"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "核准卡片、可用 fixture runner，設可控 barrier",
+   "when": "拖至 Ready，觀察執行，再解除 barrier",
+   "then": "一個 attempt、正確狀態投影、lease 釋放；未驗收不可 Done",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S1-W2-01",
+    "F-S1-W3-01",
+    "G-S0"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "engine/scheduler/",
+    "tests/fault/scheduler/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S1 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-C1-002",
+   "kind": "acceptance",
+   "stage": "S1",
+   "workstream": "W4",
+   "agent": "codex-ai02",
+   "reviewer": "claude-mis",
+   "title": "重複 webhook",
+   "requirement_ids": [
+    "FR-C1-002"
+   ],
+   "case_ids": [
+    "C1-002"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "已綁定 managed card",
+   "when": "同一 event 重送 10 次、刷新頁面",
+   "then": "一個 task、一個命令結果、無重複派工",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S1-W4-01",
+    "F-S1-W5-01",
+    "G-S0"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "engine/adapters/planka/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S1 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-C1-003",
+   "kind": "acceptance",
+   "stage": "S1",
+   "workstream": "W2",
+   "agent": "codex-ai01",
+   "reviewer": "claude-ai02",
+   "title": "雙 scheduler 原子 claim",
+   "requirement_ids": [
+    "FR-C1-003"
+   ],
+   "case_ids": [
+    "C1-003"
+   ],
+   "profile": "fake",
+   "mode": "terminal",
+   "given": "兩 scheduler、單一 ready task / worker",
+   "when": "以 barrier 同時 claim，重複 100 輪",
+   "then": "每輪最多一 active lease/attempt，DB invariant 成立",
+   "required_evidence": [
+    "terminal_recording",
+    "command_log",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S1-W2-01",
+    "F-S1-W3-01",
+    "G-S0"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "engine/scheduler/",
+    "tests/fault/scheduler/",
+    "tests/terminal/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S1 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-C1-004",
+   "kind": "acceptance",
+   "stage": "S1",
+   "workstream": "W4",
+   "agent": "codex-ai02",
+   "reviewer": "claude-mis",
+   "title": "同步中斷與對帳",
+   "requirement_ids": [
+    "FR-C1-004"
+   ],
+   "case_ids": [
+    "C1-004"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "Engine 與 Planka 已同步",
+   "when": "停 Engine，操作原生卡，再恢復並 reconcile",
+   "then": "原生可用、顯示過期，managed projection 補齊且無 echo",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S1-W4-01",
+    "F-S1-W5-01",
+    "G-S0"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "engine/adapters/planka/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S1 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-C1-005",
+   "kind": "acceptance",
+   "stage": "S1",
+   "workstream": "W4",
+   "agent": "codex-ai02",
+   "reviewer": "claude-mis",
+   "title": "阻止拖到 Done",
+   "requirement_ids": [
+    "FR-C1-005"
+   ],
+   "case_ids": [
+    "C1-005"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "managed task 尚未驗收",
+   "when": "拖到 Done；另拖一般 unmanaged 卡",
+   "then": "managed 拒絕並恢復；一般卡片照常操作",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S1-W4-01",
+    "F-S1-W5-01",
+    "G-S0"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "engine/adapters/planka/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S1 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-C1-006",
+   "kind": "acceptance",
+   "stage": "S1",
+   "workstream": "W3",
+   "agent": "claude-ai02",
+   "reviewer": "codex-ai02",
+   "title": "runner 事件契約",
+   "requirement_ids": [
+    "FR-C1-006"
+   ],
+   "case_ids": [
+    "C1-006"
+   ],
+   "profile": "fake",
+   "mode": "terminal",
+   "given": "真 process fixture，可輸出合法及畸形 JSONL",
+   "when": "啟動、輸出未知 event、malformed event、finish",
+   "then": "合法事件保留，未知安全分類，畸形不產生假 PASS",
+   "required_evidence": [
+    "terminal_recording",
+    "command_log",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S1-W3-01",
+    "G-S0"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "runner/",
+    "deploy/systemd/",
+    "tests/terminal/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S1 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-C1-007",
+   "kind": "acceptance",
+   "stage": "S1",
+   "workstream": "W1",
+   "agent": "claude-ai01",
+   "reviewer": "codex-ai01",
+   "title": "命令去重與 version",
+   "requirement_ids": [
+    "FR-C1-007"
+   ],
+   "case_ids": [
+    "C1-007"
+   ],
+   "profile": "fake",
+   "mode": "terminal",
+   "given": "已有 task",
+   "when": "重送相同 idempotency key；不同 payload；舊 version",
+   "then": "同結果、不同 payload 409、過期 version 409，無多餘事件",
+   "required_evidence": [
+    "terminal_recording",
+    "command_log",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S1-W1-01",
+    "G-S0"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "contracts/",
+    "engine/domain/",
+    "engine/db/",
+    "docs/adr/",
+    "tests/terminal/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S1 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-C1-008",
+   "kind": "acceptance",
+   "stage": "S1",
+   "workstream": "W7",
+   "agent": "claude-alarmchang",
+   "reviewer": "codex-alarmchang",
+   "title": "最小證據查詢",
+   "requirement_ids": [
+    "FR-C1-008"
+   ],
+   "case_ids": [
+    "C1-008"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "已有真 smoke run metadata",
+   "when": "進 task detail 查看 run/報告",
+   "then": "正確 run/commit/status 顯示，非該專案不可讀",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S1-W5-01",
+    "F-S1-W7-01",
+    "G-S0"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "web/studio/",
+    "web/evidence/",
+    "engine/evidence/",
+    "engine/specs/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S1 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-F2-001",
+   "kind": "acceptance",
+   "stage": "S2",
+   "workstream": "W2",
+   "agent": "codex-ai01",
+   "reviewer": "claude-ai02",
+   "title": "八個 agent 並行",
+   "requirement_ids": [
+    "FR-F2-001"
+   ],
+   "case_ids": [
+    "F2-001"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "8 隔離 fixture workers、至少 16 ready tasks",
+   "when": "派工、同時觀察 8 個 active、完成第一波",
+   "then": "每 agent 一 active，每 task 唯一，剩餘任務正確排隊再派",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S2-W5-01",
+    "G-S1"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "engine/scheduler/",
+    "tests/fault/scheduler/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S2 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-F2-002",
+   "kind": "acceptance",
+   "stage": "S2",
+   "workstream": "W2",
+   "agent": "codex-ai01",
+   "reviewer": "claude-ai02",
+   "title": "能力與 pinned agent",
+   "requirement_ids": [
+    "FR-F2-002"
+   ],
+   "case_ids": [
+    "F2-002"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "不同 tags/專案 ACL，兩個 ready tasks",
+   "when": "選指定 agent 並設不可滿足 capability",
+   "then": "符合者領取，不符合者等待且有原因",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S2-W5-01",
+    "G-S1"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "engine/scheduler/",
+    "tests/fault/scheduler/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S2 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-F2-003",
+   "kind": "acceptance",
+   "stage": "S2",
+   "workstream": "W2",
+   "agent": "codex-ai01",
+   "reviewer": "claude-ai02",
+   "title": "優先級及公平性",
+   "requirement_ids": [
+    "FR-F2-003"
+   ],
+   "case_ids": [
+    "F2-003"
+   ],
+   "profile": "fake",
+   "mode": "terminal",
+   "given": "多 project 有不同 priority 與等待時間",
+   "when": "施加併發限制及長時間 fixture 排隊",
+   "then": "排序/aging 可驗證，project concurrency 不超限，無飢餓",
+   "required_evidence": [
+    "terminal_recording",
+    "command_log",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S2-W5-01",
+    "G-S1"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "engine/scheduler/",
+    "tests/fault/scheduler/",
+    "tests/terminal/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S2 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-F2-004",
+   "kind": "acceptance",
+   "stage": "S2",
+   "workstream": "W3",
+   "agent": "claude-ai02",
+   "reviewer": "codex-ai02",
+   "title": "drain/disable",
+   "requirement_ids": [
+    "FR-F2-004"
+   ],
+   "case_ids": [
+    "F2-004"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "一 worker 正在工作，另有 ready task",
+   "when": "drain、完成目前工作，再 enable",
+   "then": "不中斷現有工作、不領新任務、enable 後可領",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S2-W3-01",
+    "F-S2-W5-01",
+    "G-S1"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "runner/",
+    "deploy/systemd/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S2 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-F2-005",
+   "kind": "acceptance",
+   "stage": "S2",
+   "workstream": "W3",
+   "agent": "claude-ai02",
+   "reviewer": "codex-ai02",
+   "title": "取消與子程序",
+   "requirement_ids": [
+    "FR-F2-005"
+   ],
+   "case_ids": [
+    "F2-005"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "fixture 建立 child/grandchild",
+   "when": "UI cancel，等待 ACK，查 cgroup/process",
+   "then": "先 requested 再 canceled，所有子程序停止，證據保留",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S2-W3-01",
+    "F-S2-W5-01",
+    "G-S1"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "runner/",
+    "deploy/systemd/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S2 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-F2-006",
+   "kind": "acceptance",
+   "stage": "S2",
+   "workstream": "W2",
+   "agent": "codex-ai01",
+   "reviewer": "claude-ai02",
+   "title": "heartbeat 遺失與 fencing",
+   "requirement_ids": [
+    "FR-F2-006"
+   ],
+   "case_ids": [
+    "F2-006"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "runner 有 active lease",
+   "when": "隔離網路至 expiry，嘗試舊 epoch finish，再恢復",
+   "then": "顯示 recovery/attention；舊 epoch 拒絕；確認停止前不重派",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S2-W5-01",
+    "G-S1"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "engine/scheduler/",
+    "tests/fault/scheduler/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S2 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-F2-007",
+   "kind": "acceptance",
+   "stage": "S2",
+   "workstream": "W3",
+   "agent": "claude-ai02",
+   "reviewer": "codex-ai02",
+   "title": "活著但卡住",
+   "requirement_ids": [
+    "FR-F2-007"
+   ],
+   "case_ids": [
+    "F2-007"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "fixture 持續 heartbeat 不送 progress",
+   "when": "經注入時鐘觸發 inactivity，停止及重試",
+   "then": "辨識 stuck 非 offline，有限重試，保留原 attempts",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S2-W3-01",
+    "F-S2-W5-01",
+    "G-S1"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "runner/",
+    "deploy/systemd/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S2 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-F2-008",
+   "kind": "acceptance",
+   "stage": "S2",
+   "workstream": "W3",
+   "agent": "claude-ai02",
+   "reviewer": "codex-ai02",
+   "title": "長時間正常測試",
+   "requirement_ids": [
+    "FR-F2-008"
+   ],
+   "case_ids": [
+    "F2-008"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "fixture 長測試宣告進度及合理 timeout",
+   "when": "執行超過一般 inactivity interval",
+   "then": "有效子階段不誤判，總 deadline 仍受控",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S2-W3-01",
+    "F-S2-W5-01",
+    "G-S1"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "runner/",
+    "deploy/systemd/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S2 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-F2-009",
+   "kind": "acceptance",
+   "stage": "S2",
+   "workstream": "W3",
+   "agent": "claude-ai02",
+   "reviewer": "codex-ai02",
+   "title": "認證失效",
+   "requirement_ids": [
+    "FR-F2-009"
+   ],
+   "case_ids": [
+    "F2-009"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "fixture 回 auth_required",
+   "when": "派工並等待結果，管理者確認",
+   "then": "隔離身份、提醒，不盲重試、不讀 token",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S2-W3-01",
+    "F-S2-W5-01",
+    "G-S1"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "runner/",
+    "deploy/systemd/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S2 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-F2-010",
+   "kind": "acceptance",
+   "stage": "S2",
+   "workstream": "W2",
+   "agent": "codex-ai01",
+   "reviewer": "claude-ai02",
+   "title": "429 與 retry budget",
+   "requirement_ids": [
+    "FR-F2-010"
+   ],
+   "case_ids": [
+    "F2-010"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "fixture 返回 429/Retry-After",
+   "when": "觸發多次失敗、推進時鐘",
+   "then": "尊重退避、有限次數，耗盡後 attention",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S2-W5-01",
+    "G-S1"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "engine/scheduler/",
+    "tests/fault/scheduler/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S2 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-F2-011",
+   "kind": "acceptance",
+   "stage": "S2",
+   "workstream": "W2",
+   "agent": "codex-ai01",
+   "reviewer": "claude-ai02",
+   "title": "控制面與 DB 重啟",
+   "requirement_ids": [
+    "FR-F2-011"
+   ],
+   "case_ids": [
+    "F2-011"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "存在 running/queued/outbox",
+   "when": "kill scheduler、重啟 DB 及 Engine",
+   "then": "歷史保留、reconcile 安全恢復，無重派/孤兒",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S2-W5-01",
+    "G-S1"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "engine/scheduler/",
+    "tests/fault/scheduler/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S2 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-F2-012",
+   "kind": "acceptance",
+   "stage": "S2",
+   "workstream": "W3",
+   "agent": "claude-ai02",
+   "reviewer": "codex-ai02",
+   "title": "帳號及 worktree 隔離",
+   "requirement_ids": [
+    "FR-F2-012"
+   ],
+   "case_ids": [
+    "F2-012"
+   ],
+   "profile": "fake",
+   "mode": "terminal",
+   "given": "8 Unix users、各自 workspace",
+   "when": "嘗試跨帳號讀/寫及讀憑證、越權操作",
+   "then": "OS/RBAC 拒絕；各自 branch 不衝突；無 root/docker socket",
+   "required_evidence": [
+    "terminal_recording",
+    "command_log",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S2-W3-01",
+    "F-S2-W5-01",
+    "G-S1"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "runner/",
+    "deploy/systemd/",
+    "tests/terminal/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S2 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-F2-013",
+   "kind": "acceptance",
+   "stage": "S2",
+   "workstream": "W3",
+   "agent": "claude-ai02",
+   "reviewer": "codex-ai02",
+   "title": "不明取消結果",
+   "requirement_ids": [
+    "FR-F2-013"
+   ],
+   "case_ids": [
+    "F2-013"
+   ],
+   "profile": "fake",
+   "mode": "terminal",
+   "given": "失聯 worker 仍可能活著",
+   "when": "取消後切斷 ACK，嘗試重新派工",
+   "then": "保持 quarantine/attention，不假裝停止或重派",
+   "required_evidence": [
+    "terminal_recording",
+    "command_log",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S2-W3-01",
+    "F-S2-W5-01",
+    "G-S1"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "runner/",
+    "deploy/systemd/",
+    "tests/terminal/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S2 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-P3-001",
+   "kind": "acceptance",
+   "stage": "S3",
+   "workstream": "W7",
+   "agent": "claude-alarmchang",
+   "reviewer": "codex-alarmchang",
+   "title": "規格討論及圖片",
+   "requirement_ids": [
+    "FR-P3-001"
+   ],
+   "case_ids": [
+    "P3-001"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "有效 project member、fixture conversation",
+   "when": "輸入 Markdown、上傳圖片、續談及儲存草稿",
+   "then": "訊息/附件與 session 正確保留，未產生開發副作用",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S3-W7-01",
+    "G-S2"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "web/studio/",
+    "web/evidence/",
+    "engine/evidence/",
+    "engine/specs/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S3 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-P3-002",
+   "kind": "acceptance",
+   "stage": "S3",
+   "workstream": "W7",
+   "agent": "claude-alarmchang",
+   "reviewer": "codex-alarmchang",
+   "title": "核准版本及修改失效",
+   "requirement_ids": [
+    "FR-P3-002"
+   ],
+   "case_ids": [
+    "P3-002"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "草稿和 owner",
+   "when": "未核准派工，核准，修改規格再派工",
+   "then": "未核准拒絕；核准綁 digest；修改後需重新核准",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S3-W7-01",
+    "G-S2"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "web/studio/",
+    "web/evidence/",
+    "engine/evidence/",
+    "engine/specs/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S3 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-P3-003",
+   "kind": "acceptance",
+   "stage": "S3",
+   "workstream": "W7",
+   "agent": "claude-alarmchang",
+   "reviewer": "codex-alarmchang",
+   "title": "任務拆解原子化",
+   "requirement_ids": [
+    "FR-P3-003"
+   ],
+   "case_ids": [
+    "P3-003"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "approved spec、fixture DAG proposal",
+   "when": "確認兩次或模擬回應遺失後重送",
+   "then": "只建立一組 DAG，錯誤 proposal 不部分寫入",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S3-W7-01",
+    "G-S2"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "web/studio/",
+    "web/evidence/",
+    "engine/evidence/",
+    "engine/specs/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S3 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-P3-004",
+   "kind": "acceptance",
+   "stage": "S3",
+   "workstream": "W2",
+   "agent": "codex-ai01",
+   "reviewer": "claude-ai02",
+   "title": "依賴阻塞與解除",
+   "requirement_ids": [
+    "FR-P3-004"
+   ],
+   "case_ids": [
+    "P3-004"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "A→B→C，B/C ready request",
+   "when": "驗收 A、觀察 B，再驗收 B",
+   "then": "前置未 Done 不派工；有效 Done 後正確解除",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S3-W5-01",
+    "G-S2"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "engine/scheduler/",
+    "tests/fault/scheduler/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S3 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-P3-005",
+   "kind": "acceptance",
+   "stage": "S3",
+   "workstream": "W2",
+   "agent": "codex-ai01",
+   "reviewer": "claude-ai02",
+   "title": "併發循環偵測",
+   "requirement_ids": [
+    "FR-P3-005"
+   ],
+   "case_ids": [
+    "P3-005"
+   ],
+   "profile": "fake",
+   "mode": "terminal",
+   "given": "同 project A/B 無依賴",
+   "when": "兩 client 同時加 A→B / B→A",
+   "then": "最多一個成功，無 cycle；self/cross-project 也拒絕",
+   "required_evidence": [
+    "terminal_recording",
+    "command_log",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S3-W5-01",
+    "G-S2"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "engine/scheduler/",
+    "tests/fault/scheduler/",
+    "tests/terminal/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S3 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-P3-006",
+   "kind": "acceptance",
+   "stage": "S3",
+   "workstream": "W5",
+   "agent": "claude-mis",
+   "reviewer": "codex-mis",
+   "title": "跨專案 Global View",
+   "requirement_ids": [
+    "FR-P3-006"
+   ],
+   "case_ids": [
+    "P3-006"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "兩 project、多種狀態、父子任務",
+   "when": "登入、篩選、點入 DAG、變更 scope",
+   "then": "計數與 DB 一致、不重複父任務、空 scope N/A、阻塞理由正確",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S3-W5-01",
+    "G-S2"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "web/dashboard/",
+    "web/graph/",
+    "web/tasks/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S3 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-P3-007",
+   "kind": "acceptance",
+   "stage": "S3",
+   "workstream": "W5",
+   "agent": "claude-mis",
+   "reviewer": "codex-mis",
+   "title": "SSE 斷線續接",
+   "requirement_ids": [
+    "FR-P3-007"
+   ],
+   "case_ids": [
+    "P3-007"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "已有 active task 及 dashboard",
+   "when": "斷 SSE、改狀態、重連、測試過期 cursor",
+   "then": "補事件或重新 snapshot，不倒退、不重複",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S3-W5-01",
+    "G-S2"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "web/dashboard/",
+    "web/graph/",
+    "web/tasks/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S3 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-P3-008",
+   "kind": "acceptance",
+   "stage": "S3",
+   "workstream": "W1",
+   "agent": "claude-ai01",
+   "reviewer": "codex-ai01",
+   "title": "跨專案 ACL/RBAC",
+   "requirement_ids": [
+    "FR-P3-008"
+   ],
+   "case_ids": [
+    "P3-008"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "owner/dev/viewer 及另一 project",
+   "when": "嘗試讀/寫他人 task、run、artifact、SSE",
+   "then": "API/畫面/計數皆隔離；撤權後連線及下載失效",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S3-W1-01",
+    "G-S2"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "contracts/",
+    "engine/domain/",
+    "engine/db/",
+    "docs/adr/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S3 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-P3-009",
+   "kind": "acceptance",
+   "stage": "S3",
+   "workstream": "W7",
+   "agent": "claude-alarmchang",
+   "reviewer": "codex-alarmchang",
+   "title": "附件及惡意輸入",
+   "requirement_ids": [
+    "FR-P3-009"
+   ],
+   "case_ids": [
+    "P3-009"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "合成惡意檔名/HTML/超限檔案",
+   "when": "上傳、開啟、嘗試未授權下載",
+   "then": "限制及脫敏正確；無 XSS/path traversal；拒絕越權",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S3-W7-01",
+    "G-S2"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "web/studio/",
+    "web/evidence/",
+    "engine/evidence/",
+    "engine/specs/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S3 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-P3-010",
+   "kind": "acceptance",
+   "stage": "S3",
+   "workstream": "W5",
+   "agent": "claude-mis",
+   "reviewer": "codex-mis",
+   "title": "注意事項去重",
+   "requirement_ids": [
+    "FR-P3-010"
+   ],
+   "case_ids": [
+    "P3-010"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "同 fault 多次、兩個不同 faults",
+   "when": "查看 inbox、ack、修復並 resolve",
+   "then": "同 fault 一筆；ack 不等於 resolved；可跳轉 evidence",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S3-W5-01",
+    "G-S2"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "web/dashboard/",
+    "web/graph/",
+    "web/tasks/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S3 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-P3-011",
+   "kind": "acceptance",
+   "stage": "S3",
+   "workstream": "W4",
+   "agent": "codex-ai02",
+   "reviewer": "claude-mis",
+   "title": "刪除 managed card",
+   "requirement_ids": [
+    "FR-P3-011"
+   ],
+   "case_ids": [
+    "P3-011"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "卡片有 active attempt",
+   "when": "嘗試刪除或模擬外部刪除事件",
+   "then": "不得默默取消；顯示可追溯 attention/明確決策",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S3-W5-01",
+    "G-S2"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "engine/adapters/planka/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S3 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-G4-001",
+   "kind": "acceptance",
+   "stage": "S4",
+   "workstream": "W6",
+   "agent": "codex-mis",
+   "reviewer": "claude-alarmchang",
+   "title": "真 GitLab MR 與保護 main",
+   "requirement_ids": [
+    "FR-G4-001"
+   ],
+   "case_ids": [
+    "G4-001"
+   ],
+   "profile": "sandbox",
+   "mode": "ui",
+   "given": "核准 sandbox repo 及 broker",
+   "when": "fixture 產生 commit、broker push/create MR、查遠端",
+   "then": "唯一正確 MR/branch；禁止 agent push main、無 token 洩漏",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S4-W6-01",
+    "F-S4-W6-02",
+    "G-S3"
+   ],
+   "blocked_by_decisions": [
+    "D-02"
+   ],
+   "scope": [
+    "git-broker/",
+    "engine/review/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S4 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-G4-002",
+   "kind": "acceptance",
+   "stage": "S4",
+   "workstream": "W6",
+   "agent": "codex-mis",
+   "reviewer": "claude-alarmchang",
+   "title": "跨 agent review",
+   "requirement_ids": [
+    "FR-G4-002"
+   ],
+   "case_ids": [
+    "G4-002"
+   ],
+   "profile": "sandbox",
+   "mode": "ui",
+   "given": "dev commit，另一 reviewer 可用",
+   "when": "提交 review，嘗試自審，再由不同身份審查",
+   "then": "自審拒絕；獨立 review 綁 exact candidate",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S4-W6-01",
+    "F-S4-W6-02",
+    "G-S3"
+   ],
+   "blocked_by_decisions": [
+    "D-02"
+   ],
+   "scope": [
+    "git-broker/",
+    "engine/review/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S4 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-G4-003",
+   "kind": "acceptance",
+   "stage": "S4",
+   "workstream": "W6",
+   "agent": "codex-mis",
+   "reviewer": "claude-alarmchang",
+   "title": "Review fail-fix-pass",
+   "requirement_ids": [
+    "FR-G4-003"
+   ],
+   "case_ids": [
+    "G4-003"
+   ],
+   "profile": "sandbox",
+   "mode": "ui",
+   "given": "fixture reviewer 有 finding",
+   "when": "拒絕→建立 fix attempt→新 commit→重新 review",
+   "then": "舊 review 失效、歷史留存、新候選才可接受",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S4-W6-01",
+    "F-S4-W6-02",
+    "G-S3"
+   ],
+   "blocked_by_decisions": [
+    "D-02"
+   ],
+   "scope": [
+    "git-broker/",
+    "engine/review/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S4 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-G4-004",
+   "kind": "acceptance",
+   "stage": "S4",
+   "workstream": "W6",
+   "agent": "codex-mis",
+   "reviewer": "claude-alarmchang",
+   "title": "CI fail-fix-pass",
+   "requirement_ids": [
+    "FR-G4-004"
+   ],
+   "case_ids": [
+    "G4-004"
+   ],
+   "profile": "sandbox",
+   "mode": "ui",
+   "given": "sandbox pipeline 可控制失敗",
+   "when": "push failing test，修正再跑",
+   "then": "失敗禁止 merge；修正後同 SHA gates 全通過方可待核准",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S4-W6-01",
+    "F-S4-W6-02",
+    "G-S3"
+   ],
+   "blocked_by_decisions": [
+    "D-02"
+   ],
+   "scope": [
+    "git-broker/",
+    "engine/review/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S4 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-G4-005",
+   "kind": "acceptance",
+   "stage": "S4",
+   "workstream": "W6",
+   "agent": "codex-mis",
+   "reviewer": "claude-alarmchang",
+   "title": "Git 外部副作用去重",
+   "requirement_ids": [
+    "FR-G4-005"
+   ],
+   "case_ids": [
+    "G4-005"
+   ],
+   "profile": "sandbox",
+   "mode": "terminal",
+   "given": "可注入 Git API timeout",
+   "when": "建立 MR 後丟失 response、重送 operation",
+   "then": "reconcile 只找到一 MR，不重複建立或 force push",
+   "required_evidence": [
+    "terminal_recording",
+    "command_log",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S4-W6-01",
+    "F-S4-W6-02",
+    "G-S3"
+   ],
+   "blocked_by_decisions": [
+    "D-02"
+   ],
+   "scope": [
+    "git-broker/",
+    "engine/review/",
+    "tests/terminal/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S4 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-G4-006",
+   "kind": "acceptance",
+   "stage": "S4",
+   "workstream": "W6",
+   "agent": "codex-mis",
+   "reviewer": "claude-alarmchang",
+   "title": "target race",
+   "requirement_ids": [
+    "FR-G4-006"
+   ],
+   "case_ids": [
+    "G4-006"
+   ],
+   "profile": "sandbox",
+   "mode": "ui",
+   "given": "candidate 已綠，target 分支可變更",
+   "when": "合併前推入另一合法變更",
+   "then": "舊 candidate 不可合併；新 candidate 重審重驗",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S4-W6-01",
+    "F-S4-W6-02",
+    "G-S3"
+   ],
+   "blocked_by_decisions": [
+    "D-02"
+   ],
+   "scope": [
+    "git-broker/",
+    "engine/review/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S4 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-G4-007",
+   "kind": "acceptance",
+   "stage": "S4",
+   "workstream": "W6",
+   "agent": "codex-mis",
+   "reviewer": "claude-alarmchang",
+   "title": "broker ACL/CA",
+   "requirement_ids": [
+    "FR-G4-007"
+   ],
+   "case_ids": [
+    "G4-007"
+   ],
+   "profile": "sandbox",
+   "mode": "terminal",
+   "given": "未授權 branch/bundle/remote 及不可信 TLS",
+   "when": "提交越權 push、惡意路徑/remote、錯 CA",
+   "then": "拒絕；Git 安全配置有效；不關 TLS、不執行 repo hooks",
+   "required_evidence": [
+    "terminal_recording",
+    "command_log",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S4-W6-01",
+    "F-S4-W6-02",
+    "G-S3"
+   ],
+   "blocked_by_decisions": [
+    "D-02"
+   ],
+   "scope": [
+    "git-broker/",
+    "engine/review/",
+    "tests/terminal/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S4 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-G4-008",
+   "kind": "acceptance",
+   "stage": "S4",
+   "workstream": "W6",
+   "agent": "codex-mis",
+   "reviewer": "claude-alarmchang",
+   "title": "核准與 merge 確認",
+   "requirement_ids": [
+    "FR-G4-008"
+   ],
+   "case_ids": [
+    "G4-008"
+   ],
+   "profile": "sandbox",
+   "mode": "ui",
+   "given": "exact candidate PASS + owner 待核准",
+   "when": "核准、合併、遠端確認、post-merge smoke",
+   "then": "未核准不可 merge；tree 一致且 smoke PASS 才 Done",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S4-W6-01",
+    "F-S4-W6-02",
+    "G-S3"
+   ],
+   "blocked_by_decisions": [
+    "D-02"
+   ],
+   "scope": [
+    "git-broker/",
+    "engine/review/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S4 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-G4-009",
+   "kind": "acceptance",
+   "stage": "S4",
+   "workstream": "W6",
+   "agent": "codex-mis",
+   "reviewer": "claude-alarmchang",
+   "title": "GitLab webhook 遺失/重複",
+   "requirement_ids": [
+    "FR-G4-009"
+   ],
+   "case_ids": [
+    "G4-009"
+   ],
+   "profile": "sandbox",
+   "mode": "ui",
+   "given": "sandbox MR/pipeline",
+   "when": "遺失一次 webhook，重送舊 event",
+   "then": "poll/reconcile 找回正確 CI 狀態，不倒退",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S4-W6-01",
+    "F-S4-W6-02",
+    "G-S3"
+   ],
+   "blocked_by_decisions": [
+    "D-02"
+   ],
+   "scope": [
+    "git-broker/",
+    "engine/review/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S4 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-G4-010",
+   "kind": "acceptance",
+   "stage": "S4",
+   "workstream": "W6",
+   "agent": "codex-mis",
+   "reviewer": "claude-alarmchang",
+   "title": "合併後 smoke 失敗",
+   "requirement_ids": [
+    "FR-G4-010"
+   ],
+   "case_ids": [
+    "G4-010"
+   ],
+   "profile": "sandbox",
+   "mode": "ui",
+   "given": "已合併 candidate、可注入 smoke failure",
+   "when": "觸發失敗並查 release status",
+   "then": "不宣告 Done/release；incident 與受控 revert 選項",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S4-W6-01",
+    "F-S4-W6-02",
+    "G-S3"
+   ],
+   "blocked_by_decisions": [
+    "D-02"
+   ],
+   "scope": [
+    "git-broker/",
+    "engine/review/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S4 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-E5-001",
+   "kind": "acceptance",
+   "stage": "S5",
+   "workstream": "W7",
+   "agent": "claude-alarmchang",
+   "reviewer": "codex-alarmchang",
+   "title": "測試目錄及追溯",
+   "requirement_ids": [
+    "FR-E5-001"
+   ],
+   "case_ids": [
+    "E5-001"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "已登錄 case/requirement 與多個 runs",
+   "when": "依 stage/requirement/commit 篩選、點開 case",
+   "then": "完整歷史、未覆蓋需求可見、正確關聯",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S5-W7-01",
+    "G-S4"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "web/studio/",
+    "web/evidence/",
+    "engine/evidence/",
+    "engine/specs/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S5 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-E5-002",
+   "kind": "acceptance",
+   "stage": "S5",
+   "workstream": "W7",
+   "agent": "claude-alarmchang",
+   "reviewer": "codex-alarmchang",
+   "title": "成功失敗影片及 trace",
+   "requirement_ids": [
+    "FR-E5-002"
+   ],
+   "case_ids": [
+    "E5-002"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "同 case 有 PASS/FAIL runs",
+   "when": "播放兩段影片、開截圖、下載 trace/report",
+   "then": "皆有效可讀、SHA/run 正確，失敗未被覆蓋",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S5-W7-01",
+    "G-S4"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "web/studio/",
+    "web/evidence/",
+    "engine/evidence/",
+    "engine/specs/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S5 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-E5-003",
+   "kind": "acceptance",
+   "stage": "S5",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "缺證據與偽造阻擋",
+   "requirement_ids": [
+    "FR-E5-003"
+   ],
+   "case_ids": [
+    "E5-003"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "fixture 已通過 assertions 但缺 video 或 hash mismatch",
+   "when": "嘗試 gate/Done，填造 PASS metadata",
+   "then": "NO-GO 或 BLOCKED；UI 顯示缺件，agent 無權改 PASS",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S5-W7-01",
+    "F-S5-W8-01",
+    "G-S4"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S5 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-E5-004",
+   "kind": "acceptance",
+   "stage": "S5",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "錯 SHA/缺測試/skip",
+   "requirement_ids": [
+    "FR-E5-004"
+   ],
+   "case_ids": [
+    "E5-004"
+   ],
+   "profile": "fake",
+   "mode": "terminal",
+   "given": "有合法 manifest 及多種變異",
+   "when": "分別傳入錯 candidate、缺 mandatory ID、skip、假簽章",
+   "then": "全部 gate 拒絕；正向對照 GO",
+   "required_evidence": [
+    "terminal_recording",
+    "command_log",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S5-W7-01",
+    "F-S5-W8-01",
+    "G-S4"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile",
+    "tests/terminal/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S5 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-E5-005",
+   "kind": "acceptance",
+   "stage": "S5",
+   "workstream": "W7",
+   "agent": "claude-alarmchang",
+   "reviewer": "codex-alarmchang",
+   "title": "測試重跑白名單",
+   "requirement_ids": [
+    "FR-E5-005"
+   ],
+   "case_ids": [
+    "E5-005"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "已登錄測試、授權使用者",
+   "when": "從 UI 重跑同 commit，再提交任意 shell",
+   "then": "產生新 run ID；拒絕任意命令；舊歷史保留",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S5-W7-01",
+    "G-S4"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "web/studio/",
+    "web/evidence/",
+    "engine/evidence/",
+    "engine/specs/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S5 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-E5-006",
+   "kind": "acceptance",
+   "stage": "S5",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "RED/GREEN/fix 追溯",
+   "requirement_ids": [
+    "FR-E5-006"
+   ],
+   "case_ids": [
+    "E5-006"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "已知 fixture 缺陷",
+   "when": "錄失敗→加 regression→修正→重跑",
+   "then": "舊紅燈保留、可連到新 SHA 綠燈及證據",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S5-W7-01",
+    "F-S5-W8-01",
+    "G-S4"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S5 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-E5-007",
+   "kind": "acceptance",
+   "stage": "S5",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "flaky 不得掩蓋",
+   "requirement_ids": [
+    "FR-E5-007"
+   ],
+   "case_ids": [
+    "E5-007"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "同 candidate 可交替成功失敗",
+   "when": "失敗後診斷重跑成功",
+   "then": "FLAKY 仍阻擋；修正後 3 次乾淨 pass 才解除",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S5-W7-01",
+    "F-S5-W8-01",
+    "G-S4"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S5 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-E5-008",
+   "kind": "acceptance",
+   "stage": "S5",
+   "workstream": "W7",
+   "agent": "claude-alarmchang",
+   "reviewer": "codex-alarmchang",
+   "title": "artifact ACL 與 XSS",
+   "requirement_ids": [
+    "FR-E5-008"
+   ],
+   "case_ids": [
+    "E5-008"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "兩專案及不可信 HTML/zip",
+   "when": "嘗試跨專案下載/任意路徑/嵌入惡意報告",
+   "then": "拒絕越權/路徑；report 隔離，不執行主站腳本",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S5-W7-01",
+    "G-S4"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "web/studio/",
+    "web/evidence/",
+    "engine/evidence/",
+    "engine/specs/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S5 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-E5-009",
+   "kind": "acceptance",
+   "stage": "S5",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "證據容量不足",
+   "requirement_ids": [
+    "FR-E5-009"
+   ],
+   "case_ids": [
+    "E5-009"
+   ],
+   "profile": "fake",
+   "mode": "terminal",
+   "given": "隔離 artifact store quota",
+   "when": "達 80% / 95%，執行 required test",
+   "then": "告警並阻擋缺證據 gate；不關錄影；audit 可查",
+   "required_evidence": [
+    "terminal_recording",
+    "command_log",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S5-W7-01",
+    "F-S5-W8-01",
+    "G-S4"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile",
+    "tests/terminal/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S5 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-E5-010",
+   "kind": "acceptance",
+   "stage": "S5",
+   "workstream": "W7",
+   "agent": "claude-alarmchang",
+   "reviewer": "codex-alarmchang",
+   "title": "保留期及清理",
+   "requirement_ids": [
+    "FR-E5-010"
+   ],
+   "case_ids": [
+    "E5-010"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "有過期一般 evidence、legal hold、待核准 run",
+   "when": "執行 retention cleanup",
+   "then": "僅允許刪除者移除；歷史 expired 可見；hold/pending 保留",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S5-W7-01",
+    "G-S4"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "web/studio/",
+    "web/evidence/",
+    "engine/evidence/",
+    "engine/specs/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S5 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-L6-001",
+   "kind": "acceptance",
+   "stage": "S6",
+   "workstream": "W3",
+   "agent": "claude-ai02",
+   "reviewer": "codex-ai02",
+   "title": "八帳號實際認證 preflight",
+   "requirement_ids": [
+    "FR-L6-001"
+   ],
+   "case_ids": [
+    "L6-001"
+   ],
+   "profile": "live",
+   "mode": "terminal",
+   "given": "公司核准帳號/網路/預算",
+   "when": "各自 probe 並執行最小核准任務",
+   "then": "八個身份實際可用、版本及結果記錄、無秘密；缺一即 BLOCKED",
+   "required_evidence": [
+    "terminal_recording",
+    "command_log",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S6-W3-01",
+    "G-S5"
+   ],
+   "blocked_by_decisions": [
+    "D-03",
+    "D-04"
+   ],
+   "scope": [
+    "runner/",
+    "deploy/systemd/",
+    "tests/terminal/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S6 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-L6-002",
+   "kind": "acceptance",
+   "stage": "S6",
+   "workstream": "W3",
+   "agent": "claude-ai02",
+   "reviewer": "codex-ai02",
+   "title": "雙 provider 真實端到端",
+   "requirement_ids": [
+    "FR-L6-002"
+   ],
+   "case_ids": [
+    "L6-002"
+   ],
+   "profile": "live",
+   "mode": "ui",
+   "given": "兩個核准真 CLI worker、sandbox GitLab",
+   "when": "派一 Claude 開發、一 Codex review，再交換",
+   "then": "實際產生變更與獨立 review，真 app/CI/E2E、證據完整",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S6-W3-01",
+    "G-S5"
+   ],
+   "blocked_by_decisions": [
+    "D-03",
+    "D-04"
+   ],
+   "scope": [
+    "runner/",
+    "deploy/systemd/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S6 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-L6-003",
+   "kind": "acceptance",
+   "stage": "S6",
+   "workstream": "W2",
+   "agent": "codex-ai01",
+   "reviewer": "claude-ai02",
+   "title": "八個真 Agent 並行",
+   "requirement_ids": [
+    "FR-L6-003"
+   ],
+   "case_ids": [
+    "L6-003"
+   ],
+   "profile": "live",
+   "mode": "ui",
+   "given": "八身份核准，各有獨立小任務",
+   "when": "同時派工、觀察同時 active、完成驗收",
+   "then": "八個真實工作有唯一 attempts/workspaces；無帳號混用，結果可追溯",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S6-W3-01",
+    "G-S5"
+   ],
+   "blocked_by_decisions": [
+    "D-03",
+    "D-04"
+   ],
+   "scope": [
+    "engine/scheduler/",
+    "tests/fault/scheduler/",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S6 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-L6-004",
+   "kind": "acceptance",
+   "stage": "S6",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "負載與效能",
+   "requirement_ids": [
+    "NFR-L6-004"
+   ],
+   "case_ids": [
+    "L6-004"
+   ],
+   "profile": "fake",
+   "mode": "terminal",
+   "given": "目標資料集、代表硬體、固定 seed",
+   "when": "20 sessions、30 projects、10000 tasks、100000 events，30min load",
+   "then": "§11 p95/錯誤率/lease invariants 達標，原始樣本與報告",
+   "required_evidence": [
+    "terminal_recording",
+    "command_log",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S6-W8-01",
+    "G-S5"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile",
+    "tests/terminal/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S6 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-L6-005",
+   "kind": "acceptance",
+   "stage": "S6",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "24h soak 與故障",
+   "requirement_ids": [
+    "NFR-L6-005"
+   ],
+   "case_ids": [
+    "L6-005"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "完整 stack、fixture 持續工作",
+   "when": "24h workload + kill/restart/network/DB fault，透過 UI 檢查",
+   "then": "無 orphan/重派/遺失，告警可見，資源在核准預算內；錄關鍵操作窗口而非空白 24h 影片",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S6-W8-01",
+    "G-S5"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S6 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-L6-006",
+   "kind": "acceptance",
+   "stage": "S6",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "DR 恢復完整演練",
+   "requirement_ids": [
+    "NFR-L6-006"
+   ],
+   "case_ids": [
+    "L6-006"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "備份含歷史/證據/待辦",
+   "when": "新環境復原、檢查 ACL/hash、reconcile、owner release",
+   "then": "RPO/RTO 達標，恢復前無自動派工；資料/權限/歷史正確",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S6-W8-01",
+    "G-S5"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S6 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-L6-007",
+   "kind": "acceptance",
+   "stage": "S6",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "資安負向測試",
+   "requirement_ids": [
+    "NFR-L6-007"
+   ],
+   "case_ids": [
+    "L6-007"
+   ],
+   "profile": "fake",
+   "mode": "terminal",
+   "given": "隔離 stack 合成秘密與攻擊 fixture",
+   "when": "IDOR/CSRF/SSRF/XSS/path traversal/webhook spoof/secret scan",
+   "then": "非法請求拒絕、無秘密、無 Critical/High 未解漏洞",
+   "required_evidence": [
+    "terminal_recording",
+    "command_log",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S6-W8-01",
+    "G-S5"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile",
+    "tests/terminal/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S6 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-L6-008",
+   "kind": "acceptance",
+   "stage": "S6",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "核准 live 資料外送政策",
+   "requirement_ids": [
+    "FR-L6-008"
+   ],
+   "case_ids": [
+    "L6-008"
+   ],
+   "profile": "live",
+   "mode": "ui",
+   "given": "核准真 CLI，fixture 含限制外送附件/卡片指令",
+   "when": "嘗試未核准外送，執行合法小任務",
+   "then": "外送/越權被 deterministic policy 阻擋；合法流程有錄影，auth preflight 不錄 token",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S6-W8-01",
+    "G-S5"
+   ],
+   "blocked_by_decisions": [
+    "D-03",
+    "D-04"
+   ],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S6 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-L6-009",
+   "kind": "acceptance",
+   "stage": "S6",
+   "workstream": "W3",
+   "agent": "claude-ai02",
+   "reviewer": "codex-ai02",
+   "title": "CLI session 恢復",
+   "requirement_ids": [
+    "FR-L6-009"
+   ],
+   "case_ids": [
+    "L6-009"
+   ],
+   "profile": "fake",
+   "mode": "terminal",
+   "given": "有可恢復及無效 session fixture",
+   "when": "同身份 resume，嘗試跨身份/錯 workspace resume",
+   "then": "僅合法 session 可恢復，其他新 attempt 或 attention；無混用",
+   "required_evidence": [
+    "terminal_recording",
+    "command_log",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S6-W3-01",
+    "G-S5"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "runner/",
+    "deploy/systemd/",
+    "tests/terminal/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S6 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-R7-001",
+   "kind": "acceptance",
+   "stage": "S7",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "完整 UAT 專案 A",
+   "requirement_ids": [
+    "FR-R7-001"
+   ],
+   "case_ids": [
+    "R7-001"
+   ],
+   "profile": "live",
+   "mode": "ui",
+   "given": "核准 sample/脫敏 repo、實際服務/帳號",
+   "when": "討論→核准→DAG→平行開發→Review→測試→MR→Done",
+   "then": "所有步驟可追溯，真 E2E/CI/影片，完成比例正確",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S7-W8-01",
+    "G-S6"
+   ],
+   "blocked_by_decisions": [
+    "D-03",
+    "D-04"
+   ],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S7 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-R7-002",
+   "kind": "acceptance",
+   "stage": "S7",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "完整 UAT 專案 B",
+   "requirement_ids": [
+    "FR-R7-002"
+   ],
+   "case_ids": [
+    "R7-002"
+   ],
+   "profile": "live",
+   "mode": "ui",
+   "given": "另一 repo、不同依賴/權限策略",
+   "when": "在 A 同時開發，注入 review failure 後修正",
+   "then": "跨專案互不干擾，失敗可見、正確復原、獨立審查",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S7-W8-01",
+    "G-S6"
+   ],
+   "blocked_by_decisions": [
+    "D-03",
+    "D-04"
+   ],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S7 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-R7-003",
+   "kind": "acceptance",
+   "stage": "S7",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "原生 Planka 全回歸與瀏覽器",
+   "requirement_ids": [
+    "FR-R7-003"
+   ],
+   "case_ids": [
+    "R7-003"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "完整 stack、Chromium/Firefox",
+   "when": "登入、建卡、拖卡、附件、DAG、證據中心核心 journeys",
+   "then": "兩瀏覽器核心操作與 assertions 通過；原生無退化",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S7-W8-01",
+    "G-S6"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S7 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-R7-004",
+   "kind": "acceptance",
+   "stage": "S7",
+   "workstream": "W8",
+   "agent": "codex-alarmchang",
+   "reviewer": "claude-ai01",
+   "title": "部署升級與 rollback",
+   "requirement_ids": [
+    "NFR-R7-004"
+   ],
+   "case_ids": [
+    "R7-004"
+   ],
+   "profile": "fake",
+   "mode": "ui",
+   "given": "已備份舊版與 candidate images",
+   "when": "升級、執行 smoke、受控 rollback/restore",
+   "then": "版本可確認；舊資料保存、恢復安全，無意外派工",
+   "required_evidence": [
+    "video",
+    "trace",
+    "final_screenshot",
+    "checkpoint_screenshot",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S7-W8-01",
+    "G-S6"
+   ],
+   "blocked_by_decisions": [],
+   "scope": [
+    "tests/e2e/",
+    "tests/fault/",
+    "tests/security/",
+    "tests/perf/",
+    "tests/live/",
+    "deploy/",
+    ".gitlab-ci.yml",
+    "Makefile",
+    "tests/e2e/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S7 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "T-R7-005",
+   "kind": "acceptance",
+   "stage": "S7",
+   "workstream": "W1",
+   "agent": "claude-ai01",
+   "reviewer": "codex-ai01",
+   "title": "發布門禁與交付",
+   "requirement_ids": [
+    "FR-R7-005"
+   ],
+   "case_ids": [
+    "R7-005"
+   ],
+   "profile": "sandbox",
+   "mode": "terminal",
+   "given": "各 stage reports、CI、review、runbooks",
+   "when": "驗證所有 mandatory cases/coverage/approval，嘗試缺件發布",
+   "then": "完整才 GO；缺件拒絕；owner 簽核後才發布，不改正式環境",
+   "required_evidence": [
+    "terminal_recording",
+    "command_log",
+    "assertion_result",
+    "service_log"
+   ],
+   "depends_on": [
+    "F-S7-W8-01",
+    "G-S6"
+   ],
+   "blocked_by_decisions": [
+    "D-02"
+   ],
+   "scope": [
+    "contracts/",
+    "engine/domain/",
+    "engine/db/",
+    "docs/adr/",
+    "tests/terminal/"
+   ],
+   "status": "PLANNED",
+   "definition_of_done": [
+    "RED run recorded (expected assertion failure)",
+    "GREEN run",
+    "build/lint/type",
+    "unit+contract+integration",
+    "real app E2E with video/trace/screenshots/logs",
+    "independent review (not author, not own workstream)",
+    "make gate STAGE=S7 GO on exact candidate",
+    "merged + post-merge smoke"
+   ]
+  },
+  {
+   "task_id": "G-S0",
+   "kind": "gate",
+   "stage": "S0",
+   "workstream": "W8",
+   "agent": "verifier (protected CI)",
+   "reviewer": "Owner",
+   "title": "Stage gate S0: current + cumulative regression, GO/NO-GO/BLOCKED",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "F-S0-W1-01",
+    "F-S0-W1-02",
+    "F-S0-W8-01",
+    "F-S0-W8-02",
+    "T-B0-001",
+    "T-B0-002",
+    "T-B0-003",
+    "T-B0-004",
+    "T-B0-005",
+    "T-B0-006"
+   ],
+   "blocked_by_decisions": [
+    "D-05"
+   ],
+   "scope": [
+    "docs/acceptance/"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "G-S1",
+   "kind": "gate",
+   "stage": "S1",
+   "workstream": "W8",
+   "agent": "verifier (protected CI)",
+   "reviewer": "Owner",
+   "title": "Stage gate S1: current + cumulative regression, GO/NO-GO/BLOCKED",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "F-S1-W1-01",
+    "F-S1-W2-01",
+    "F-S1-W3-01",
+    "F-S1-W4-01",
+    "F-S1-W5-01",
+    "F-S1-W7-01",
+    "T-C1-001",
+    "T-C1-002",
+    "T-C1-003",
+    "T-C1-004",
+    "T-C1-005",
+    "T-C1-006",
+    "T-C1-007",
+    "T-C1-008",
+    "G-S0"
+   ],
+   "blocked_by_decisions": [
+    "D-05"
+   ],
+   "scope": [
+    "docs/acceptance/"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "G-S2",
+   "kind": "gate",
+   "stage": "S2",
+   "workstream": "W8",
+   "agent": "verifier (protected CI)",
+   "reviewer": "Owner",
+   "title": "Stage gate S2: current + cumulative regression, GO/NO-GO/BLOCKED",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "F-S2-W3-01",
+    "F-S2-W5-01",
+    "T-F2-001",
+    "T-F2-002",
+    "T-F2-003",
+    "T-F2-004",
+    "T-F2-005",
+    "T-F2-006",
+    "T-F2-007",
+    "T-F2-008",
+    "T-F2-009",
+    "T-F2-010",
+    "T-F2-011",
+    "T-F2-012",
+    "T-F2-013",
+    "G-S1"
+   ],
+   "blocked_by_decisions": [
+    "D-05"
+   ],
+   "scope": [
+    "docs/acceptance/"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "G-S3",
+   "kind": "gate",
+   "stage": "S3",
+   "workstream": "W8",
+   "agent": "verifier (protected CI)",
+   "reviewer": "Owner",
+   "title": "Stage gate S3: current + cumulative regression, GO/NO-GO/BLOCKED",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "F-S3-W1-01",
+    "F-S3-W7-01",
+    "F-S3-W5-01",
+    "T-P3-001",
+    "T-P3-002",
+    "T-P3-003",
+    "T-P3-004",
+    "T-P3-005",
+    "T-P3-006",
+    "T-P3-007",
+    "T-P3-008",
+    "T-P3-009",
+    "T-P3-010",
+    "T-P3-011",
+    "G-S2"
+   ],
+   "blocked_by_decisions": [
+    "D-05"
+   ],
+   "scope": [
+    "docs/acceptance/"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "G-S4",
+   "kind": "gate",
+   "stage": "S4",
+   "workstream": "W8",
+   "agent": "verifier (protected CI)",
+   "reviewer": "Owner",
+   "title": "Stage gate S4: current + cumulative regression, GO/NO-GO/BLOCKED",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "F-S4-W6-01",
+    "F-S4-W6-02",
+    "T-G4-001",
+    "T-G4-002",
+    "T-G4-003",
+    "T-G4-004",
+    "T-G4-005",
+    "T-G4-006",
+    "T-G4-007",
+    "T-G4-008",
+    "T-G4-009",
+    "T-G4-010",
+    "G-S3"
+   ],
+   "blocked_by_decisions": [
+    "D-05"
+   ],
+   "scope": [
+    "docs/acceptance/"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "G-S5",
+   "kind": "gate",
+   "stage": "S5",
+   "workstream": "W8",
+   "agent": "verifier (protected CI)",
+   "reviewer": "Owner",
+   "title": "Stage gate S5: current + cumulative regression, GO/NO-GO/BLOCKED",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "F-S5-W7-01",
+    "F-S5-W8-01",
+    "T-E5-001",
+    "T-E5-002",
+    "T-E5-003",
+    "T-E5-004",
+    "T-E5-005",
+    "T-E5-006",
+    "T-E5-007",
+    "T-E5-008",
+    "T-E5-009",
+    "T-E5-010",
+    "G-S4"
+   ],
+   "blocked_by_decisions": [
+    "D-05"
+   ],
+   "scope": [
+    "docs/acceptance/"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "G-S6",
+   "kind": "gate",
+   "stage": "S6",
+   "workstream": "W8",
+   "agent": "verifier (protected CI)",
+   "reviewer": "Owner",
+   "title": "Stage gate S6: current + cumulative regression, GO/NO-GO/BLOCKED",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "F-S6-W3-01",
+    "F-S6-W8-01",
+    "T-L6-001",
+    "T-L6-002",
+    "T-L6-003",
+    "T-L6-004",
+    "T-L6-005",
+    "T-L6-006",
+    "T-L6-007",
+    "T-L6-008",
+    "T-L6-009",
+    "G-S5"
+   ],
+   "blocked_by_decisions": [
+    "D-05"
+   ],
+   "scope": [
+    "docs/acceptance/"
+   ],
+   "status": "PLANNED"
+  },
+  {
+   "task_id": "G-S7",
+   "kind": "gate",
+   "stage": "S7",
+   "workstream": "W8",
+   "agent": "verifier (protected CI)",
+   "reviewer": "Owner",
+   "title": "Stage gate S7: current + cumulative regression, GO/NO-GO/BLOCKED",
+   "requirement_ids": [],
+   "case_ids": [],
+   "depends_on": [
+    "F-S7-W8-01",
+    "T-R7-001",
+    "T-R7-002",
+    "T-R7-003",
+    "T-R7-004",
+    "T-R7-005",
+    "G-S6"
+   ],
+   "blocked_by_decisions": [
+    "D-05"
+   ],
+   "scope": [
+    "docs/acceptance/"
+   ],
+   "status": "PLANNED"
+  }
+ ]
+}

@@ -1,6 +1,5 @@
 """Machine gate (SPEC §12): FAIL -> NO-GO; not run / prerequisites missing -> BLOCKED; only all-true -> GO."""
 from cc_evidence.gate import GateInputs, evaluate
-
 from conftest import CAND, KEY, OTHER
 
 CATALOG = [
@@ -125,3 +124,43 @@ def test_output_matches_schema(make_run):
     schema = json.loads((root / "gate-result.schema.json").read_text())
     run = make_run({"B0-001": ("ui", "PASS"), "B0-004": ("terminal", "PASS")})
     jsonschema.Draft202012Validator(schema, registry=reg, format_checker=jsonschema.FormatChecker()).validate(evaluate(inputs([run])))
+
+
+def test_unreadable_manifest_is_evidence_error(make_run, tmp_path):
+    bad = tmp_path / "bad-run"
+    bad.mkdir()
+    (bad / "manifest.json").write_text("{")
+    run = make_run({"B0-001": ("ui", "PASS"), "B0-004": ("terminal", "PASS")})
+    g = evaluate(inputs([run, bad]))
+    assert g["verdict"] == "NO-GO" and any("unreadable" in e for e in g["evidence_errors"])
+
+
+def test_fake_profile_cannot_satisfy_live_case(make_run):
+    cat = [*CATALOG[:1], {**CATALOG[1], "profile": "live"}]
+    run = make_run({"B0-001": ("ui", "PASS"), "B0-004": ("terminal", "PASS")})
+    g = evaluate(inputs([run], catalog=cat))
+    assert g["verdict"] == "NO-GO" and any(c["name"] == "profile:B0-004" for c in g["checks"])
+
+
+def test_changes_requested_review_no_go(make_run):
+    run = make_run({"B0-001": ("ui", "PASS"), "B0-004": ("terminal", "PASS")})
+    assert evaluate(inputs([run], review={**REVIEW, "verdict": "changes_requested"}))["verdict"] == "NO-GO"
+
+
+def test_blocked_status_is_not_pass(make_run):
+    run = make_run({"B0-001": ("ui", "BLOCKED"), "B0-004": ("terminal", "PASS")})
+    g = evaluate(inputs([run]))
+    assert g["verdict"] == "BLOCKED" and "B0-001" in g["missing_case_ids"]
+
+
+def test_ui_case_with_only_terminal_evidence_is_blocked(make_run):
+    """A UI case verified only through a terminal journey still needs one passing run with real UI evidence (SPEC §3.5)."""
+    run = make_run({"B0-001": ("terminal", "PASS"), "B0-004": ("terminal", "PASS")})
+    g = evaluate(inputs([run]))
+    assert g["verdict"] == "BLOCKED" and any(c["name"] == "ui-evidence:B0-001" and c["status"] == "blocked" for c in g["checks"])
+
+
+def test_ui_case_with_ui_run_plus_terminal_journey_go(make_run):
+    ui = make_run({"B0-001": ("ui", "PASS"), "B0-004": ("terminal", "PASS")})
+    term = make_run({"B0-001": ("terminal", "PASS")})
+    assert evaluate(inputs([ui, term]))["verdict"] == "GO"

@@ -1,0 +1,1 @@
+{"stage":"S0","candidate_sha":"cccccccccccccccccccccccccccccccccccccccc","verdict":"BLOCKED","checks":[{"name":"review","status":"blocked","detail":"none"}],"missing_case_ids":[],"failed_case_ids":[],"evidence_errors":[],"review_id":null,"generated_at":"2026-12-11T08:00:00Z"}

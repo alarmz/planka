@@ -14,6 +14,7 @@ dev = [
   "ruff==0.14.0",
   "mypy==1.18.2",
   "pytest-cov==7.0.0",
+  "types-jsonschema==4.25.1.20251009",
 ]
 
 [tool.pytest.ini_options]
@@ -21,12 +22,13 @@ testpaths = ["tests/unit", "tests/contract", "tests/terminal"]
 pythonpath = ["tools"]
 
 [tool.ruff]
-line-length = 120
+line-length = 160
 target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S603", "S607"]
+"tools/workplan/gen.py" = ["E501"]  # static ticket/ownership tables
 
 [tool.mypy]
 strict = true

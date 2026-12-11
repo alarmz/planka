@@ -8,7 +8,6 @@ import uuid
 from pathlib import Path
 
 import pytest
-
 from cc_evidence import manifest as mf
 
 CAND = "a" * 40

@@ -39,17 +39,22 @@ export class PlankaApi {
   async getRaw(path: string) { return this.request.get(path, { headers: this.h() }); }
 }
 
-type Fixtures = { consoleErrors: string[] };
+/** Console guard: every error fails the test unless the test explicitly declares it expected (SPEC §9.3). */
+export type ConsoleGuard = { errors: string[]; allow: (pattern: RegExp, why: string) => void };
+type Fixtures = { consoleGuard: ConsoleGuard };
 
 export const test = base.extend<Fixtures>({
   // Fail on unexpected console errors / page errors (SPEC §9.3).
-  consoleErrors: [async ({ page }, use, info) => {
+  consoleGuard: [async ({ page }, use, info) => {
     const errors: string[] = [];
+    const allowed: { pattern: RegExp; why: string }[] = [];
     page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
     page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
-    await use(errors);
-    await info.attach('console-errors.json', { body: JSON.stringify(errors, null, 2), contentType: 'application/json' });
-    expect(errors, 'unexpected browser console errors').toEqual([]);
+    await use({ errors, allow: (pattern, why) => allowed.push({ pattern, why }) });
+    const unexpected = errors.filter((e) => !allowed.some((a) => a.pattern.test(e)));
+    await info.attach('console-errors.json', { contentType: 'application/json', body: JSON.stringify({
+      all: errors, allowed: allowed.map((a) => ({ pattern: String(a.pattern), why: a.why })), unexpected }, null, 2) });
+    expect(unexpected, 'unexpected browser console errors').toEqual([]);
   }, { auto: true }],
 });
 export { expect };
@@ -86,4 +91,24 @@ export async function rbdDrag(page: Page, source: import('@playwright/test').Loc
   await page.mouse.move(sx + 10, sy + 10, { steps: 5 });
   await page.mouse.move(tx, ty, { steps: 25 });
   await page.mouse.up();
+}
+
+/** API seeding helpers (Given-steps only; the When/Then of each case still run through the real UI). */
+export async function seedBoardWithCardAndAttachment(api: PlankaApi, request: APIRequestContext, label: string) {
+  const token = (api as unknown as { token: string }).token;
+  const h = { Authorization: `Bearer ${token}` };
+  const post = async (path: string, data: object) => {
+    const r = await request.post(path, { headers: h, data });
+    expect(r.ok(), `POST ${path} -> ${r.status()}`).toBeTruthy();
+    return (await r.json()).item;
+  };
+  const project = await post('/api/projects', { type: 'private', name: `${label} 專案` });
+  const board = await post(`/api/projects/${project.id}/boards`, { name: `${label} 看板`, position: 65536 });
+  const list = await post(`/api/boards/${board.id}/lists`, { type: 'active', name: `${label} 清單`, position: 65536 });
+  const card = await post(`/api/lists/${list.id}/cards`, { type: 'project', name: `${label} 卡片`, position: 65536 });
+  const r = await request.post(`/api/cards/${card.id}/attachments`, {
+    headers: h, multipart: { type: 'file', name: `${label}.txt`, file: { name: `${label}.txt`, mimeType: 'text/plain', buffer: Buffer.from(`${label}\n`) } },
+  });
+  expect(r.ok(), `attachment upload -> ${r.status()}`).toBeTruthy();
+  return { project, board, list, card, attachmentName: `${label}.txt` };
 }

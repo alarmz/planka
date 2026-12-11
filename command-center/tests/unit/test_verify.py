@@ -3,7 +3,6 @@ import json
 
 from cc_evidence import manifest as mf
 from cc_evidence.verify import verify_run
-
 from conftest import KEY
 
 
@@ -79,3 +78,73 @@ def test_result_referencing_unknown_evidence_rejected(make_run):
     m["signature_ref"] = mf.sign(m, KEY)
     (run / "manifest.json").write_text(json.dumps(m))
     assert any("ghost" in e for e in verify_run(run, KEY))
+
+
+def test_missing_manifest(tmp_path):
+    assert any("manifest.json missing" in e for e in verify_run(tmp_path, KEY))
+
+
+def test_invalid_json_manifest(tmp_path):
+    (tmp_path / "manifest.json").write_text("{not json")
+    assert any("invalid JSON" in e for e in verify_run(tmp_path, KEY))
+
+
+def _resign(run, m):
+    m["signature_ref"] = mf.sign(m, KEY)
+    (run / "manifest.json").write_text(json.dumps(m))
+
+
+def test_missing_file(make_run):
+    run = make_run({"B0-004": ("terminal", "PASS")})
+    m = json.loads((run / "manifest.json").read_text())
+    (run / m["artifacts"][0]["relpath"]).unlink()
+    assert any("file missing" in e for e in verify_run(run, KEY))
+
+
+def test_empty_file(make_run):
+    import hashlib
+    run = make_run({"B0-004": ("terminal", "PASS")})
+    m = json.loads((run / "manifest.json").read_text())
+    a = m["artifacts"][0]
+    (run / a["relpath"]).write_bytes(b"")
+    a["bytes"], a["sha256"] = 0, hashlib.sha256(b"").hexdigest()
+    _resign(run, m)
+    assert any("empty file" in e for e in verify_run(run, KEY))
+
+
+def test_wrong_magic_screenshot(make_run):
+    import hashlib
+    run = make_run({"B0-001": ("ui", "PASS")})
+    m = json.loads((run / "manifest.json").read_text())
+    a = next(x for x in m["artifacts"] if x["type"] == "final_screenshot")
+    (run / a["relpath"]).write_bytes(b"GIF89a....")
+    a["bytes"], a["sha256"] = 10, hashlib.sha256(b"GIF89a....").hexdigest()
+    _resign(run, m)
+    assert any("not decodable as final_screenshot" in e for e in verify_run(run, KEY))
+
+
+def test_pass_with_zero_assertions(make_run):
+    run = make_run({"B0-004": ("terminal", "PASS")})
+    m = json.loads((run / "manifest.json").read_text())
+    m["results"][0]["assertions_count"] = 0
+    _resign(run, m)
+    assert any("zero assertions" in e for e in verify_run(run, KEY))
+
+
+def test_symlinked_parent_dir_rejected(make_run, tmp_path):
+    import shutil
+    run = make_run({"B0-004": ("terminal", "PASS")})
+    m = json.loads((run / "manifest.json").read_text())
+    case_dir = run / "e2e" / "B0-004"
+    elsewhere = tmp_path / "elsewhere"
+    shutil.move(str(case_dir), str(elsewhere))
+    case_dir.symlink_to(elsewhere)
+    errs = verify_run(run, KEY)
+    assert any("symlink" in e or "escapes" in e for e in errs), errs
+    assert m
+
+
+def test_explicit_mode_overrides_inference(make_run):
+    run = make_run({"B0-004": ("terminal", "PASS")})
+    errs = verify_run(run, KEY, {"B0-004": "ui"})
+    assert any("missing video" in e for e in errs)

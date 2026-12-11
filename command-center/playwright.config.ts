@@ -13,6 +13,7 @@ export default defineConfig({
   globalSetup: './tests/e2e/support/global-setup.ts',
   reporter: [
     ['list'],
+    ['./tests/e2e/support/assertion-reporter.ts'],
     ['html', { outputFolder: `${runDir}/html`, open: 'never' }],
     ['junit', { outputFile: `${runDir}/junit.xml` }],
     ['json', { outputFile: `${runDir}/results.json` }],
@@ -26,5 +27,9 @@ export default defineConfig({
     trace: 'on',
     viewport: { width: 1440, height: 900 },
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } } }],
+  projects: [
+    { name: 'chromium', testIgnore: '**/negative-control/**', use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } } },
+    // Separate, explicitly invoked run for B0-003's deliberately failing control. Never part of a normal suite.
+    { name: 'negative-control', testMatch: '**/negative-control/**', use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } } },
+  ],
 });

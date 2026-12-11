@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "catalog_revision": 1,
+  "entries": [
+    {"case_id": "B0-001", "requirement_id": "FR-B0-001", "executable_path": "tests/e2e/baseline/B0-001.spec.ts", "title": "B0-001 | 原生看板 baseline", "required": true, "profile": "fake", "revision": 1, "mode": "ui", "runner": "playwright"},
+    {"case_id": "B0-002", "requirement_id": "FR-B0-002", "executable_path": "tests/e2e/baseline/B0-002.spec.ts", "title": "B0-002 | 原生看板重啟", "required": true, "profile": "fake", "revision": 1, "mode": "ui", "runner": "playwright"},
+    {"case_id": "B0-003", "requirement_id": "FR-B0-003", "executable_path": "tests/e2e/controls/B0-003-positive.spec.ts", "title": "B0-003 | positive control (+ tests/terminal/test_b0_003_negative_control.py)", "required": true, "profile": "fake", "revision": 1, "mode": "ui", "runner": "playwright"},
+    {"case_id": "B0-004", "requirement_id": "FR-B0-004", "executable_path": "tests/terminal/test_b0_004_doctor.py", "title": "B0-004 版本與授權盤點", "required": true, "profile": "fake", "revision": 1, "mode": "terminal", "runner": "pytest"},
+    {"case_id": "B0-005", "requirement_id": "FR-B0-005", "executable_path": "tests/terminal/test_b0_005_backup_restore.py", "title": "B0-005 備份恢復 baseline", "required": true, "profile": "fake", "revision": 1, "mode": "terminal", "runner": "pytest"},
+    {"case_id": "B0-006", "requirement_id": "FR-B0-006", "executable_path": "tests/contract/test_contracts.py", "title": "B0-006 契約及門禁 baseline", "required": true, "profile": "fake", "revision": 1, "mode": "terminal", "runner": "pytest"}
+  ]
+}
