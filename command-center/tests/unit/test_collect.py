@@ -124,3 +124,20 @@ def test_pytest_real_failure_beats_blocked(tmp_path):
     write_logs(run)
     m = collect.build_manifest(run, run_id="11111111-1111-4111-8111-111111111117", key=KEY, expected_case_ids=["B0-004"], **META)
     assert m["results"][0]["status"] == "FAIL"
+
+
+def test_pytest_blocked_real_junit_format_maps_to_blocked(tmp_path):
+    """Regression (run d29bcf76): real pytest junit writes 'Failed: BLOCKED: ...' for pytest.fail(pytrace=False)."""
+    run = tmp_path / "run"
+    make_pytest_raw(run, "fail", "Failed: BLOCKED: unresolved owner decisions: D-01")
+    write_logs(run)
+    m = collect.build_manifest(run, run_id="11111111-1111-4111-8111-111111111118", key=KEY, expected_case_ids=["B0-004"], **META)
+    assert m["results"][0]["status"] == "BLOCKED"
+
+
+def test_pytest_blocked_text_elsewhere_is_still_fail(tmp_path):
+    run = tmp_path / "run"
+    make_pytest_raw(run, "fail", "AssertionError: expected BLOCKED: got PASS")
+    write_logs(run)
+    m = collect.build_manifest(run, run_id="11111111-1111-4111-8111-111111111119", key=KEY, expected_case_ids=["B0-004"], **META)
+    assert m["results"][0]["status"] == "FAIL"

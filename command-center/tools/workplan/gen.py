@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from pathlib import Path
+from typing import Any
 
 CC = Path(__file__).resolve().parents[2]
 CATALOG = json.loads((CC.parent / "docs/Planka_AI_Command_Center_Spec_v1.0/acceptance-cases.json").read_text())["cases"]
@@ -62,8 +63,8 @@ BASE = {
 LIVE_BLOCK = {"live": ["D-03", "D-04"], "sandbox": ["D-02"], "fake": []}
 
 
-def build() -> list[dict]:
-    tickets: list[dict] = []
+def build() -> list[dict[str, Any]]:
+    tickets: list[dict[str, Any]] = []
     for fid, st, ws, title, deps, blk, status in FOUNDATION:
         a, r, scope = WS[ws]
         tickets.append({"task_id": fid, "kind": "foundation", "stage": st, "workstream": ws, "agent": a, "reviewer": r, "title": title,
@@ -93,7 +94,7 @@ def build() -> list[dict]:
     return tickets
 
 
-def check_acyclic(tickets: list[dict]) -> None:
+def check_acyclic(tickets: list[dict[str, Any]]) -> None:
     ids = {t["task_id"] for t in tickets}
     graph = {t["task_id"]: t["depends_on"] for t in tickets}
     for t in tickets:
@@ -115,7 +116,7 @@ def check_acyclic(tickets: list[dict]) -> None:
         visit(n)
 
 
-def render(tickets: list[dict]) -> str:
+def render(tickets: list[dict[str, Any]]) -> str:
     by_stage_ws: dict[tuple[str, str], list[str]] = defaultdict(list)
     for t in tickets:
         if t["kind"] == "acceptance":

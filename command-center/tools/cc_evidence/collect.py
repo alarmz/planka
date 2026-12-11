@@ -23,6 +23,7 @@ from .verify import REQUIRED
 
 PW_STATUS = {"passed": "PASS", "failed": "FAIL", "timedOut": "FAIL", "skipped": "SKIPPED", "interrupted": "INFRA_ERROR"}
 VERDICT_ORDER = ["FAIL", "EVIDENCE_INCOMPLETE", "INFRA_ERROR", "BLOCKED"]
+BLOCKED_MSG = re.compile(r"^(?:Failed: )?BLOCKED: ")  # pytest.fail(pytrace=False) is rendered as "Failed: <msg>"
 CASE_FROM_TEST = re.compile(r"^test_([A-Z])([0-9])_([0-9]{3})(?:_|$)")
 
 
@@ -132,7 +133,7 @@ def _collect_pytest(b: _Builder, raw: Path, statuses: dict[str, list[str]], coun
             statuses.setdefault(cid, []).append("SKIPPED")
         elif not fails:
             statuses.setdefault(cid, []).append("PASS")
-        elif all((e.get("message") or "").startswith("BLOCKED:") for e in fails):
+        elif all(BLOCKED_MSG.match(e.get("message") or "") for e in fails):
             statuses.setdefault(cid, []).append("BLOCKED")
         else:
             statuses.setdefault(cid, []).append("FAIL")
