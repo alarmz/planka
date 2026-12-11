@@ -29,7 +29,8 @@ def test_C1_003_dual_scheduler_atomic_claim(record, tmp_path):
     st = Stack()
     seeded = st.seed_board(f"C1-003-{uuid.uuid4().hex[:6]}")
     token = tmp_path / "runner.token"
-    agent = admin("register-agent", "--unix-user", "codex-ai01", "--provider", "codex", "--capability", "dev", "--token-out", str(token))
+    agent = admin("register-agent", "--unix-user", "codex-ai01", "--provider", "codex", "--capability", "dev",
+                  "--project-id", seeded["project_id"], "--token-out", str(token))
     op, runner = st.engine_as("operator"), st.runner(token)
     last_epoch, rounds, multi, none, foreign = 0, [], [], [], []
 

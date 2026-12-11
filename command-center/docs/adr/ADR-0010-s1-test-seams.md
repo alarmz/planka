@@ -23,7 +23,7 @@ S1 測試先於實作撰寫（TDD）。測試只透過下列**外部可觀察介
 
 `cc_engine.admin` 子命令（JSON 輸出鍵固定）：
 - `bind-board --planka-board-id B --list-mapping '{"backlog":L1,"ready":L2,"running":L3,"review":L4,"done":L5}'` → `{"project_id","binding_id"}`
-- `register-agent --unix-user U --provider claude|codex --capability dev --token-out F` → `{"agent_id"}`（token 寫入 F，0600，不在 stdout）
+- `register-agent --unix-user U --provider claude|codex --capability dev --project-id P [--project-id P2…] --token-out F` → `{"agent_id"}`（token 寫入 F，0600，不在 stdout）。`--project-id` 必填＝SPEC §4 `Agent.allowed_projects`，預設拒絕：agent 只會被派到允許專案的任務。**2026-12-11 GREEN 階段修訂**：RED 版本沒有這個參數，導致前一個測試留下的 READY 任務被下一個測試的 runner 領走（測試不隔離，也違反 SPEC 的 allowed_projects）；斷言未放寬。
 - `grant --username cc_operator --project-id P --role operator` → `{"granted":true}`
 - `import-run --run-dir D --project-id P --task-id T` → `{"run_id"}`：先用 evidence verifier 驗 manifest 簽章/hash，失敗則 exit≠0、不匯入（W7 evidence store）
 

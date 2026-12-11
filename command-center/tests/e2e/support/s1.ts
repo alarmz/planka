@@ -119,10 +119,12 @@ export function runnerCtl(args: string[]): string {
 }
 
 export type Agent = { agentId: string; tokenFile: string };
-/** Register a real runner identity; the token goes to a 0600 file, never stdout. */
-export function registerAgent(tokenFile: string, unixUser = 'claude-ai01', provider: 'claude' | 'codex' = 'claude'): Agent {
+/** Register a real runner identity allowed on `projectId` only (Agent.allowed_projects, deny by default);
+ * the token goes to a 0600 file, never stdout. */
+export function registerAgent(tokenFile: string, projectId: string, unixUser = 'claude-ai01', provider: 'claude' | 'codex' = 'claude'): Agent {
   fs.mkdirSync(path.dirname(tokenFile), { recursive: true });
-  const out = engineAdmin('register-agent', '--unix-user', unixUser, '--provider', provider, '--capability', 'dev', '--token-out', tokenFile);
+  const out = engineAdmin('register-agent', '--unix-user', unixUser, '--provider', provider, '--capability', 'dev',
+    '--project-id', projectId, '--token-out', tokenFile);
   const agentId = String(out.agent_id ?? '');
   if (!agentId) throw new Error('register-agent returned no agent_id');
   if (!fs.existsSync(tokenFile)) throw new Error('register-agent did not write the token file');

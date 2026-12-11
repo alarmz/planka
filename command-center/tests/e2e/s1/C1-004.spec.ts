@@ -12,8 +12,9 @@ test('C1-004 | 同步中斷與對帳', {
   annotation: [{ type: 'case_id', description: 'C1-004' }, { type: 'requirement_id', description: 'FR-C1-004' }],
 }, async ({ page, request, consoleGuard }, info) => {
   test.setTimeout(420_000);
-  consoleGuard.allow(/Failed to load resource: net::ERR_CONNECTION_(REFUSED|RESET|CLOSED)/,
-    'Command Center web polls/streams the Engine while engineCtl stop has it down (the interruption under test)');
+  consoleGuard.allow(/Failed to load resource: net::ERR_(CONNECTION_(REFUSED|RESET|CLOSED)|SOCKET_NOT_CONNECTED)/,
+    'Command Center web polls/streams the Engine while engineCtl stop has it down (the interruption under test); ' +
+    'SOCKET_NOT_CONNECTED is what Chromium reports once docker has removed the stopped container\'s port binding');
   consoleGuard.allow(/net::ERR_(CONNECTION_REFUSED|CONNECTION_RESET|EMPTY_RESPONSE|INCOMPLETE_CHUNKED_ENCODING)/,
     'Engine event stream (SSE) drops when the Engine container stops');
   const label = `C1-004-${Date.now()}`;

@@ -46,7 +46,7 @@ def test_C1_006_runner_event_contract(scenario, dialect, record, tmp_path):
     seeded = st.seed_board(f"C1-006-{scenario[:8]}-{uuid.uuid4().hex[:4]}")
     token, trace = tmp_path / "runner.token", tmp_path / "fake-trace.jsonl"
     agent = admin("register-agent", "--unix-user", "claude-ai02" if dialect == "claude" else "codex-ai02", "--provider", dialect,
-                  "--capability", "dev", "--token-out", str(token))
+                  "--capability", "dev", "--project-id", seeded["project_id"], "--token-out", str(token))
     op = st.engine_as("operator")
     t = st.approved_task(op, seeded["project_id"], f"C1-006 {scenario}/{dialect}")
     start = run_script("runner-ctl.sh", "start", "--agent-id", agent["agent_id"], "--token-file", str(token), "--scenario", scenario,

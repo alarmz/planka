@@ -22,7 +22,7 @@ test('C1-002 | 重複 webhook', {
   let agent: Agent | undefined;
   let runnerStarted = false;
   try {
-    agent = registerAgent(info.outputPath('runner.token'));
+    agent = registerAgent(info.outputPath('runner.token'), seeded.projectId);
     startRunner(agent, 'barrier', barrier);
     runnerStarted = true;
     const task = await approvedTask(op, seeded.projectId, `${label} 任務`);
