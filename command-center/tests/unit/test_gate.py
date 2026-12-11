@@ -1,5 +1,5 @@
 """Machine gate (SPEC §12): FAIL -> NO-GO; not run / prerequisites missing -> BLOCKED; only all-true -> GO."""
-from cc_evidence.gate import GateInputs, evaluate
+from cc_evidence.gate import REQUIRED_APPROVALS, GateInputs, evaluate
 from conftest import CAND, KEY, OTHER
 
 CATALOG = [
@@ -10,7 +10,7 @@ CATALOG = [
 REGISTRY = {"B0-001": "tests/e2e/baseline/B0-001.spec.ts", "B0-004": "tests/terminal/test_b0_004_doctor.py",
             "C1-001": "tests/e2e/core/C1-001.spec.ts"}
 REVIEW = {"review_id": "r1", "author": "claude-ai01", "reviewer": "codex-ai01", "candidate_sha": CAND, "verdict": "approve"}
-APPROVALS = {"security": True, "license": True}
+APPROVALS = {"license": True, "security_plan": True, "contracts_freeze": True, "independent_verifier": True}
 
 
 def inputs(runs, **kw):
@@ -164,3 +164,11 @@ def test_ui_case_with_ui_run_plus_terminal_journey_go(make_run):
     ui = make_run({"B0-001": ("ui", "PASS"), "B0-004": ("terminal", "PASS")})
     term = make_run({"B0-001": ("terminal", "PASS")})
     assert evaluate(inputs([ui, term]))["verdict"] == "GO"
+
+
+def test_required_approvals_missing_entirely_is_blocked(make_run):
+    """Regression: an absent approvals file must not silently drop required approval checks."""
+    run = make_run({"B0-001": ("ui", "PASS"), "B0-004": ("terminal", "PASS")})
+    g = evaluate(inputs([run], approvals={}))
+    assert g["verdict"] == "BLOCKED"
+    assert {c["name"] for c in g["checks"] if c["status"] == "blocked"} >= {f"approval:{a}" for a in REQUIRED_APPROVALS["S0"]}

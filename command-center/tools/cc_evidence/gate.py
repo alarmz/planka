@@ -10,6 +10,13 @@ from typing import Any
 from .verify import verify_run
 
 STAGES = ["S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7"]
+# Owner approvals each stage requires (SPEC §8/§13). Cumulative: later stages also need earlier ones.
+REQUIRED_APPROVALS: dict[str, list[str]] = {
+    "S0": ["license", "security_plan", "contracts_freeze", "independent_verifier"],
+    "S4": ["gitlab_sandbox"],
+    "S6": ["live_credentials", "data_egress_policy"],
+    "S7": ["release"],
+}
 
 
 @dataclass
@@ -109,8 +116,9 @@ def evaluate(inp: GateInputs) -> dict[str, Any]:
         else:
             checks.append({"name": "review", "status": "pass"})
 
-    for name, ok in sorted(inp.approvals.items()):
-        checks.append({"name": f"approval:{name}", "status": "pass" if ok else "blocked"})
+    needed = {a for st in STAGES[: STAGES.index(inp.stage) + 1] for a in REQUIRED_APPROVALS.get(st, [])}
+    for name in sorted(needed | set(inp.approvals)):
+        checks.append({"name": f"approval:{name}", "status": "pass" if inp.approvals.get(name) else "blocked"})
 
     if missing:
         checks.append({"name": "coverage", "status": "blocked", "detail": f"missing {sorted(missing)}"})

@@ -68,7 +68,8 @@ def test_gate_exit_codes(isolated, monkeypatch):
     (isolated / "docs" / "acceptance" / "reviews").mkdir()
     (isolated / "docs" / "acceptance" / "reviews" / f"{CAND}.json").write_text(json.dumps(
         {"review_id": "r", "author": "claude-ai01", "reviewer": "codex-ai01", "candidate_sha": CAND, "verdict": "approve"}))
-    (isolated / "docs" / "acceptance" / "approvals.json").write_text(json.dumps({"security": {"approved": True}}))
+    s0 = ("license", "security_plan", "contracts_freeze", "independent_verifier")
+    (isolated / "docs" / "acceptance" / "approvals.json").write_text(json.dumps({a: {"approved": True} for a in s0}))
     assert cli.main(["gate", "--stage", "S0", "--candidate", CAND, "--authors", "claude-ai01"]) == 0
     (isolated / "docs" / "acceptance" / "reviews" / f"{CAND}.json").write_text(json.dumps(
         {"review_id": "r", "author": "claude-ai01", "reviewer": "claude-ai01", "candidate_sha": CAND, "verdict": "approve"}))
