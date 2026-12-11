@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cc.invalid/contracts/runner-envelope.schema.json",
+  "title": "Attempt envelope handed to a runner (SPEC §6.1). MUST NOT carry credentials.",
+  "type": "object",
+  "required": ["task_id", "attempt_id", "epoch", "spec_digest", "instructions_ref", "allowed_repo", "allowed_ref", "base_sha", "stage_kind", "capabilities", "deadlines", "budget"],
+  "additionalProperties": false,
+  "properties": {
+    "task_id": { "$ref": "common.schema.json#/$defs/uuid" },
+    "attempt_id": { "$ref": "common.schema.json#/$defs/uuid" },
+    "epoch": { "type": "integer", "minimum": 1 },
+    "spec_digest": { "$ref": "common.schema.json#/$defs/sha256" },
+    "instructions_ref": { "type": "string", "pattern": "^instr:[0-9a-f]{64}$" },
+    "allowed_repo": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._/-]{0,200}$" },
+    "allowed_ref": { "type": "string", "pattern": "^agent/[0-9a-f-]{36}/[0-9a-f-]{36}$" },
+    "base_sha": { "$ref": "common.schema.json#/$defs/sha" },
+    "stage_kind": { "enum": ["dev", "review", "validation", "spec_discussion"] },
+    "capabilities": { "type": "array", "items": { "type": "string", "pattern": "^[a-z0-9_.-]{1,64}$" }, "uniqueItems": true },
+    "deadlines": { "type": "object", "required": ["ack_s", "heartbeat_s", "lease_s", "inactivity_s", "total_s"], "additionalProperties": false,
+      "properties": { "ack_s": { "type": "integer", "minimum": 1 }, "heartbeat_s": { "type": "integer", "minimum": 1 }, "lease_s": { "type": "integer", "minimum": 1 },
+        "inactivity_s": { "type": "integer", "minimum": 1 }, "total_s": { "type": "integer", "minimum": 1 } } },
+    "budget": { "type": "object", "required": ["max_attempts"], "additionalProperties": false,
+      "properties": { "max_attempts": { "type": "integer", "minimum": 1, "maximum": 10 }, "max_tokens": { "type": ["integer", "null"] }, "max_cost_usd": { "type": ["number", "null"] } } }
+  }
+}

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Shared helpers. Never prints secrets.
+set -euo pipefail
+CC_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export CC_ROOT
+STATE_DIR="${CC_STATE_DIR:-$CC_ROOT/.state}"
+ENV_FILE="$STATE_DIR/s0.env"
+COMPOSE_FILE="$CC_ROOT/deploy/s0/compose.yml"
+export CC_STACK_NAME="${CC_STACK_NAME:-ccs0}"
+export CC_PLANKA_PORT="${CC_PLANKA_PORT:-47100}"
+
+# Refuse anything that looks like a production target (SPEC §9.4).
+guard_not_production() {
+  case "$CC_STACK_NAME" in *prod*|planka|kandev*|paperclip*|archon*) echo "refusing stack name $CC_STACK_NAME" >&2; exit 3;; esac
+  case "$CC_PLANKA_PORT" in 47[0-9][0-9][0-9]) ;; *) echo "port $CC_PLANKA_PORT outside reserved test range 47000-47999" >&2; exit 3;; esac
+}
+load_env() { [ -f "$ENV_FILE" ] || { echo "missing $ENV_FILE; run scripts/env-up.sh" >&2; exit 2; }; set -a; . "$ENV_FILE"; set +a; }
+dc() { docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"; }
+wait_healthy() {
+  local deadline=$(( $(date +%s) + ${1:-180} ))
+  until curl -fsS -o /dev/null "http://127.0.0.1:$CC_PLANKA_PORT/" ; do
+    [ "$(date +%s)" -lt "$deadline" ] || { echo "planka not ready" >&2; return 1; }
+    sleep 2
+  done
+}

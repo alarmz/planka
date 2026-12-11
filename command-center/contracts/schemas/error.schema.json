@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cc.invalid/contracts/error.schema.json",
+  "title": "Engine API error (SPEC §4)",
+  "type": "object",
+  "required": ["code", "message", "correlation_id"],
+  "additionalProperties": false,
+  "properties": {
+    "code": { "enum": ["unauthenticated", "forbidden", "not_found", "version_conflict", "idempotency_conflict",
+      "invalid_transition", "dependency_cycle", "validation_failed", "rate_limited", "internal"] },
+    "message": { "type": "string", "maxLength": 2000 },
+    "correlation_id": { "$ref": "common.schema.json#/$defs/uuid" },
+    "details": { "type": "object" }
+  }
+}

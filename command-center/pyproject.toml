@@ -1,0 +1,33 @@
+[project]
+name = "cc-tools"
+version = "0.0.0"
+description = "Planka AI Command Center — W1 contracts + W8 evidence/gate tooling (S0)"
+requires-python = "==3.12.*"
+dependencies = []
+
+[dependency-groups]
+dev = [
+  "pytest==8.4.2",
+  "jsonschema==4.25.1",
+  "openapi-spec-validator==0.7.2",
+  "pyyaml==6.0.3",
+  "ruff==0.14.0",
+  "mypy==1.18.2",
+  "pytest-cov==7.0.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit", "tests/contract", "tests/terminal"]
+pythonpath = ["tools"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S"]
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S603", "S607"]
+
+[tool.mypy]
+strict = true
+files = ["tools"]

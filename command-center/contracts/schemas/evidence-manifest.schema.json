@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cc.invalid/contracts/evidence-manifest.schema.json",
+  "title": "Evidence manifest (SPEC §10)",
+  "type": "object",
+  "required": ["schema_version", "run_id", "project_id", "task_id", "stage", "profile", "spec_digest", "commit_sha", "candidate_sha", "target_sha",
+    "env_digest", "started_at", "finished_at", "runner_identity", "verifier_identity", "command_ref", "expected_case_ids", "results", "artifacts", "verdict", "signature_ref"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "run_id": { "$ref": "common.schema.json#/$defs/uuid" },
+    "project_id": { "type": "string", "minLength": 1 },
+    "task_id": { "oneOf": [{ "$ref": "common.schema.json#/$defs/uuid" }, { "type": "null" }] },
+    "stage": { "$ref": "common.schema.json#/$defs/stage" },
+    "profile": { "$ref": "common.schema.json#/$defs/profile" },
+    "spec_digest": { "$ref": "common.schema.json#/$defs/sha256" },
+    "commit_sha": { "$ref": "common.schema.json#/$defs/sha" },
+    "candidate_sha": { "$ref": "common.schema.json#/$defs/sha" },
+    "target_sha": { "oneOf": [{ "$ref": "common.schema.json#/$defs/sha" }, { "type": "null" }] },
+    "env_digest": { "$ref": "common.schema.json#/$defs/sha256" },
+    "started_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "finished_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "runner_identity": { "type": "string", "minLength": 1 },
+    "verifier_identity": { "type": "string", "minLength": 1 },
+    "command_ref": { "type": "string", "minLength": 1 },
+    "expected_case_ids": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/caseId" }, "uniqueItems": true },
+    "results": { "type": "array", "items": { "type": "object", "required": ["case_id", "revision", "status", "attempt", "duration_ms", "assertions_count", "evidence_ids"],
+      "additionalProperties": false, "properties": {
+        "case_id": { "$ref": "common.schema.json#/$defs/caseId" }, "revision": { "type": "integer", "minimum": 1 },
+        "status": { "$ref": "common.schema.json#/$defs/testStatus" }, "attempt": { "type": "integer", "minimum": 0 },
+        "duration_ms": { "type": "integer", "minimum": 0 }, "assertions_count": { "type": "integer", "minimum": 0 },
+        "evidence_ids": { "type": "array", "items": { "type": "string" } } } } },
+    "artifacts": { "type": "array", "items": { "type": "object", "required": ["id", "type", "case_id", "relpath", "bytes", "sha256", "sensitivity"],
+      "additionalProperties": false, "properties": {
+        "id": { "type": "string", "minLength": 1 }, "type": { "$ref": "common.schema.json#/$defs/evidenceType" },
+        "case_id": { "oneOf": [{ "$ref": "common.schema.json#/$defs/caseId" }, { "type": "null" }] },
+        "relpath": { "type": "string", "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$))[A-Za-z0-9._@+/ -]+$" },
+        "bytes": { "type": "integer", "minimum": 0 }, "sha256": { "$ref": "common.schema.json#/$defs/sha256" },
+        "sensitivity": { "enum": ["synthetic", "internal", "restricted"] } } } },
+    "verdict": { "enum": ["PASS", "FAIL", "BLOCKED", "INFRA_ERROR", "EVIDENCE_INCOMPLETE"] },
+    "signature_ref": { "type": ["string", "null"] }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "planka-command-center",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Planka AI Command Center — S0 harness (W8)",
+  "scripts": {
+    "e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@types/node": "^22.20.8",
+    "typescript": "5.9.3"
+  }
+}

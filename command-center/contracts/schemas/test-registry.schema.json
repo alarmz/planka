@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cc.invalid/contracts/test-registry.schema.json",
+  "title": "Executable test registry (SPEC §12)",
+  "type": "object",
+  "required": ["schema_version", "catalog_revision", "entries"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "catalog_revision": { "type": "integer", "minimum": 1 },
+    "entries": { "type": "array", "items": { "type": "object",
+      "required": ["case_id", "requirement_id", "executable_path", "title", "required", "profile", "revision", "mode", "runner"],
+      "additionalProperties": false, "properties": {
+        "case_id": { "$ref": "common.schema.json#/$defs/caseId" }, "requirement_id": { "$ref": "common.schema.json#/$defs/requirementId" },
+        "executable_path": { "type": "string", "pattern": "^tests/" }, "title": { "type": "string" }, "required": { "type": "boolean" },
+        "profile": { "$ref": "common.schema.json#/$defs/profile" }, "revision": { "type": "integer", "minimum": 1 },
+        "mode": { "enum": ["ui", "terminal"] }, "runner": { "enum": ["playwright", "pytest", "bash"] } } } }
+  }
+}
