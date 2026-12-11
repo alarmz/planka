@@ -23,7 +23,7 @@ export default defineConfig({
     locale: 'zh-TW',
     timezoneId: 'Asia/Taipei',
     screenshot: 'on',
-    video: 'on',
+    video: { mode: 'on', size: { width: 1440, height: 900 } },
     trace: 'on',
     viewport: { width: 1440, height: 900 },
   },

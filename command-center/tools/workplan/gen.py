@@ -157,6 +157,37 @@ def render(tickets: list[dict[str, Any]]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def render_packet(ws: str, tickets: list[dict[str, Any]]) -> str:
+    agent, reviewer, scope = WS[ws]
+    mine = [t for t in tickets if t["workstream"] == ws and t["kind"] != "gate"]
+    ready = [t for t in mine if t["status"] == "PLANNED" and not t["blocked_by_decisions"] and t["stage"] in ("S0", "S1")]
+    lines = [f"# Workstream 任務包 {ws} — {agent}", "",
+             "> Bootstrap 派工包（KICKOFF §5）：尚未有 Engine 可自動派工；本檔是可交給該帳號 CLI 執行的任務說明。**未啟動任何 Agent。**", "",
+             f"- 執行帳號：`{agent}`（認證/席位未驗證，見 D-03；不得共用他人憑證）",
+             f"- 獨立 reviewer：`{reviewer}`（跨 provider；不得自審）",
+             f"- 可寫範圍（ownership）：{', '.join('`' + s + '`' for s in scope)}；contracts/migrations/CI/lockfile 只由指定 owner 修改",
+             f"- Branch：`ws/{ws.lower()}/<task-id>`，從最新整合 candidate 切出；不得 push main / force push", "",
+             "## 必須遵守（摘自 AGENTS.md / SPEC §9）", "",
+             "1. 先寫測試並在 baseline 執行出**斷言失敗**的 RED（保存 run ID、exit code、失敗訊息），再最小實作到 GREEN。",
+             "2. `make lint`、`make test-unit`（line≥90%/branch≥80%）、contract、integration 全綠；重構後重跑。",
+             "3. 啟動隔離真 app（`make env-up`），跑 `make test-e2e CASE=...`；UI case 必有影片/trace/截圖/assertion/log，terminal case 必有錄製/command log/assertion/log。",
+             "4. 失敗：先保存失敗 run、加 regression test、修正、同配置重跑；舊證據不刪。",
+             "5. 交 reviewer 審查；`make gate STAGE=...` GO 且 owner 核准才可合併；合併後 smoke 通過才 Done。",
+             "6. 回報格式：Workstream / Task / Stage / status / base&head SHA / changed files / RED&GREEN run IDs / commands&exit codes / cases PASS FAIL BLOCKED / artifact paths / risks / next / reviewer。未執行寫 NOT_RUN。", "",
+             "## 可先平行撰寫測試與 fixture（SPEC §7：依 draft 契約先做 RED 測試；依賴未 Done 前不可合併、不可宣告完成）", ""]
+    lines += [f"- **{t['task_id']}** ({t['stage']}) {t['title']} — depends on: {', '.join(t['depends_on']) or '—'}" for t in ready] or ["- （無；等待上游 gate）"]
+    lines += ["", "## 全部 tickets", ""]
+    for t in mine:
+        lines.append(f"### {t['task_id']} — {t['title']}")
+        lines.append(f"- Stage {t['stage']}｜Status {t['status']}｜Depends on: {', '.join(t['depends_on']) or '—'}｜Blocked by: {', '.join(t['blocked_by_decisions']) or '—'}")
+        if t["kind"] == "acceptance":
+            lines += [f"- Requirement {t['requirement_ids'][0]}｜Case {t['case_ids'][0]}｜Profile {t['profile']}｜Mode {t['mode']}",
+                      f"- Given：{t['given']}", f"- When：{t['when']}", f"- Then：{t['then']}",
+                      f"- 必要證據：{', '.join(t['required_evidence'])}"]
+        lines.append("")
+    return "\n".join(lines)
+
+
 def main() -> None:
     tickets = build()
     check_acyclic(tickets)
@@ -164,8 +195,12 @@ def main() -> None:
     out.mkdir(exist_ok=True)
     (out / "tickets.json").write_text(json.dumps({"schema_version": 1, "generated_from_catalog_revision": 1, "tickets": tickets}, ensure_ascii=False, indent=1))
     (out / "DAG.md").write_text(render(tickets))
+    (out / "packets").mkdir(exist_ok=True)
+    for ws in WS:
+        (out / "packets" / f"{ws}.md").write_text(render_packet(ws, tickets))
     print(f"{len(tickets)} tickets; acyclic; {sum(t['kind'] == 'acceptance' for t in tickets)} acceptance")
 
 
 if __name__ == "__main__":
     main()
+
