@@ -268,3 +268,28 @@ def test_traces_and_videos_marked_restricted(tmp_path):
     write_logs(run)
     m = collect.build_manifest(run, run_id="11111111-1111-4111-8111-11111111112f", key=KEY, expected_case_ids=["B0-001"], **META)
     assert {a["sensitivity"] for a in m["artifacts"] if a["type"] in ("trace", "video")} == {"restricted"}
+
+
+def test_multi_page_test_keeps_every_video_and_screenshot_verifiable(tmp_path):
+    """Regression (S1 run 6e0167f5): a test with several pages attaches several `video`/`screenshot` files; they were all
+    copied to video.webm/final.png, so later copies overwrote earlier ones after hashing and verification failed."""
+    run = tmp_path / "run"
+    make_playwright_raw(run / "raw")
+    tr2 = run / "raw" / "test-results" / "t1-page2"
+    tr2.mkdir(parents=True)
+    _video(tr2 / "video.webm")
+    with (tr2 / "video.webm").open("ab") as f:
+        f.write(b"\0" * 10)  # different bytes from the first page's video
+    (tr2 / "page2.png").write_bytes(PNG + b"second page")
+    rep = json.loads((run / "raw" / "results.json").read_text())
+    atts = rep["suites"][0]["specs"][0]["tests"][0]["results"][0]["attachments"]
+    atts += [{"name": "video", "contentType": "video/webm", "path": str(tr2 / "video.webm")},
+             {"name": "screenshot", "contentType": "image/png", "path": str(tr2 / "page2.png")}]
+    (run / "raw" / "results.json").write_text(json.dumps(rep))
+    write_logs(run)
+    m = collect.build_manifest(run, run_id="11111111-1111-4111-8111-111111111f01", key=KEY, expected_case_ids=["B0-001"], **META)
+    videos = [a for a in m["artifacts"] if a["type"] == "video"]
+    shots = [a for a in m["artifacts"] if a["type"] == "final_screenshot"]
+    assert len(videos) == 2 and len({a["relpath"] for a in videos}) == 2
+    assert len(shots) == 2 and len({a["relpath"] for a in shots}) == 2
+    assert verify_run(run, KEY, {"B0-001": "ui"}) == []

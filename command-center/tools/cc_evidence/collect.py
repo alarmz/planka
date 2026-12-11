@@ -44,7 +44,13 @@ class _Builder:
         return aid
 
     def place(self, src: Path | bytes, dest: Path) -> Path:
+        """Copy into the run layout. Never overwrite: a second file for the same slot (e.g. one video per page of a
+        multi-page test) gets the next free name, otherwise the hash recorded for the first copy would go stale."""
         dest.parent.mkdir(parents=True, exist_ok=True)
+        stem, n = dest.stem, 1
+        while dest.exists():
+            n += 1
+            dest = dest.with_name(f"{stem}-p{n}{dest.suffix}")
         if isinstance(src, bytes):
             dest.write_bytes(src)
         else:
