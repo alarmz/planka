@@ -4,7 +4,7 @@
 // Then 計數與 DB 一致、不重複父任務、空 scope N/A、阻塞理由正確
 import { request as pwRequest } from '@playwright/test';
 import { test, expect, checkpoint } from '../support/fixtures';
-import { dbq, engineLogin, engineUrl, seedBoard, webLogin } from '../support/s1';
+import { dbq, engineLogin, engineUrl, pollUntil, seedBoard, webLogin } from '../support/s1';
 import { command, heldTask, readyTask, tmpDir } from '../support/s2';
 import { approveMerge, approvedDag, dashboard, dbStateCounts, grant, startPipeline, stopPipeline, type Pipeline, type Proposal } from '../support/s3';
 
@@ -87,8 +87,12 @@ test('P3-006 | 跨專案 Global View', {
   // The isolated stack is shared with other cases' projects, so the filtered list is checked per row, not by a fixed count:
   // exactly our projects that have HOLD work, and every row shown (ours or not) really has HOLD work in the DB.
   const shownIds = () => page.getByTestId('dashboard-project').evaluateAll((els) => els.map((e) => e.getAttribute('data-project-id')!).sort());
-  await expect.poll(async () => (await shownIds()).filter((id) => [p1, p2, p3].some((p) => p.projectId === id)),
-    { timeout: 15_000, message: 'HOLD filter shows exactly our projects with HOLD work' }).toEqual(withHold);
+  // Wait for the filtered list to settle (pollUntil records nothing), then assert once: expect.poll would record each
+  // intermediate try as a failed assertion in the evidence (GREEN run b3e643ae).
+  const ours = (ids: string[]) => ids.filter((id) => [p1, p2, p3].some((p) => p.projectId === id));
+  const settled = await pollUntil(async () => ours(await shownIds()), (ids) => JSON.stringify(ids) === JSON.stringify(withHold),
+    { timeoutMs: 15_000, intervalMs: 500, message: 'HOLD filter shows exactly our projects with HOLD work' });
+  expect(settled, 'HOLD filter shows exactly our projects with HOLD work').toEqual(withHold);
   const shown = await shownIds();
   for (const id of shown) expect(dbStateCounts(id).HOLD ?? 0, `project ${id} shown under the HOLD filter has HOLD work`).toBeGreaterThan(0);
   expect(shown, 'UI rows equal the server-side filter').toEqual((await dashboard(op, '?state=HOLD')).projects.map((x) => x.id).sort());
