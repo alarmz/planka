@@ -18,7 +18,7 @@ from cc_engine import auth
 from cc_engine.adapters.planka.client import Planka, PlankaError, admin_login
 from cc_engine.db import migrate
 from cc_engine.db.conn import must, tx
-from cc_engine.domain import service
+from cc_engine.domain import runner_gateway, service
 from cc_engine.scheduler.claim import token_hash
 
 UNIX_USERS = {f"{p}-{s}" for p in ("claude", "codex") for s in ("ai01", "ai02", "mis", "alarmchang")}  # contract Agent.unix_user
@@ -217,6 +217,12 @@ def cmd_clock(a: argparse.Namespace) -> int:
             service.audit(conn, "admin", "clock.advance", "engine.test_clock", str(a.seconds), None)
         elif a.action == "reset":
             c = must(conn.execute("update engine.test_clock set offset_s = 0 where id = 1 returning offset_s").fetchone())
+            # Times written under the advanced clock now lie in the future: an agent would look alive forever and a lease
+            # would outlive its 60 s. Clamp them back to the reset clock (test stack only; ADR-0011 §2).
+            conn.execute("update engine.agents set heartbeat_at = engine.now() where heartbeat_at > engine.now()")
+            conn.execute("""update engine.leases set expires_at = engine.now() + make_interval(secs => %s)
+                            where released_at is null and expires_at > engine.now() + make_interval(secs => %s)""",
+                         [runner_gateway.LEASE_S, runner_gateway.LEASE_S])
             service.audit(conn, "admin", "clock.reset", "engine.test_clock", "0", None)
     return out({"offset_s": int(c["offset_s"])})
 

@@ -94,3 +94,5 @@ Unit：`cc_engine.scheduler.policy`（`effective_priority(priority, waited_s)`�
 - F2-013：RED 版本沒有先授予 operator `fleet_admin`，`enable` 會因權限 403 被拒，測不到「停止未確認時不能解除 quarantine（409 `unconfirmed_stop`）」。已補授權，讓拒絕只可能來自未確認的停止；斷言未放寬。
 - §7 重試表補 `lease_lost`：舊 worker 以 recovery-report 確認停止後才重排（SPEC §5.2 tool_hang/no_progress/lease_lost），並加了 unit test。
 - `wait_reason` 除了背景每 2 秒計算一次，runner claim 沒領到工作時也立即計算該 agent 的專案。
+- `clock reset` 會把在快轉時鐘下寫入的未來時間夾回：`agents.heartbeat_at` 最多到現在，未釋放 lease 的 `expires_at` 最多到「現在 + lease_s」。否則測試結束後，殘留的 agent 會被當成一直在線（C1-003 regression 曾因此失敗）。
+- 被 quarantine 或 disable 的 runner 身分仍可存取自己 attempt 的收尾端點（heartbeat、events、finish、recovery-report）；這些端點都有 fence 檢查，所以它們不能被拿來繼續工作。claim 仍拒絕這類身分。Runner 對自己的 attempt 收到 401/403/404/409 時，一律視為 lease 遺失並停止 provider（F2-013）。
