@@ -5,23 +5,27 @@ the caller's agent, epoch and fencing token. Exit 0 alone never means success; f
 """
 from __future__ import annotations
 
+import os
 import secrets
 from typing import Any
 
 from psycopg.types.json import Jsonb
 
 from cc_engine.db.conn import Conn, must
-from cc_engine.domain import service
+from cc_engine.domain import fleet, service
 from cc_engine.domain.errors import ApiError, conflict, not_found
 from cc_engine.scheduler import claim
 
-HEARTBEAT_S, LEASE_S, INACTIVITY_S, TOTAL_S = 15, 60, 600, 5400
+HEARTBEAT_S = int(os.environ.get("CC_HEARTBEAT_S", "15"))  # isolated test stack: 5 (ADR-0011 §2)
+LEASE_S = 60
 NO_SPEC_DIGEST = "0" * 64  # S1 tasks have no approved spec revision yet (Spec Studio arrives in S3)
 NO_BASE_SHA = "0" * 40     # S1 has no repo binding (Git integration service arrives in S4)
 
 
 def touch_agent(conn: Conn, agent_id: Any) -> None:
-    conn.execute("update engine.agents set heartbeat_at = now() where id = %s", [agent_id])
+    # a runner that is back after `runner-ctl stop` (offline) is idle again; isolation states are kept
+    conn.execute("""update engine.agents set heartbeat_at = engine.now(), state = case when state = 'offline' then 'idle' else state end
+                    where id = %s""", [agent_id])
 
 
 def envelope(c: dict[str, Any], t: dict[str, Any], agent: dict[str, Any]) -> dict[str, Any]:
@@ -29,7 +33,8 @@ def envelope(c: dict[str, Any], t: dict[str, Any], agent: dict[str, Any]) -> dic
             "instructions_ref": f"instr:{service.task_digest(t)}", "allowed_repo": "s1-fake/no-repo",
             "allowed_ref": f"agent/{c['task_id']}/{c['attempt_id']}", "base_sha": NO_BASE_SHA, "stage_kind": "dev",
             "capabilities": sorted(set(agent["capabilities"])),
-            "deadlines": {"ack_s": claim.ACK_TIMEOUT_S, "heartbeat_s": HEARTBEAT_S, "lease_s": LEASE_S, "inactivity_s": INACTIVITY_S, "total_s": TOTAL_S},
+            "deadlines": {"ack_s": claim.ACK_TIMEOUT_S, "heartbeat_s": HEARTBEAT_S, "lease_s": LEASE_S, "inactivity_s": t.get("inactivity_s", 600),
+                          "total_s": t.get("total_s", 5400)},
             "budget": {"max_attempts": t["retry_budget"], "max_tokens": None, "max_cost_usd": None}}
 
 
@@ -47,7 +52,9 @@ def runner_claim(conn: Conn, agent: dict[str, Any], cid: str) -> dict[str, Any] 
              "expires_at": service.iso(cur["expires_at"])}
     else:
         got = claim.schedule(conn, actor=f"runner:{agent['id']}", agent_id=agent["id"], fresh_s=claim.AGENT_FRESH_S, cid=cid)
-        if not got:
+        if not got:  # explain at once why this agent's projects still have READY work it could not take (ADR-0011 §5)
+            pids = [r["project_id"] for r in conn.execute("select project_id from engine.agent_projects where agent_id = %s", [agent["id"]]).fetchall()]
+            claim.wait_reasons(conn, project_ids=pids)
             return None
         c = got[0]
     t = conn.execute("select * from engine.tasks where id = %s", [c["task_id"]]).fetchone()
@@ -69,14 +76,19 @@ def _fenced(conn: Conn, agent: dict[str, Any], attempt_id: Any, epoch: int, toke
 
 
 def _extend(conn: Conn, lease_id: Any) -> None:
-    conn.execute("update engine.leases set expires_at = clock_timestamp() + make_interval(secs => %s) where id = %s", [LEASE_S, lease_id])
+    conn.execute("update engine.leases set expires_at = engine.now() + make_interval(secs => %s) where id = %s", [LEASE_S, lease_id])
+
+
+def control(att: dict[str, Any]) -> dict[str, Any] | None:
+    """Stop request for the runner (ADR-0011 §6): cancel, no_progress or deadline_exceeded."""
+    return {"action": "stop", "reason": att["stop_reason"]} if att.get("stop_reason") else None
 
 
 def heartbeat(conn: Conn, agent: dict[str, Any], attempt_id: Any, body: dict[str, Any]) -> dict[str, Any]:
     touch_agent(conn, agent["id"])
     f = _fenced(conn, agent, attempt_id, body["epoch"], body["fencing_token"])
     _extend(conn, f["lease"]["id"])
-    return {"ok": True}
+    return {"ok": True, "control": control(f["attempt"])}
 
 
 def events(conn: Conn, agent: dict[str, Any], attempt_id: Any, evs: list[dict[str, Any]], cid: str) -> dict[str, Any]:
@@ -107,16 +119,18 @@ def events(conn: Conn, agent: dict[str, Any], attempt_id: Any, evs: list[dict[st
                         values (%s,%s,%s,%s,%s,%s,%s,%s)""",
                      [attempt_id, seq, ls["epoch"], e["kind"], e["at"], e.get("raw_ref"), e.get("failure_class"), Jsonb(e.get("data") or {})])
         if seq == 0 and att["state"] == "leased":  # first accepted `started` = ACK: LEASED -> RUNNING
-            conn.execute("update engine.attempts set state = 'running', started_at = now(), progress_at = now() where id = %s", [attempt_id])
+            conn.execute("update engine.attempts set state = 'running', started_at = engine.now(), progress_at = engine.now() where id = %s",
+                         [attempt_id])
             t = service.lock_task(conn, att["task_id"])
             service.transition(conn, t, "RUNNING", f"runner:{agent['id']}", cid)
             service.emit(conn, t["project_id"], attempt_id, 2, "attempt.started", {"task_id": str(t["id"])}, cid)
         elif e["kind"] not in ("finished",):
-            conn.execute("update engine.attempts set progress_at = now() where id = %s", [attempt_id])
+            conn.execute("update engine.attempts set progress_at = engine.now() where id = %s", [attempt_id])
         nxt += 1
         accepted += 1
     _extend(conn, ls["id"])
-    return {"accepted": accepted}
+    cur = must(conn.execute("select stop_reason from engine.attempts where id = %s", [attempt_id]).fetchone())
+    return {"accepted": accepted, "control": control(cur)}
 
 
 def _outcome(conn: Conn, attempt_id: Any, exit_code: int, reported: str | None) -> tuple[str, str | None]:
@@ -149,24 +163,42 @@ def finish(conn: Conn, agent: dict[str, Any], attempt_id: Any, key: str, body: d
     if att["state"] != "running":
         raise conflict("version_conflict", "attempt was never ACKed (no `started` event)", attempt_state=att["state"])
     exit_code = int(body["exit_code"])
+    tree_clear = body.get("tree_clear")
     last = conn.execute("select seq, kind, data from engine.attempt_events where attempt_id = %s order by seq desc limit 1", [attempt_id]).fetchone()
     if last is None or last["kind"] != "finished":  # the process exit is recorded exactly once, as the last event
         conn.execute("""insert into engine.attempt_events (attempt_id, seq, epoch, kind, at, data) values (%s,%s,%s,'finished',now(),%s)""",
-                     [attempt_id, 0 if last is None else int(last["seq"]) + 1, ls["epoch"], Jsonb({"exit_code": exit_code})])
+                     [attempt_id, 0 if last is None else int(last["seq"]) + 1, ls["epoch"],
+                      Jsonb({"exit_code": exit_code, **({"tree_clear": tree_clear} if tree_clear is not None else {})})])
     elif int((last["data"] or {}).get("exit_code", -999)) != exit_code:
         raise conflict("version_conflict", "finish exit_code differs from the recorded finished event")
-    state, fclass = _outcome(conn, attempt_id, exit_code, body.get("failure_class"))
-    conn.execute("""update engine.attempts set state = %s, exit_code = %s, failure_class = %s, finished_at = now() where id = %s""",
-                 [state, exit_code, fclass, attempt_id])
+    stop = att["stop_reason"]
+    fclass: str | None
+    if stop == "cancel":
+        state, fclass = "canceled", "canceled"
+    elif stop:  # no_progress / deadline_exceeded: stopped by the Engine, never a success
+        state, fclass = "failed", stop
+    else:
+        state, fclass = _outcome(conn, attempt_id, exit_code, body.get("failure_class"))
+    conn.execute("""update engine.attempts set state = %s, exit_code = %s, failure_class = %s, finished_at = engine.now(), tree_clear = %s
+                    where id = %s""", [state, exit_code, fclass, tree_clear, attempt_id])
     conn.execute("update engine.leases set released_at = clock_timestamp() where id = %s", [ls["id"]])
     t = service.lock_task(conn, att["task_id"])
     actor = f"runner:{agent['id']}"
-    if t["state"] == "RUNNING":
-        # S1: success waits for an independent reviewer (never DONE); failure needs a human because side effects
-        # cannot be ruled out yet (SPEC §5.2: retry only when no unknown side effect; no automatic loops).
-        service.transition(conn, t, "REVIEW_QUEUED" if state == "succeeded" else "NEEDS_ATTENTION", actor, cid, fclass)
+    if tree_clear is False:  # something of the provider tree may still run: a human must look, the identity gets no work
+        fleet.set_agent_state(conn, agent["id"], "quarantined", actor, f"attempt {attempt_id}: process tree not clear", cid)
+        fleet.raise_attention(conn, f"attempt:{attempt_id}:tree_not_clear", "critical", "provider processes survived the stop",
+                              project_id=t["project_id"], agent_id=agent["id"], task_id=t["id"], attempt_id=attempt_id)
+        if t["state"] in ("RUNNING", "CANCEL_REQUESTED"):
+            service.transition(conn, t, "NEEDS_ATTENTION", actor, cid, "process tree not clear")
     elif t["state"] == "CANCEL_REQUESTED":
-        service.transition(conn, t, "CANCELED", actor, cid, "process exited after cancel request")
+        service.transition(conn, t, "CANCELED", actor, cid, "runner confirmed the process tree stopped")
+    elif t["state"] == "RUNNING":
+        if state == "succeeded":  # waits for an independent reviewer (never DONE here)
+            service.transition(conn, t, "REVIEW_QUEUED", actor, cid)
+        elif stop == "deadline_exceeded":
+            service.transition(conn, t, "NEEDS_ATTENTION", actor, cid, fclass)
+        else:
+            fleet.after_failure(conn, t, {**att, "failure_class": fclass}, fclass, actor, cid)
     service.emit(conn, t["project_id"], attempt_id, 3, "attempt.finished", {"task_id": str(t["id"]), "state": state, "exit_code": exit_code,
                                                                              "failure_class": fclass}, cid)
     resp = {"attempt_id": str(attempt_id), "attempt_state": state, "failure_class": fclass}
@@ -174,15 +206,78 @@ def finish(conn: Conn, agent: dict[str, Any], attempt_id: Any, key: str, body: d
     return resp
 
 
+def recovery_report(conn: Conn, agent: dict[str, Any], attempt_id: Any, key: str, body: dict[str, Any], cid: str) -> dict[str, Any]:
+    """Old worker confirms (or not) that the provider tree of a lost lease is stopped (ADR-0011 §6). Fenced by the LAST
+    lease of the attempt (epoch + token), which may already be reclaimed. Only now may the task be re-dispatched."""
+    att = conn.execute("select * from engine.attempts where id = %s for update", [attempt_id]).fetchone()
+    if not att or att["agent_id"] != agent["id"]:
+        raise not_found("attempt")
+    scope = f"recovery:{attempt_id}"
+    digest, prev = service.idempotent(conn, scope, key, body)
+    if prev:
+        return prev[1]
+    ls = must(conn.execute("select * from engine.leases where attempt_id = %s", [attempt_id]).fetchone())
+    if int(body["epoch"]) != int(ls["epoch"]) or claim.token_hash(body["fencing_token"]) != ls["fencing_token_hash"]:
+        raise conflict("version_conflict", "stale epoch or fencing token", current_epoch=int(ls["epoch"]))
+    if ls["released_at"] is None:
+        raise conflict("lease_active", "the lease has not been reclaimed yet; keep reporting")
+    if att["state"] != "recovery_pending" or att["recovery_reported_at"] is not None:
+        raise conflict("version_conflict", "attempt is not waiting for a recovery report", attempt_state=att["state"])
+    clear = bool(body["stopped"]) and bool(body["tree_clear"])
+    actor = f"runner:{agent['id']}"
+    t = service.lock_task(conn, att["task_id"])
+    canceled = att["stop_reason"] == "cancel"
+    new_state = "canceled" if canceled and clear else ("failed" if clear else "recovery_pending")
+    conn.execute("""update engine.attempts set recovery_reported_at = engine.now(), tree_clear = %s, state = %s,
+                    failure_class = case when %s then 'canceled' else failure_class end,
+                    finished_at = coalesce(finished_at, engine.now()) where id = %s""", [clear, new_state, canceled and clear, attempt_id])
+    service.emit(conn, t["project_id"], attempt_id, 4, "attempt.recovery_reported", {"task_id": str(t["id"]), "tree_clear": clear}, cid)
+    if not clear:
+        fleet.set_agent_state(conn, agent["id"], "quarantined", actor, f"attempt {attempt_id}: stop not confirmed", cid)
+        fleet.raise_attention(conn, f"attempt:{attempt_id}:tree_not_clear", "critical", "worker could not confirm its processes stopped",
+                              project_id=t["project_id"], agent_id=agent["id"], task_id=t["id"], attempt_id=attempt_id)
+        if t["state"] == "RECOVERY_PENDING":
+            service.transition(conn, t, "NEEDS_ATTENTION", actor, cid, "stop not confirmed")
+    elif t["state"] == "RECOVERY_PENDING":  # safe recovery confirmed (fake profile: no workspace/Git side effects)
+        fleet.after_failure(conn, t, {**att, "failure_class": "lease_lost"}, "lease_lost", actor, cid)
+    # a canceled-but-lost attempt (task NEEDS_ATTENTION, agent quarantined) stays with a human: nothing else changes
+    resp = {"attempt_id": str(attempt_id), "attempt_state": new_state, "tree_clear": clear}
+    service.remember(conn, scope, key, digest, 200, resp)
+    service.audit(conn, actor, "attempt.recovery_report", f"attempt:{attempt_id}", new_state, cid)
+    return resp
+
+
 def expire_leases(conn: Conn, cid: str | None = None) -> int:
-    """Lease sweeper: un-ACKed or silent leases past expiry -> attempt recovery_pending, task RECOVERY_PENDING (SPEC §5.1).
-    The old worker may still run, so nothing is re-dispatched automatically."""
-    rows = conn.execute("""select l.id lease_id, l.attempt_id, a.task_id from engine.leases l join engine.attempts a on a.id = l.attempt_id
-                           where l.released_at is null and l.expires_at < clock_timestamp() for update of l skip locked""").fetchall()
+    """Lease sweeper: un-ACKed or silent leases past expiry -> attempt recovery_pending (SPEC §5.1). The old worker may
+    still run, so nothing is re-dispatched until it confirms the stop (recovery_report). A lost CANCEL is not a cancel:
+    the task goes to a human and the identity is quarantined (ADR-0011 §6)."""
+    rows = conn.execute("""select l.id lease_id, l.agent_id, l.attempt_id, a.task_id from engine.leases l join engine.attempts a on a.id = l.attempt_id
+                           where l.released_at is null and l.expires_at < engine.now() for update of l skip locked""").fetchall()
     for r in rows:
         conn.execute("update engine.leases set released_at = clock_timestamp() where id = %s", [r["lease_id"]])
         conn.execute("update engine.attempts set state = 'recovery_pending', failure_class = 'lease_lost' where id = %s", [r["attempt_id"]])
         t = service.lock_task(conn, r["task_id"])
         if t["state"] in ("LEASED", "RUNNING"):
             service.transition(conn, t, "RECOVERY_PENDING", "engine:lease-sweeper", cid, "lease_lost")
+        elif t["state"] == "CANCEL_REQUESTED":
+            service.transition(conn, t, "NEEDS_ATTENTION", "engine:lease-sweeper", cid, "cancel_unconfirmed")
+            fleet.set_agent_state(conn, r["agent_id"], "quarantined", "engine:lease-sweeper", f"attempt {r['attempt_id']}: cancel not confirmed", cid)
+            fleet.raise_attention(conn, f"attempt:{r['attempt_id']}:cancel_unconfirmed", "critical",
+                                  "cancel requested but the worker never confirmed it stopped; it may still be running",
+                                  project_id=t["project_id"], agent_id=r["agent_id"], task_id=t["id"], attempt_id=r["attempt_id"])
+    return len(rows)
+
+
+def watchdog(conn: Conn, cid: str | None = None) -> int:
+    """Running attempts past their total deadline or without progress for inactivity_s get a stop request (delivered
+    as `control`). A heartbeat is not progress (SPEC §5.1); the agent stays online: stuck is not offline."""
+    rows = conn.execute("""update engine.attempts a set stop_reason = case
+                             when a.started_at < engine.now() - make_interval(secs => t.total_s) then 'deadline_exceeded' else 'no_progress' end
+                           from engine.tasks t
+                           where t.id = a.task_id and a.state = 'running' and a.stop_reason is null
+                             and (a.started_at < engine.now() - make_interval(secs => t.total_s)
+                                  or a.progress_at < engine.now() - make_interval(secs => t.inactivity_s))
+                           returning a.id, a.stop_reason""").fetchall()
+    for r in rows:
+        service.audit(conn, "engine:watchdog", "attempt.stop_requested", f"attempt:{r['id']}", r["stop_reason"], cid)
     return len(rows)

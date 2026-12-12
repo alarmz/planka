@@ -48,6 +48,7 @@ def test_backoff_rejects_non_positive_attempt_numbers():
     ("provider_429", 3, 3, "NEEDS_ATTENTION", None, False),           # budget exhausted
     ("no_progress", 1, 2, "READY", None, False),                     # stopped stuck run: retry at once
     ("no_progress", 2, 2, "NEEDS_ATTENTION", None, False),
+    ("lease_lost", 1, 3, "READY", None, False),                      # re-run once the old worker confirmed it stopped
     ("auth_required", 1, 3, "NEEDS_ATTENTION", "auth_required", False),  # never blind-retry, isolate identity
     ("permission_denied", 1, 3, "NEEDS_ATTENTION", "auth_required", False),
     ("quota_exhausted", 1, 3, "NEEDS_ATTENTION", "auth_required", False),

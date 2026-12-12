@@ -1,6 +1,11 @@
 // Engine API client (same origin, cookie session). The UI never talks to the DB or to Planka directly.
 export type Task = { id: string; project_id: string; title: string; state: string; version: number; planka_card_id: string | null;
-  approval_id: string | null; capability: string; updated_at: string | null };
+  approval_id: string | null; capability: string; updated_at: string | null; pinned_agent: string | null; wait_reason: string | null;
+  not_before: string | null; retry_budget: number };
+export type Agent = { id: string; unix_user: string; provider: string; capabilities: string[]; state: string; heartbeat_at: string | null;
+  current_attempt_id: string | null };
+export type Attention = { id: string; dedup_key: string; severity: string; state: string; message: string; links: Record<string, string>;
+  created_at: string | null };
 export type Attempt = { id: string; seq: number; stage_kind: string; agent_id: string | null; lease_epoch: number | null; state: string;
   lease_active: boolean; exit_code: number | null; failure_class: string | null; started_at: string | null; finished_at: string | null };
 export type TestRun = { run_id: string; status: string; commit_sha: string; candidate_sha: string | null; case_ids: string[]; stage?: string;
@@ -24,4 +29,9 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const body = text ? JSON.parse(text) : null;
   if (!res.ok) throw new ApiError(res.status, body?.code ?? 'internal', body?.message ?? `HTTP ${res.status}`);
   return body as T;
+}
+
+/** Mutating call with a fresh Idempotency-Key (SPEC §4). */
+export function post<T>(path: string, body: unknown): Promise<T> {
+  return api<T>(path, { method: 'POST', body: JSON.stringify(body), headers: { 'Idempotency-Key': `web-${crypto.randomUUID()}` } });
 }

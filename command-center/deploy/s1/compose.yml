@@ -78,6 +78,8 @@ services:
       - CC_PLANKA_INTERNAL_URL=http://planka:1337
       - CC_PLANKA_SERVICE_API_KEY=${CC_PLANKA_SERVICE_API_KEY:-}
       - CC_WEBHOOK_TOKEN=${CC_WEBHOOK_TOKEN:?run CC_STAGE=S1 scripts/env-up.sh}
+      - CC_TEST_CLOCK=1      # ADR-0011 §2: injected clock, isolated test stack only
+      - CC_HEARTBEAT_S=5     # ADR-0011 §2: shorter heartbeat in the test stack (production default 15)
     depends_on:
       engine-db:
         condition: service_healthy

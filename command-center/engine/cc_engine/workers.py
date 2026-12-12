@@ -11,6 +11,7 @@ from cc_engine.adapters.planka.sync import PlankaSync
 from cc_engine.config import Settings
 from cc_engine.db.conn import tx
 from cc_engine.domain import runner_gateway
+from cc_engine.scheduler import claim
 
 log = logging.getLogger("cc_engine.workers")
 
@@ -32,9 +33,17 @@ def _loop(name: str, every: float, fn: Callable[[], object], stop: threading.Eve
 def start(settings: Settings, sync: PlankaSync) -> threading.Event:
     stop = threading.Event()
 
-    def sweep() -> None:
+    # ADR-0011 §2: the injected clock exists only where the stack says so; production starts with it switched off.
+    with tx(settings.db_dsn) as conn:
+        conn.execute("update engine.test_clock set enabled = %s where id = 1", [settings.test_clock])
+
+    def sweep() -> None:  # separate transactions: one failing step never blocks the others
         with tx(settings.db_dsn) as conn:
             runner_gateway.expire_leases(conn, "lease-sweeper")
+        with tx(settings.db_dsn) as conn:
+            runner_gateway.watchdog(conn, "watchdog")
+        with tx(settings.db_dsn) as conn:
+            claim.wait_reasons(conn)
 
     def drain() -> None:  # projection and intents first, then reconcile
         sync.publish_outbox()

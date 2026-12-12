@@ -8,7 +8,7 @@ import uuid
 
 from cc_testkit.dbq import query
 from cc_testkit.fleet import advance_clock_steps, clock_reset, command, pid_alive, ready_task, register, runner_ctl
-from cc_testkit.stack import Stack
+from cc_testkit.stack import Stack, admin
 
 
 def wait(fn, pred, timeout: float, what: str):
@@ -24,6 +24,9 @@ def wait(fn, pred, timeout: float, what: str):
 def test_F2_013_unconfirmed_cancel_keeps_quarantine(record, tmp_path):
     c = "F2-013"
     st = Stack()
+    # the operator must be able to lift a quarantine in general (fleet_admin), so a refusal below can only come from the
+    # unconfirmed stop, not from missing rights
+    admin("grant", "--username", st.env["CC_OPERATOR_USERNAME"], "--role", "fleet_admin")
     op = st.engine_as("operator")
     project = st.seed_board(f"F2-013-{uuid.uuid4().hex[:6]}")["project_id"]
     w = register(tmp_path, "codex-ai02", [project])

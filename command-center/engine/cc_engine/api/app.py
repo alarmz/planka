@@ -28,7 +28,7 @@ from cc_engine.adapters.planka.client import Planka
 from cc_engine.adapters.planka.sync import PlankaSync
 from cc_engine.config import Settings, from_env
 from cc_engine.db.conn import Conn, must, tx
-from cc_engine.domain import runner_gateway, service
+from cc_engine.domain import fleet, runner_gateway, service
 from cc_engine.domain.canonical import sha256_hex
 from cc_engine.domain.errors import ApiError, not_found
 
@@ -68,6 +68,13 @@ def _shape(body: Any, required: dict[str, type | tuple[type, ...]], optional: di
         if not isinstance(v, typ):
             raise _bad(f"field {k} has the wrong type", field=k)
     return body
+
+
+def _valid_uuid(v: str, field: str) -> str:
+    try:
+        return str(uuid.UUID(v))
+    except (ValueError, AttributeError, TypeError):
+        raise _bad(f"{field} must be a UUID", field=field) from None
 
 
 def _key(k: str | None) -> str:
@@ -247,9 +254,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def create_task(project_id: str, request: Request, body: Any = Body(...), idempotency_key: str | None = Header(None)) -> JSON_T:
         key = _key(idempotency_key)
         b = _shape(body, {"title": str, "capability": str, "acceptance_policy": str},
-                   {"priority": int, "pinned_agent": (str, type(None)), "requirement_ids": list, "retry_budget": int})
+                   {"priority": int, "pinned_agent": (str, type(None)), "requirement_ids": list, "retry_budget": int, "deadlines": dict})
         if not (1 <= len(b["title"]) <= 300) or not (0 <= b.get("priority", 2) <= 4) or not (1 <= b.get("retry_budget", 3) <= 3):
             raise _bad("field out of range")
+        if b.get("pinned_agent") is not None:
+            _valid_uuid(b["pinned_agent"], "pinned_agent")
+        if "deadlines" in b:  # ADR-0011 §3: per-task execution policy
+            dl = _shape(b["deadlines"], {}, {"inactivity_s": int, "total_s": int})
+            if dl.get("inactivity_s", 600) < 10 or dl.get("total_s", 5400) < 20 or dl.get("total_s", 5400) > 86400:
+                raise _bad("deadlines out of range (inactivity_s >= 10, 20 <= total_s <= 86400)")
         with tx(cfg.db_dsn) as conn:
             u = _user(conn, request)
             pid = _uuid(project_id, "project")
@@ -285,6 +298,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise _bad("invalid command or expected_version")
         if len(b.get("reason", "")) > 2000:
             raise _bad("reason too long")
+        if "agent_id" in b:
+            _valid_uuid(b["agent_id"], "agent_id")
         with tx(cfg.db_dsn) as conn:
             u = _user(conn, request)
             t = _task_for(conn, u, task_id, "operator")
@@ -364,9 +379,60 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def attempt_finish(attempt_id: str, request: Request, body: Any = Body(...), authorization: str | None = Header(None),
                        idempotency_key: str | None = Header(None)) -> JSON_T:
         key = _key(idempotency_key)
-        b = _shape(body, {"epoch": int, "fencing_token": str, "exit_code": int, "head_sha": (str, type(None))}, {"failure_class": (str, type(None))})
+        b = _shape(body, {"epoch": int, "fencing_token": str, "exit_code": int, "head_sha": (str, type(None))},
+                   {"failure_class": (str, type(None)), "tree_clear": (bool, type(None))})
         with tx(cfg.db_dsn) as conn:
             return runner_gateway.finish(conn, _agent(conn, authorization), _uuid(attempt_id, "attempt"), key, b, request.state.cid)
+
+    @app.post(f"{api}/attempts/{{attempt_id}}/recovery-report")
+    def attempt_recovery(attempt_id: str, request: Request, body: Any = Body(...), authorization: str | None = Header(None),
+                         idempotency_key: str | None = Header(None)) -> JSON_T:
+        key = _key(idempotency_key)
+        b = _shape(body, {"epoch": int, "fencing_token": str, "stopped": bool, "tree_clear": bool})
+        with tx(cfg.db_dsn) as conn:
+            return runner_gateway.recovery_report(conn, _agent(conn, authorization), _uuid(attempt_id, "attempt"), key, b, request.state.cid)
+
+    # ------------------------------------------------------------ fleet (ADR-0011 §4)
+    @app.get(f"{api}/agents")
+    def list_agents(request: Request) -> JSON_T:
+        with tx(cfg.db_dsn) as conn:
+            rows = fleet.visible_agents(conn, _user(conn, request))
+        return {"items": [fleet.agent_json(a) for a in rows]}
+
+    @app.post(f"{api}/agents/{{agent_id}}/commands")
+    def agent_command(agent_id: str, request: Request, body: Any = Body(...), idempotency_key: str | None = Header(None)) -> JSON_T:
+        key = _key(idempotency_key)
+        b = _shape(body, {"command": str}, {"reason": str})
+        if b["command"] not in fleet.AGENT_COMMANDS or len(b.get("reason", "")) > 2000:
+            raise _bad("command must be drain, enable, disable or quarantine")
+        with tx(cfg.db_dsn) as conn:
+            u = _user(conn, request)
+            aid = _uuid(agent_id, "agent")
+            if not any(str(a["id"]) == aid for a in fleet.visible_agents(conn, u)):
+                raise not_found("agent")
+            if not fleet.is_fleet_admin(conn, u):
+                raise ApiError(403, "forbidden", "fleet_admin role required")
+            scope = f"agent-command:{aid}"
+            conn.execute("select id from engine.agents where id = %s for update", [aid])
+            digest, prev = service.idempotent(conn, scope, key, b)
+            if prev:
+                return prev[1]
+            resp = fleet.agent_command(conn, aid, b["command"], f"user:{u['username']}", b.get("reason"), request.state.cid)
+            service.remember(conn, scope, key, digest, 200, resp)
+        return resp
+
+    @app.get(f"{api}/attentions")
+    def list_attentions(request: Request, state: str | None = None) -> JSON_T:
+        if state is not None and state not in ("open", "acked", "resolved"):
+            raise _bad("state must be open, acked or resolved")
+        with tx(cfg.db_dsn) as conn:
+            rows = fleet.visible_attentions(conn, _user(conn, request), state)
+        return {"items": [fleet.attention_json(x) for x in rows]}
+
+    @app.post(f"{api}/attentions/{{attention_id}}/ack")
+    def ack_attention(attention_id: str, request: Request) -> JSON_T:
+        with tx(cfg.db_dsn) as conn:
+            return fleet.ack_attention(conn, _user(conn, request), _uuid(attention_id, "attention"), request.state.cid)
 
     # ------------------------------------------------------------ Planka webhook / sync
     @app.post(f"{api}/integrations/planka/webhook", status_code=202)

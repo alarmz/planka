@@ -13,6 +13,7 @@ from typing import Any
 
 from cc_engine.db.conn import Conn, must
 from cc_engine.domain import service
+from cc_engine.scheduler.policy import AGING_S
 
 AGENT_FRESH_S = 30
 ACK_TIMEOUT_S = 30
@@ -22,10 +23,16 @@ def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+# effective priority with aging (ADR-0011 §5): one level per AGING_S of waiting, never below 0
+EFFECTIVE_PRIORITY = f"greatest(0, t.priority - floor(extract(epoch from engine.now() - coalesce(t.ready_at, t.created_at)) / {AGING_S}))::int"
+ACTIVE_IN_PROJECT = """(select count(*) from engine.attempts x join engine.tasks y on y.id = x.task_id
+                         where y.project_id = t.project_id and x.state in ('queued', 'leased', 'running'))"""
+
+
 def _eligible_agents(conn: Conn, agent_id: Any | None, fresh_s: int) -> list[dict[str, Any]]:
     return conn.execute(
         """select a.* from engine.agents a
-           where a.state in ('idle', 'online') and a.heartbeat_at > now() - make_interval(secs => %s)
+           where a.state in ('idle', 'online') and a.heartbeat_at > engine.now() - make_interval(secs => %s)
              and (%s::uuid is null or a.id = %s::uuid)
              and not exists (select 1 from engine.leases l where l.agent_id = a.id and l.released_at is null)
            order by a.heartbeat_at desc, a.id
@@ -34,12 +41,25 @@ def _eligible_agents(conn: Conn, agent_id: Any | None, fresh_s: int) -> list[dic
 
 def _pick_task(conn: Conn, agent: dict[str, Any]) -> dict[str, Any] | None:
     return conn.execute(
-        """select t.* from engine.tasks t
+        f"""select t.* from engine.tasks t join engine.projects p on p.id = t.project_id
            where t.state = 'READY' and t.capability = any(%s) and (t.pinned_agent is null or t.pinned_agent = %s)
              and exists (select 1 from engine.agent_projects ap where ap.agent_id = %s and ap.project_id = t.project_id)
              and not exists (select 1 from engine.attempts x where x.task_id = t.id and x.state in ('queued', 'leased', 'running'))
-           order by t.priority asc, t.ready_at asc nulls last, t.created_at asc, t.id
-           limit 1 for update of t skip locked""", [agent["capabilities"], agent["id"], agent["id"]]).fetchone()
+             and (t.not_before is null or t.not_before <= engine.now())
+             and (p.max_concurrency is null or {ACTIVE_IN_PROJECT} < p.max_concurrency)
+           order by {EFFECTIVE_PRIORITY} asc, t.ready_at asc nulls last, t.created_at asc, t.id
+           limit 1 for update of t skip locked""",  # noqa: S608 - interpolates module constants only
+        [agent["capabilities"], agent["id"], agent["id"]]).fetchone()
+
+
+def _within_limit(conn: Conn, project_id: Any) -> bool:
+    """Per-project concurrency, re-checked under the project row lock so concurrent schedulers cannot overshoot."""
+    p = must(conn.execute("select max_concurrency from engine.projects where id = %s for update", [project_id]).fetchone())
+    if p["max_concurrency"] is None:
+        return True
+    n = must(conn.execute("""select count(*) n from engine.attempts x join engine.tasks y on y.id = x.task_id
+                             where y.project_id = %s and x.state in ('queued', 'leased', 'running')""", [project_id]).fetchone())
+    return int(n["n"]) < int(p["max_concurrency"])
 
 
 def lease(conn: Conn, agent: dict[str, Any], t: dict[str, Any], actor: str, cid: str | None) -> dict[str, Any]:
@@ -52,7 +72,7 @@ def lease(conn: Conn, agent: dict[str, Any], t: dict[str, Any], actor: str, cid:
     att = must(att)
     token = secrets.token_urlsafe(32)
     ls = conn.execute("""insert into engine.leases (agent_id, attempt_id, epoch, fencing_token_hash, expires_at)
-                         values (%s, %s, %s, %s, clock_timestamp() + make_interval(secs => %s)) returning *""",
+                         values (%s, %s, %s, %s, engine.now() + make_interval(secs => %s)) returning *""",
                       [agent["id"], att["id"], epoch["e"], token_hash(token), ACK_TIMEOUT_S]).fetchone()
     ls = must(ls)
     service.transition(conn, t, "LEASED", actor, cid)
@@ -66,7 +86,35 @@ def schedule(conn: Conn, actor: str, agent_id: Any | None = None, fresh_s: int =
     out = []
     for agent in _eligible_agents(conn, agent_id, fresh_s):
         t = _pick_task(conn, agent)
-        if t is None:
+        if t is None or not _within_limit(conn, t["project_id"]):
             continue
         out.append(lease(conn, agent, t, actor, cid))
     return out
+
+
+def wait_reasons(conn: Conn, fresh_s: int = AGENT_FRESH_S, project_ids: list[Any] | None = None) -> int:
+    """Explain every READY task that cannot be dispatched right now (ADR-0011 §5). Pure read of the fleet; no leases."""
+    rows = conn.execute(
+        f"""select t.id, t.wait_reason old,
+              case
+                when t.not_before is not null and t.not_before > engine.now() then 'retry_backoff'
+                when p.max_concurrency is not null and {ACTIVE_IN_PROJECT} >= p.max_concurrency then 'project_concurrency_limit'
+                when t.pinned_agent is not null and not exists (
+                  select 1 from engine.agents a join engine.agent_projects ap on ap.agent_id = a.id and ap.project_id = t.project_id
+                  where a.id = t.pinned_agent and t.capability = any(a.capabilities)) then 'pinned_agent_unavailable'
+                when not exists (
+                  select 1 from engine.agents a join engine.agent_projects ap on ap.agent_id = a.id and ap.project_id = t.project_id
+                  where t.capability = any(a.capabilities) and (t.pinned_agent is null or a.id = t.pinned_agent)) then 'capability_unavailable'
+                when not exists (
+                  select 1 from engine.agents a join engine.agent_projects ap on ap.agent_id = a.id and ap.project_id = t.project_id
+                  where t.capability = any(a.capabilities) and (t.pinned_agent is null or a.id = t.pinned_agent)
+                    and a.state in ('idle', 'online') and a.heartbeat_at > engine.now() - make_interval(secs => %s)
+                    and not exists (select 1 from engine.leases l where l.agent_id = a.id and l.released_at is null)) then 'no_idle_agent'
+              end as reason
+           from engine.tasks t join engine.projects p on p.id = t.project_id
+           where t.state = 'READY' and (%s::uuid[] is null or t.project_id = any(%s::uuid[]))""",  # noqa: S608 - module constants only
+        [fresh_s, project_ids, project_ids]).fetchall()
+    changed = [r for r in rows if r["reason"] != r["old"]]
+    for r in changed:
+        conn.execute("update engine.tasks set wait_reason = %s where id = %s and state = 'READY'", [r["reason"], r["id"]])
+    return len(changed)

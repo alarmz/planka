@@ -175,6 +175,21 @@ def cmd_agent_state(a: argparse.Namespace) -> int:
 
 
 def cmd_grant(a: argparse.Namespace) -> int:
+    if a.role == "fleet_admin":  # global role (ADR-0011 §4): no project
+        if a.project_id:
+            print("fleet_admin is global: omit --project-id", file=sys.stderr)
+            return 2
+        with tx(dsn()) as conn:
+            u = conn.execute("select id from engine.users where username = %s", [a.username]).fetchone()
+            if not u:
+                print("unknown user", file=sys.stderr)
+                return 2
+            conn.execute("insert into engine.user_roles (user_id, role) values (%s, 'fleet_admin') on conflict do nothing", [u["id"]])
+            service.audit(conn, "admin", "role.grant", f"user:{a.username}", "fleet_admin", None)
+        return out({"granted": True})
+    if not a.project_id:
+        print("--project-id is required for project roles", file=sys.stderr)
+        return 2
     with tx(dsn()) as conn:
         u = conn.execute("select id from engine.users where username = %s", [a.username]).fetchone()
         p = conn.execute("select id from engine.projects where id = %s", [a.project_id]).fetchone()
@@ -185,6 +200,38 @@ def cmd_grant(a: argparse.Namespace) -> int:
                         on conflict (user_id, project_id) do update set role = excluded.role""", [u["id"], p["id"], a.role])
         service.audit(conn, "admin", "project.grant", f"project:{a.project_id}", f"{a.username}:{a.role}", None)
     return out({"granted": True})
+
+
+def cmd_clock(a: argparse.Namespace) -> int:
+    """Injected Engine clock (ADR-0011 §2). Refused unless the running Engine enabled it (CC_TEST_CLOCK=1)."""
+    with tx(dsn()) as conn:
+        c = must(conn.execute("select enabled, offset_s from engine.test_clock where id = 1 for update").fetchone())
+        if not c["enabled"]:
+            print("injected clock is disabled (Engine not started with CC_TEST_CLOCK=1)", file=sys.stderr)
+            return 3
+        if a.action == "advance":
+            if not 0 < a.seconds <= 86400:
+                print("--seconds must be within 1..86400", file=sys.stderr)
+                return 2
+            c = must(conn.execute("update engine.test_clock set offset_s = offset_s + %s where id = 1 returning offset_s", [a.seconds]).fetchone())
+            service.audit(conn, "admin", "clock.advance", "engine.test_clock", str(a.seconds), None)
+        elif a.action == "reset":
+            c = must(conn.execute("update engine.test_clock set offset_s = 0 where id = 1 returning offset_s").fetchone())
+            service.audit(conn, "admin", "clock.reset", "engine.test_clock", "0", None)
+    return out({"offset_s": int(c["offset_s"])})
+
+
+def cmd_project_limit(a: argparse.Namespace) -> int:
+    if a.max_concurrency is not None and a.max_concurrency < 1:
+        print("--max-concurrency must be >= 1 (omit for unlimited)", file=sys.stderr)
+        return 2
+    with tx(dsn()) as conn:
+        r = conn.execute("update engine.projects set max_concurrency = %s where id = %s returning id", [a.max_concurrency, a.project_id]).fetchone()
+        if r is None:
+            print("unknown project", file=sys.stderr)
+            return 2
+        service.audit(conn, "admin", "project.limit", f"project:{a.project_id}", str(a.max_concurrency), None)
+    return out({"project_id": a.project_id, "max_concurrency": a.max_concurrency})
 
 
 def cmd_import_run(a: argparse.Namespace) -> int:
@@ -223,13 +270,21 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_register_agent)
     s = sub.add_parser("agent-state")
     s.add_argument("--agent-id", required=True)
-    s.add_argument("--state", required=True, choices=("idle", "offline", "draining", "disabled", "quarantined"))
+    s.add_argument("--state", required=True, choices=("idle", "offline", "draining", "disabled", "quarantined", "auth_required"))
     s.set_defaults(fn=cmd_agent_state)
     s = sub.add_parser("grant")
     s.add_argument("--username", required=True)
-    s.add_argument("--project-id", required=True)
-    s.add_argument("--role", required=True, choices=("operator", "viewer"))
+    s.add_argument("--project-id")
+    s.add_argument("--role", required=True, choices=("operator", "viewer", "fleet_admin"))
     s.set_defaults(fn=cmd_grant)
+    s = sub.add_parser("clock")
+    s.add_argument("action", choices=("advance", "reset", "show"))
+    s.add_argument("--seconds", type=int, default=0)
+    s.set_defaults(fn=cmd_clock)
+    s = sub.add_parser("project-limit")
+    s.add_argument("--project-id", required=True)
+    s.add_argument("--max-concurrency", type=int)
+    s.set_defaults(fn=cmd_project_limit)
     s = sub.add_parser("import-run")
     s.add_argument("--run-dir", required=True)
     s.add_argument("--project-id", required=True)

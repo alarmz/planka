@@ -89,3 +89,8 @@ Unit：`cc_engine.scheduler.policy`（`effective_priority(priority, waited_s)`�
 
 ## 14. RED 的意義
 同 ADR-0010 §8：功能尚未實作時，測試必須以介面不存在或行為不符而真的 FAIL；只有缺外部授權（F2-012）才 BLOCKED。
+
+## 15. GREEN 階段修訂（2026-12-12）
+- F2-013：RED 版本沒有先授予 operator `fleet_admin`，`enable` 會因權限 403 被拒，測不到「停止未確認時不能解除 quarantine（409 `unconfirmed_stop`）」。已補授權，讓拒絕只可能來自未確認的停止；斷言未放寬。
+- §7 重試表補 `lease_lost`：舊 worker 以 recovery-report 確認停止後才重排（SPEC §5.2 tool_hang/no_progress/lease_lost），並加了 unit test。
+- `wait_reason` 除了背景每 2 秒計算一次，runner claim 沒領到工作時也立即計算該 agent 的專案。

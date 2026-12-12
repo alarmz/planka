@@ -19,6 +19,7 @@ class Settings:
     reconcile_grace_s: float = 15.0  # leave a just-moved card to its webhook before re-projecting it
     live_window_s: float = 30.0      # sync status is live only if a reconcile succeeded this recently
     background: bool = True
+    test_clock: bool = False         # ADR-0011 §2: CC_TEST_CLOCK=1 only in isolated test stacks
 
 
 def from_env() -> Settings:
@@ -29,4 +30,5 @@ def from_env() -> Settings:
         planka_api_key=e.get("CC_PLANKA_SERVICE_API_KEY", ""),
         webhook_token=e.get("CC_WEBHOOK_TOKEN", ""),
         background=e.get("CC_ENGINE_BACKGROUND", "1") == "1",
+        test_clock=e.get("CC_TEST_CLOCK", "0") == "1",
     )

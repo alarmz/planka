@@ -38,7 +38,11 @@ def task_json(t: dict[str, Any]) -> dict[str, Any]:
     return {"id": str(t["id"]), "project_id": str(t["project_id"]), "planka_card_id": t["planka_card_id"], "spec_revision_id": None,
             "requirement_ids": list(t["requirement_ids"] or []), "state": t["state"], "priority": t["priority"], "version": t["version"],
             "block_reasons": [], "approval_id": str(t["approval_id"]) if t["approval_id"] else None, "release_policy": t["release_policy"],
-            "title": t["title"], "capability": t["capability"], "created_at": iso(t["created_at"]), "updated_at": iso(t["updated_at"])}
+            "title": t["title"], "capability": t["capability"], "created_at": iso(t["created_at"]), "updated_at": iso(t["updated_at"]),
+            "pinned_agent": str(t["pinned_agent"]) if t["pinned_agent"] else None, "retry_budget": t["retry_budget"],
+            "deadlines": {"inactivity_s": t["inactivity_s"], "total_s": t["total_s"]},
+            "wait_reason": t["wait_reason"] if t["state"] == "READY" else None,
+            "not_before": iso(t["not_before"]) if t["state"] == "READY" else None}
 
 
 def approval_json(a: dict[str, Any]) -> dict[str, Any]:
@@ -71,8 +75,9 @@ def transition(conn: Conn, t: dict[str, Any], to: str, actor: str, cid: str | No
     except state_machine.InvalidTransition:
         raise invalid_transition(t["state"], to) from None
     new = conn.execute("""update engine.tasks set state = %s, version = version + 1, updated_at = now(),
-                          ready_at = case when %s = 'READY' then now() else ready_at end
-                          where id = %s and version = %s returning *""", [to, to, t["id"], t["version"]]).fetchone()
+                          ready_at = case when %s = 'READY' then engine.now() else ready_at end,
+                          wait_reason = null, not_before = case when %s = 'READY' then not_before end
+                          where id = %s and version = %s returning *""", [to, to, to, t["id"], t["version"]]).fetchone()
     if not new:  # row is locked by the caller, so this only happens if the caller did not lock it
         raise conflict("version_conflict", "task changed concurrently", current_version=t["version"])
     emit(conn, t["project_id"], t["id"], new["version"], "task.transitioned",
@@ -81,10 +86,12 @@ def transition(conn: Conn, t: dict[str, Any], to: str, actor: str, cid: str | No
 
 
 def create_task(conn: Conn, project_id: Any, body: dict[str, Any], actor_id: Any, cid: str) -> dict[str, Any]:
+    dl = body.get("deadlines") or {}
     t = conn.execute("""insert into engine.tasks (project_id, title, capability, acceptance_policy, priority, retry_budget, requirement_ids,
-                        pinned_agent, created_by) values (%s,%s,%s,%s,%s,%s,%s,%s,%s) returning *""",
+                        pinned_agent, created_by, inactivity_s, total_s) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning *""",
                      [project_id, body["title"], body["capability"], body["acceptance_policy"], body.get("priority", 2),
-                      body.get("retry_budget", 3), body.get("requirement_ids", []), body.get("pinned_agent"), actor_id]).fetchone()
+                      body.get("retry_budget", 3), body.get("requirement_ids", []), body.get("pinned_agent"), actor_id,
+                      dl.get("inactivity_s", 600), dl.get("total_s", 5400)]).fetchone()
     t = must(t)
     emit(conn, project_id, t["id"], t["version"], "task.created", {"title": t["title"]}, cid)
     return t
@@ -108,12 +115,17 @@ def run_command(conn: Conn, task_id: Any, key: str, body: dict[str, Any], actor:
     if body["expected_version"] != t["version"]:
         raise conflict("version_conflict", "expected_version is stale", current_version=t["version"])
     cmd = body["command"]
+    if cmd == "assign":
+        return _assign(conn, t, key, digest, body, actor, cid)
     if cmd not in _COMMAND_TARGET:
         raise ApiError(422, "validation_failed", f"command {cmd!r} is not available in this stage", {"command": cmd})
     if cmd == "ready" and t["state"] not in _READY_FROM:
         raise invalid_transition(t["state"], "READY")
     if cmd == "retry" and t["state"] not in _RETRY_FROM:
         raise invalid_transition(t["state"], "READY")
+    if cmd == "retry" and conn.execute("""select 1 from engine.attempts where task_id = %s and state = 'recovery_pending'
+                                          and recovery_reported_at is null""", [t["id"]]).fetchone():
+        raise conflict("unconfirmed_stop", "the previous attempt may still be running; its stop is not confirmed")
     targets = _COMMAND_TARGET[cmd]
     new = transition(conn, t, targets.get(t["state"], targets["*"]), actor, cid, body.get("reason"))
     if cmd == "submit":
@@ -122,10 +134,33 @@ def run_command(conn: Conn, task_id: Any, key: str, body: dict[str, Any], actor:
         a = must(a)
         conn.execute("update engine.tasks set approval_id = %s where id = %s", [a["id"], t["id"]])
         emit(conn, t["project_id"], a["id"], 1, "approval.requested", {"task_id": str(t["id"])}, cid)
-    resp = {"accepted": True, "version": new["version"], "state": new["state"], "status": "confirmed"}
+    if new["state"] == "CANCEL_REQUESTED":  # the runner learns it through `control` and must confirm the stop
+        conn.execute("""update engine.attempts set stop_reason = coalesce(stop_reason, 'cancel')
+                        where task_id = %s and state in ('leased', 'running')""", [t["id"]])
+    if cmd == "retry":
+        conn.execute("update engine.tasks set not_before = null where id = %s", [t["id"]])
+    status = "requested" if new["state"] == "CANCEL_REQUESTED" else "confirmed"
+    resp = {"accepted": True, "version": new["version"], "state": new["state"], "status": status}
     conn.execute("""insert into engine.command_results (task_id, idempotency_key, request_digest, command, actor, status_code, response_json)
                     values (%s,%s,%s,%s,%s,%s,%s)""", [task_id, key, digest, cmd, actor, 200, Jsonb(resp)])
     audit(conn, actor, f"task.{cmd}", f"task:{task_id}", new["state"], cid)
+    return 200, resp
+
+
+def _assign(conn: Conn, t: dict[str, Any], key: str, digest: str, body: dict[str, Any], actor: str, cid: str) -> tuple[int, dict[str, Any]]:
+    """Pin a task to one agent (ADR-0011 §5). Allowed before dispatch only; changes no state, bumps the version."""
+    if t["state"] not in ("HOLD", "READY", "DRAFT", "WAIT_APPROVAL"):
+        raise conflict("version_conflict", "a task can be assigned only before it is dispatched", state=t["state"])
+    agent_id = body.get("agent_id")
+    if not agent_id or not conn.execute("select 1 from engine.agents where id = %s", [agent_id]).fetchone():
+        raise ApiError(422, "validation_failed", "assign needs an existing agent_id")
+    new = must(conn.execute("""update engine.tasks set pinned_agent = %s, version = version + 1, updated_at = now()
+                               where id = %s returning *""", [agent_id, t["id"]]).fetchone())
+    emit(conn, t["project_id"], t["id"], new["version"], "task.assigned", {"agent_id": str(agent_id), "actor": actor}, cid)
+    resp = {"accepted": True, "version": new["version"], "state": new["state"], "status": "confirmed"}
+    conn.execute("""insert into engine.command_results (task_id, idempotency_key, request_digest, command, actor, status_code, response_json)
+                    values (%s,%s,%s,%s,%s,%s,%s)""", [t["id"], key, digest, "assign", actor, 200, Jsonb(resp)])
+    audit(conn, actor, "task.assign", f"task:{t['id']}", str(agent_id), cid)
     return 200, resp
 
 

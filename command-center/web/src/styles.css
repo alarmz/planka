@@ -43,3 +43,11 @@ button:disabled { opacity: .6; } button.link { background: none; color: var(--ac
 .row-btn { width: 100%; display: flex; justify-content: space-between; background: none; color: var(--ink); padding: 14px 16px; text-align: left; }
 .tasks { list-style: none; margin: 0; padding: 0 16px 12px; display: flex; flex-direction: column; gap: 6px; }
 .tasks li { display: flex; justify-content: space-between; border-top: 1px solid var(--line); padding-top: 6px; }
+/* S2 fleet (ADR-0011 §11) */
+.nav { display: flex; gap: 16px; margin-left: 24px; flex: 1; }
+.nav a { color: inherit; text-decoration: none; opacity: .85; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 12px; }
+.controls select { margin-right: 6px; }
+button.danger { background: #b42318; color: #fff; border-color: #b42318; }
+.ag-busy { background: #e0ecff; } .ag-draining, .ag-disabled { background: #fff4d6; }
+.ag-offline { background: #eceff3; color: #555; } .ag-auth_required, .ag-quarantined { background: #fde2e1; color: #8a1c13; }

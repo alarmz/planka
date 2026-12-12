@@ -67,8 +67,25 @@ def _ev(kind: str, ctx: Ctx, data: dict[str, Any] | None = None, failure_class: 
     return e
 
 
+_RETRY_AFTER = re.compile(r"(?i)retry[- ]after[:\s]*(\d{1,6})\s*s?")
+
+
+def retry_after_s(*texts: object) -> int | None:
+    """Seconds from a 'Retry-After: N' / 'retry after Ns' hint, if the provider gave one (never invented)."""
+    for t in texts:
+        m = _RETRY_AFTER.search(str(t or ""))
+        if m:
+            return int(m.group(1))
+    return None
+
+
 def _error(ctx: Ctx, text: object, code: object = None) -> dict[str, Any]:
-    return _ev("error", ctx, {"message": redact(str(text or "")), **({"code": redact(str(code))} if code else {})}, classify(code, text))
+    fc = classify(code, text)
+    data: dict[str, Any] = {"message": redact(str(text or "")), **({"code": redact(str(code))} if code else {})}
+    ra = retry_after_s(text, code) if fc == "provider_429" else None
+    if ra is not None:
+        data["retry_after_s"] = ra
+    return _ev("error", ctx, data, fc)
 
 
 def _claude(o: dict[str, Any], ctx: Ctx) -> dict[str, Any]:
