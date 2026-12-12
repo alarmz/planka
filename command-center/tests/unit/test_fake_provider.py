@@ -96,3 +96,18 @@ def test_trace_records_argv_and_env_keys_but_not_values(tmp_path):
     run("success", env={"CC_FAKE_TRACE": str(trace), "CC_SOME_SECRET": "s3cr3t-value"})
     rec = json.loads(trace.read_text())
     assert "CC_SOME_SECRET" in rec["env_keys"] and "s3cr3t-value" not in trace.read_text()
+
+
+@pytest.mark.parametrize("dialect", ["claude", "codex"])
+def test_rate_limit_retry_after_is_configurable(dialect):
+    """ADR-0011 §10: F2-010 needs a known Retry-After to check that the backoff respects it."""
+    assert "retry after 45s" in run("rate_limit", dialect, env={"CC_FAKE_RETRY_AFTER": "45"}).stdout
+    assert "retry after 30s" in run("rate_limit", dialect).stdout
+
+
+@pytest.mark.parametrize("dialect", ["claude", "codex"])
+def test_auth_prints_the_canary_only_when_given(dialect):
+    """ADR-0011 §10: F2-009 plants a synthetic credential in the auth error and checks nobody keeps or shows it."""
+    canary = "sk-ant-api03-CANARYdeadbeef"
+    assert canary in run("auth", dialect, env={"CC_FAKE_CANARY": canary}).stdout
+    assert "CANARY" not in run("auth", dialect).stdout

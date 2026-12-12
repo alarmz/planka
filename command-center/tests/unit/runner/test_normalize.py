@@ -96,3 +96,42 @@ def test_secrets_in_provider_output_are_not_copied_into_event_data():
     line = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "token=ghp_abcdefghijklmnopqrstuvwxyz0123456789"}]}})
     e = n.normalize_line("claude", line, {"attempt_id": str(uuid.uuid4()), "epoch": 1, "seq": 0, "raw_ref": "raw:x", "at": "2026-12-11T00:00:00Z"})
     assert "ghp_abcdefghijklmnopqrstuvwxyz0123456789" not in json.dumps(e)
+
+
+def ctx(i: int) -> dict:
+    return {"attempt_id": "00000000-0000-4000-8000-000000000001", "epoch": 1, "seq": i, "raw_ref": f"raw:x:{i}", "at": "2026-12-12T00:00:00Z"}
+
+
+def _run_env(scenario: str, dialect: str, env: dict[str, str]) -> list[str]:
+    import os
+    p = subprocess.run([sys.executable, str(FAKE), "--scenario", scenario, "--dialect", dialect], capture_output=True, text=True, timeout=30,
+                       check=False, env={**os.environ, **env})
+    return [ln for ln in p.stdout.splitlines() if ln.strip()]
+
+
+@pytest.mark.parametrize("dialect", ["claude", "codex"])
+@pytest.mark.parametrize("secs", ["45", "300"])
+def test_429_error_carries_retry_after_seconds(dialect, secs):
+    """ADR-0011 §7: the Engine's backoff must respect Retry-After, so the normalizer extracts it as a number."""
+    errs = [e for e in (norm().normalize_line(dialect, ln, ctx(i)) for i, ln in enumerate(_run_env("rate_limit", dialect, {"CC_FAKE_RETRY_AFTER": secs})))
+            if e["kind"] == "error"]
+    assert errs and errs[0]["failure_class"] == "provider_429"
+    assert errs[0]["data"]["retry_after_s"] == int(secs)
+    validator().validate(errs[0])
+
+
+@pytest.mark.parametrize("text", ["429 Too Many Requests", "rate_limit_error"])
+def test_429_without_retry_after_has_no_invented_value(text):
+    e = norm().normalize_line("claude", json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": text}), ctx(0))
+    assert e["failure_class"] == "provider_429"
+    assert "retry_after_s" not in e["data"]
+
+
+@pytest.mark.parametrize("dialect", ["claude", "codex"])
+def test_auth_error_canary_credential_is_redacted(dialect):
+    """F2-009: a credential printed by the provider must not survive into event data."""
+    canary = "sk-ant-api03-CANARYdeadbeefdeadbeef00"
+    evs = [norm().normalize_line(dialect, ln, ctx(i)) for i, ln in enumerate(_run_env("auth", dialect, {"CC_FAKE_CANARY": canary}))]
+    assert any(e.get("failure_class") == "auth_required" for e in evs)
+    assert "CANARY" not in json.dumps(evs)
+    assert all("CANARY" not in norm().redact(ln) for ln in _run_env("auth", dialect, {"CC_FAKE_CANARY": canary}))

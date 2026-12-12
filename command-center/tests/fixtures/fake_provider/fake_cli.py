@@ -11,6 +11,9 @@ Stdlib only, so any runner Unix account can execute it. Selection:
   env CC_FAKE_BARRIER=<path>   scenario "barrier" waits until this file exists
   env CC_FAKE_TRACE=<path>     appends {"pid","pgid","argv","env_keys","children"} so tests can check what the runner passed
   env CC_FAKE_TICK=<seconds>   progress interval (default 0.5)
+  env CC_FAKE_STEPS=<n>        long_task step count (default 10)
+  env CC_FAKE_RETRY_AFTER=<s>  rate_limit: Retry-After seconds in the 429 message (default 30)
+  env CC_FAKE_CANARY=<string>  auth: a synthetic credential printed in the error, to prove nobody stores or shows it
 Scenarios: success exit_error hang hang_ignore_term auth rate_limit malformed malformed_then_success unknown_event
            child_procs barrier long_task crash
 """
@@ -120,10 +123,11 @@ def main() -> int:
         while True:
             time.sleep(3600)
     if s == "auth":
-        d.result(False, "Invalid API key · Please run /login", "authentication_failed")
+        canary = os.environ.get("CC_FAKE_CANARY")
+        d.result(False, "Invalid API key · Please run /login" + (f" (key {canary})" if canary else ""), "authentication_failed")
         return 1
     if s == "rate_limit":
-        d.result(False, "429 rate_limit_error: retry after 30s", "rate_limit")
+        d.result(False, f"429 rate_limit_error: retry after {int(os.environ.get('CC_FAKE_RETRY_AFTER', '30'))}s", "rate_limit")
         return 1
     if s == "malformed":
         raw('{"type": "assistant", "message": {"content": [')  # truncated JSON

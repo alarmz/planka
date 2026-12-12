@@ -8,10 +8,11 @@ STATE_DIR="${CC_STATE_DIR:-$CC_ROOT/.state}"
 export CC_STAGE="${CC_STAGE:-S0}"
 case "$CC_STAGE" in
   S0) _stack=ccs0; _port=47100 ;;
-  S1) _stack=ccs1; _port=47110 ;;
+  S1|S2) _stack=ccs1; _port=47110 ;;   # ADR-0011 §1: S2 (fleet & recovery) runs on the S1 stack
   *) echo "unsupported CC_STAGE=$CC_STAGE" >&2; exit 3 ;;
 esac
 _lc="$(echo "$CC_STAGE" | tr 'A-Z' 'a-z')"
+[ "$_lc" = s2 ] && _lc=s1
 ENV_FILE="$STATE_DIR/$_lc.env"
 COMPOSE_FILE="$CC_ROOT/deploy/$_lc/compose.yml"
 export CC_STACK_NAME="${CC_STACK_NAME:-$_stack}"

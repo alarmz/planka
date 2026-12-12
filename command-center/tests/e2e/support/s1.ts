@@ -47,7 +47,7 @@ export const idem = () => `test-${randomUUID()}`;
 // ---------------------------------------------------------------- polling
 export type PollOpts = { timeoutMs: number; intervalMs?: number; message: string };
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const brief = (v: unknown) => { try { return JSON.stringify(v)?.slice(0, 600); } catch { return String(v); } };
+export const brief = (v: unknown) => { try { return JSON.stringify(v)?.slice(0, 600); } catch { return String(v); } };
 
 /** Bounded poll: resolves with the first value satisfying `predicate`, else throws with the last value/error. */
 export async function pollUntil<T>(fn: () => Promise<T>, predicate: (v: T) => boolean, opts: PollOpts): Promise<T> {
@@ -85,7 +85,7 @@ export async function observeFor<T>(fn: () => Promise<T>, predicate: (v: T) => b
 }
 
 // ---------------------------------------------------------------- scripts (ADR-0010 §2)
-function runScript(name: string, args: string[], timeoutMs = 120_000): string {
+export function runScript(name: string, args: string[], timeoutMs = 120_000): string {
   s1Env(); // never touch scripts against an unprovisioned or non-test stack
   try {
     return execFileSync('bash', [path.join(ROOT, 'scripts', name), ...args], {
