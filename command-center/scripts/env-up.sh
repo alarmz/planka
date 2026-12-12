@@ -24,8 +24,8 @@ fi
 if [ "$CC_STAGE" = S1 ] || [ "$CC_STAGE" = S2 ] || [ "$CC_STAGE" = S3 ]; then
   # ADR-0012 §1: synthetic project owner and viewer identities, added to an existing env file when missing (0600 kept)
   for r in OWNER VIEWER; do
-    grep -q "^CC_${r}_USERNAME=" "$ENV_FILE" || { umask 077; lc="$(echo "$r" | tr 'A-Z' 'a-z')"
-      { echo "CC_${r}_USERNAME=cc_$lc"; echo "CC_${r}_PASSWORD=$(openssl rand -hex 12)Aa1!"; } >> "$ENV_FILE"; }
+    grep -q "^CC_${r}_USERNAME=" "$ENV_FILE" || ( umask 077; lc="$(echo "$r" | tr 'A-Z' 'a-z')"
+      { echo "CC_${r}_USERNAME=cc_$lc"; echo "CC_${r}_PASSWORD=$(openssl rand -hex 12)Aa1!"; } >> "$ENV_FILE"; )
   done
   # Engine bootstrap (ADR-0010 §1): DBs + Planka first, then schema, CC users, Planka service user + webhook, then the Engine.
   dc up -d --wait planka postgres engine-db
@@ -37,7 +37,8 @@ if [ "$CC_STAGE" = S1 ] || [ "$CC_STAGE" = S2 ] || [ "$CC_STAGE" = S3 ]; then
     bash "$CC_ROOT/scripts/engine-admin.sh" ensure-user --username "$CC_OWNER_USERNAME" --password-env CC_OWNER_PASSWORD >/dev/null
     bash "$CC_ROOT/scripts/engine-admin.sh" ensure-user --username "$CC_VIEWER_USERNAME" --password-env CC_VIEWER_PASSWORD >/dev/null
     bash "$CC_ROOT/scripts/engine-admin.sh" bootstrap-planka --webhook-url "http://engine:8000/api/v1/integrations/planka/webhook" >/dev/null )
-  ( cd "$CC_ROOT" && npm run -s build:web >/dev/null )
+  # web assets must be world-readable in the image (the Engine runs as uid 10001), whatever umask the caller has
+  ( umask 022; cd "$CC_ROOT" && npm run -s build:web >/dev/null )
   # Label the image with the commit it was built from; run-suite refuses evidence runs on any other image.
   src=unknown; [ -z "$(git -C "$CC_ROOT" status --porcelain -- . 2>/dev/null)" ] && src="$(git -C "$CC_ROOT" rev-parse HEAD)"
   dc build --build-arg CC_SOURCE_SHA="$src" engine

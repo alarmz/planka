@@ -13,6 +13,8 @@ COPY --chown=root:root engine/cc_engine /app/engine/cc_engine
 COPY --chown=root:root web/dist /app/web/dist
 # ADR-0012 §2: synthetic fixture conversation of the fake-profile discussion agent (used only when CC_SPEC_AGENT=fixture)
 COPY --chown=root:root tests/fixtures/spec_conversation /app/fixtures/spec_conversation
+# Read-only for the runtime user regardless of the build host umask (S3 RED run d687bd50 served 0600 assets).
+RUN chmod -R a+rX,go-w /app/engine /app/web/dist /app/fixtures
 USER 10001
 WORKDIR /app
 EXPOSE 8000
