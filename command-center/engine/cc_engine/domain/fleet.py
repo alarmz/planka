@@ -76,15 +76,49 @@ def set_agent_state(conn: Conn, agent_id: Any, state: str, actor: str, why: str,
 # ---------------------------------------------------------------- attentions
 def raise_attention(conn: Conn, dedup_key: str, severity: str, message: str, *, project_id: Any = None, agent_id: Any = None,
                     task_id: Any = None, attempt_id: Any = None) -> None:
+    """One record per fault key (ADR-0012 §9): a repeat counts an occurrence, refreshes the evidence links and re-opens a
+    record that was acked or resolved: ack is not resolution, and a fault that comes back is news."""
     conn.execute("""insert into engine.attentions (dedup_key, severity, message, project_id, agent_id, task_id, attempt_id)
-                    values (%s, %s, %s, %s, %s, %s, %s) on conflict (dedup_key) do nothing""",
+                    values (%s, %s, %s, %s, %s, %s, %s)
+                    on conflict (dedup_key) do update set occurrences = engine.attentions.occurrences + 1, last_seen_at = clock_timestamp(),
+                      message = excluded.message, severity = excluded.severity,
+                      task_id = coalesce(excluded.task_id, engine.attentions.task_id),
+                      attempt_id = coalesce(excluded.attempt_id, engine.attentions.attempt_id),
+                      reopened_count = engine.attentions.reopened_count + (engine.attentions.state <> 'open')::int,
+                      state = 'open', resolved_at = null, resolved_by = null, resolution = null""",
                  [dedup_key, severity, message, project_id, agent_id, task_id, attempt_id])
+
+
+def condition_active(conn: Conn, x: dict[str, Any]) -> bool:
+    """Is the fault behind an attention still present? Only then is `resolve` refused (409 condition_active)."""
+    kind = x["dedup_key"].rsplit(":", 1)[-1]
+    if kind == "auth_required" and x["agent_id"]:
+        a = conn.execute("select state from engine.agents where id = %s", [x["agent_id"]]).fetchone()
+        return bool(a and a["state"] == "auth_required")
+    if kind in ("tree_not_clear", "cancel_unconfirmed") and x["agent_id"]:
+        a = conn.execute("select state from engine.agents where id = %s", [x["agent_id"]]).fetchone()
+        return bool(a and a["state"] == "quarantined")
+    if kind == "card_deleted" and x["task_id"]:
+        t = conn.execute("select card_state from engine.tasks where id = %s", [x["task_id"]]).fetchone()
+        return bool(t and t["card_state"] == "deleted")
+    if kind == "retry_budget_exhausted" and x["task_id"]:
+        t = conn.execute("select state from engine.tasks where id = %s", [x["task_id"]]).fetchone()
+        return bool(t and t["state"] == "NEEDS_ATTENTION")
+    return False
+
+
+def resolve_key(conn: Conn, dedup_key: str, actor: str, resolution: str) -> None:
+    """Resolution recorded together with the decision that removed the condition (e.g. restore card / cancel task)."""
+    conn.execute("""update engine.attentions set state = 'resolved', resolved_by = %s, resolved_at = clock_timestamp(), resolution = %s
+                    where dedup_key = %s and state <> 'resolved'""", [actor, resolution, dedup_key])
 
 
 def attention_json(a: dict[str, Any]) -> dict[str, Any]:
     links = {k: str(a[k]) for k in ("project_id", "agent_id", "task_id", "attempt_id") if a[k]}
     return {"id": str(a["id"]), "dedup_key": a["dedup_key"], "severity": a["severity"], "state": a["state"], "message": a["message"],
-            "links": links, "created_at": service.iso(a["created_at"])}
+            "links": links, "created_at": service.iso(a["created_at"]), "occurrences": a.get("occurrences", 1),
+            "last_seen_at": service.iso(a.get("last_seen_at")), "acked_by": a.get("acked_by"), "resolved_by": a.get("resolved_by"),
+            "resolution": a.get("resolution"), "project_id": str(a["project_id"]) if a["project_id"] else None}
 
 
 def visible_attentions(conn: Conn, user: dict[str, Any], state: str | None) -> list[dict[str, Any]]:
@@ -106,6 +140,26 @@ def ack_attention(conn: Conn, user: dict[str, Any], attention_id: Any, cid: str)
         x = must(conn.execute("""update engine.attentions set state = 'acked', acked_by = %s, acked_at = clock_timestamp()
                                  where id = %s returning *""", [user["username"], attention_id]).fetchone())
         service.audit(conn, f"user:{user['username']}", "attention.ack", f"attention:{attention_id}", "acked", cid)
+    return attention_json(x)
+
+
+def resolve_attention(conn: Conn, user: dict[str, Any], attention_id: Any, reason: str | None, cid: str) -> dict[str, Any]:
+    x = conn.execute("select * from engine.attentions where id = %s for update", [attention_id]).fetchone()
+    if not x or x not in visible_attentions(conn, user, None):
+        raise not_found("attention")
+    if x["agent_id"] and not is_fleet_admin(conn, user):
+        raise ApiError(403, "forbidden", "fleet_admin role required")
+    if not x["agent_id"]:
+        g = conn.execute("select role from engine.project_grants where user_id = %s and project_id = %s", [user["id"], x["project_id"]]).fetchone()
+        if not g or g["role"] == "viewer":
+            raise ApiError(403, "forbidden", "operator role required")
+    if x["state"] == "resolved":
+        return attention_json(x)
+    if condition_active(conn, x):
+        raise conflict("condition_active", "the fault is still present; fix it first (ack only acknowledges)")
+    x = must(conn.execute("""update engine.attentions set state = 'resolved', resolved_by = %s, resolved_at = clock_timestamp(), resolution = %s
+                             where id = %s returning *""", [user["username"], reason or "resolved", attention_id]).fetchone())
+    service.audit(conn, f"user:{user['username']}", "attention.resolve", f"attention:{attention_id}", reason or "resolved", cid)
     return attention_json(x)
 
 

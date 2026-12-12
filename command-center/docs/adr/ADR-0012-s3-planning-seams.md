@@ -50,6 +50,8 @@
   - task 只能在 DRAFT/WAIT_APPROVAL/HOLD/BLOCKED/READY 改依賴（RUNNING 之後 422 `dependencies_frozen`）。
 - 派工規則：
   - `ready`（或 HOLD→Ready 拖曳）時若有未 DONE 的前置，task 進 **BLOCKED**，記 `ready_requested=true` 與 `block_reasons=["waiting_on:<id>",…]`。
+    - 從 HOLD 走 HOLD→READY→BLOCKED（同一交易，兩條都是 SPEC §5 已審查的邊；中間狀態不可能被派工）。**不**新增 HOLD→BLOCKED 邊：
+      `tests/unit/engine/test_state_machine.py` 釘住的允許集合維持不變。
   - 前置 DONE 時，同一交易把 `ready_requested` 且前置都已 DONE 的 dependents 轉 READY。
   - 前置 CANCELED / FAILED → dependents 的 block reason 改 `prerequisite_canceled:<id>`，需要 replan 或改依賴（不自動放行）。
   - Scheduler 的 claim 也再檢查一次「無未 DONE 前置」（雙保險）。
@@ -70,7 +72,10 @@ SPEC §5：DONE 需要 review → validation → MERGE_PENDING → protected mer
 5. 專案**沒有** repo binding（S3 全部是 `s1-fake/no-repo`）時，merge adapter 是 `no-repo`：記錄 `merge_result={"repo":"none","merged":false,"reason":"fake profile: no repository bound"}`，然後 DONE。
    - 有 repo binding 的專案永遠不能走這條路（S4 broker 取代，屆時 G4-008 才是真 merge gate）。
    - UI 在 DONE 任務上顯示「fake profile：無 repo 合併」標記，避免被誤認為真合併。
-- review/validation lease 失聯：attempt 進 recovery_pending，task 留在 REVIEWING/VALIDATING；recovery-report 確認停止後回 *_QUEUED（state machine 新增這兩條）。
+- review/validation lease 失聯：沿用既有邊 REVIEWING/VALIDATING→RECOVERY_PENDING；recovery-report 確認停止後依 retry policy 回 READY（重跑 dev，保守）
+  或 NEEDS_ATTENTION。**不**新增 REVIEWING→REVIEW_QUEUED 等邊（允許集合不變）。
+- 已知限制（S3）：REVIEW_QUEUED / REVIEWING / VALIDATION_QUEUED / VALIDATING / MERGE_PENDING 的 `cancel` 不在審查過的轉移集合內，回 422
+  `invalid_transition`；MERGE_PENDING 可用 reject 決策轉 NEEDS_ATTENTION 後再取消。要開放需 owner 同意並更新本 ADR 與 state machine 測試。
 
 ## 6. Global View（P3-006）
 `GET /dashboard`（取代 `/projects` 首頁）：

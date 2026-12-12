@@ -121,6 +121,7 @@ class Attempt:
         d = claim["envelope"]["deadlines"]
         self.heartbeat_s, self.lease_s = float(d["heartbeat_s"]), float(d["lease_s"])
         self.seq = 0
+        self.events: list[dict[str, Any]] = []
         self.lost = threading.Event()        # Engine said the lease is gone (409)
         self.fenced = threading.Event()      # we could not reach the Engine for lease_s
         self.done = threading.Event()
@@ -252,7 +253,9 @@ class Attempt:
                         continue
                     rawf.write(json.dumps({"seq": self.seq, "line": normalize.redact(line)}) + "\n")
                     rawf.flush()
-                    self.send(normalize.normalize_line(self.a.dialect, line, self.ctx()))
+                    ev = normalize.normalize_line(self.a.dialect, line, self.ctx())
+                    self.events.append(ev)
+                    self.send(ev)
                     if self.lost.is_set() or self.fenced.is_set():
                         break
             if self.lost.is_set() or self.fenced.is_set():
@@ -266,6 +269,9 @@ class Attempt:
             body = {"epoch": self.epoch, "fencing_token": self.token, "exit_code": rc, "head_sha": None, "tree_clear": clear}
             if self.stop_reason:
                 body["failure_class"] = "canceled" if self.stop_reason == "cancel" else self.stop_reason
+            v = normalize.verdict_of(self.events)
+            if v and self.c["envelope"].get("stage_kind") in ("review", "validation"):
+                body["verdict"], body["findings"] = v["verdict"], v["findings"]
             st, resp = self.call(f"/attempts/{self.id}/finish", body, key=f"runner-finish-{self.id}")
             log.info("attempt %s finished rc=%s tree_clear=%s -> HTTP %s %s", self.id, rc, clear, st, (resp or {}).get("attempt_state"))
         except (LeaseLost, Fenced) as e:

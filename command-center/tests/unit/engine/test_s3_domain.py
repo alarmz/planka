@@ -103,7 +103,7 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 
 
 @pytest.mark.parametrize(("raw", "safe"), [
-    ("../../etc/passwd", "passwd"), ("..\\..\\boot.ini", "boot.ini"), ("<script>alert(1)</script>.png", "scriptalert(1)script.png"),
+    ("../../etc/passwd", "passwd"), ("..\\..\\boot.ini", "boot.ini"), ("<script>alert(1)</script>.png", "script.png"),
     (".hidden", "hidden"), ("a\x00b\x1fc.txt", "abc.txt"), ("", "attachment"), ("x" * 300 + ".png", "x" * 116 + ".png"),
 ])
 def test_sanitize_filename(raw, safe):

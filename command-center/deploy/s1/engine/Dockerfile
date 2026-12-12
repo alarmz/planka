@@ -7,9 +7,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_
     PYTHONPATH=/app/engine CC_WEB_DIR=/app/web/dist
 COPY deploy/s1/engine/requirements.txt /tmp/requirements.txt
 RUN pip install --require-hashes --no-deps -r /tmp/requirements.txt && rm /tmp/requirements.txt \
- && useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin ccengine
+ && useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin ccengine \
+ && mkdir -p /data/attachments && chown -R 10001:10001 /data && chmod 700 /data/attachments
 COPY --chown=root:root engine/cc_engine /app/engine/cc_engine
 COPY --chown=root:root web/dist /app/web/dist
+# ADR-0012 §2: synthetic fixture conversation of the fake-profile discussion agent (used only when CC_SPEC_AGENT=fixture)
+COPY --chown=root:root tests/fixtures/spec_conversation /app/fixtures/spec_conversation
 USER 10001
 WORKDIR /app
 EXPOSE 8000

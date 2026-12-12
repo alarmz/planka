@@ -1,14 +1,12 @@
 // Command Center web shell (W5/W7, ADR-0010 §7): login, project list, task detail, test-run page.
 // data-testid / data-state attributes carry raw enums for tests; visible text is zh-TW.
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { api, ApiError, post, type Agent, type Attempt, type Attention, type Project, type Sync, type Task, type TestRun } from './api';
-
-const STATE_LABEL: Record<string, string> = {
-  DRAFT: '草稿', WAIT_APPROVAL: '待核准', BLOCKED: '受阻', READY: '可派工', LEASED: '已指派', RUNNING: '執行中',
-  REVIEW_QUEUED: '等待審查', REVIEWING: '審查中', VALIDATION_QUEUED: '等待驗證', VALIDATING: '驗證中', MERGE_PENDING: '等待合併',
-  DONE: '完成', HOLD: '暫停', CANCEL_REQUESTED: '取消中', CANCELED: '已取消', RECOVERY_PENDING: '復原中', NEEDS_ATTENTION: '需處理',
-  FAILED: '失敗',
-};
+import { api, ApiError, post, put, type Agent, type Approval, type Attempt, type Attention, type Dashboard, type Project, type Sync, type Task,
+  type TestRun } from './api';
+import { canWrite, Denied, fmt, STATE_LABEL, usePoll } from './common';
+import { GraphPage } from './graph';
+import { AttentionTable, Overview } from './overview';
+import { SpecsPage, SpecStudio } from './specs';
 const ATTEMPT_LABEL: Record<string, string> = {
   queued: '排隊中', leased: '已指派', running: '執行中', succeeded: '成功', failed: '失敗', canceled: '已取消', recovery_pending: '復原中',
 };
@@ -24,7 +22,6 @@ const CANCELABLE = new Set(['DRAFT', 'WAIT_APPROVAL', 'BLOCKED', 'READY', 'HOLD'
 const ASSIGNABLE = new Set(['DRAFT', 'WAIT_APPROVAL', 'HOLD', 'READY']);
 const SYNC_LABEL: Record<Sync['state'], string> = { live: '已同步', stale: '資料可能過期', offline: 'Engine 離線' };
 
-const fmt = (ts: string | null | undefined) => (ts ? new Date(ts).toLocaleString('zh-TW', { hour12: false }) : '—');
 
 // ------------------------------------------------------------------ routing
 function usePath(): [string, (p: string) => void] {
@@ -36,29 +33,6 @@ function usePath(): [string, (p: string) => void] {
   }, []);
   const go = useCallback((p: string) => { window.history.pushState(null, '', p); setPath(p); }, []);
   return [path, go];
-}
-
-function usePoll<T>(fn: () => Promise<T>, ms: number, deps: unknown[]): { data?: T; error?: ApiError } {
-  const [state, setState] = useState<{ data?: T; error?: ApiError }>({});
-  useEffect(() => {
-    let alive = true;
-    let timer: number | undefined;
-    const tick = async () => {
-      try {
-        const data = await fn();
-        if (alive) setState({ data });
-      } catch (e) {
-        if (alive) setState((s) => ({ data: (e as ApiError).status === 0 ? s.data : undefined, error: e as ApiError }));
-        if ((e as ApiError).status === 401) { window.location.assign(`/login?next=${encodeURIComponent(window.location.pathname)}`); return; }
-        if ((e as ApiError).status === 403 || (e as ApiError).status === 404) return; // denial is final: stop polling
-      }
-      if (alive) timer = window.setTimeout(tick, ms);
-    };
-    void tick();
-    return () => { alive = false; window.clearTimeout(timer); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, deps);
-  return state;
 }
 
 // ------------------------------------------------------------------ shell
@@ -91,8 +65,9 @@ function Shell({ children, go }: { children: ReactNode; go: (p: string) => void 
   return (
     <div className="app">
       <header className="top">
-        <a className="brand" href="/projects" onClick={(e) => { e.preventDefault(); go('/projects'); }}>Command Center</a>
+        <a className="brand" href="/" onClick={(e) => { e.preventDefault(); go('/'); }}>Command Center</a>
         <nav className="nav">
+          <a href="/" onClick={(e) => { e.preventDefault(); go('/'); }}>總覽</a>
           <a href="/projects" onClick={(e) => { e.preventDefault(); go('/projects'); }}>專案</a>
           <a href="/agents" onClick={(e) => { e.preventDefault(); go('/agents'); }}>Agent 群組</a>
         </nav>
@@ -101,12 +76,6 @@ function Shell({ children, go }: { children: ReactNode; go: (p: string) => void 
       <main>{children}</main>
     </div>
   );
-}
-
-function Denied({ error }: { error: ApiError }) {
-  const msg = error.status === 404 || error.status === 403 ? '找不到此資源，或你沒有此專案的權限。'
-    : error.status === 0 ? 'Engine 目前無法連線，顯示的資料可能已過期。' : `載入失敗（${error.code}）`;
-  return <div className="banner error" role="alert" data-testid="error-banner">{msg}</div>;
 }
 
 // ------------------------------------------------------------------ pages
@@ -187,8 +156,14 @@ function RunRow({ r, go }: { r: TestRun; go: (p: string) => void }) {
   );
 }
 
+const BLOCK_LABEL = (r: string) => (r.startsWith('waiting_on:') ? `等待前置任務 ${r.slice(11, 19)} 完成`
+  : r.startsWith('prerequisite_canceled:') ? `前置任務 ${r.slice(22, 30)} 已取消，需重新規劃` : r);
+
 function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
   const task = usePoll(() => api<Task>(`/tasks/${taskId}`), 2000, [taskId]);
+  const pid = task.data?.project_id;
+  const roleQ = usePoll(() => (pid ? api<Dashboard>(`/dashboard?project_id=${pid}`) : Promise.resolve(null)), 0, [pid]);
+  const role = roleQ.data?.projects.find((p) => p.id === pid)?.role ?? null;
   const denied = task.error && (task.error.status === 403 || task.error.status === 404);
   const attempts = usePoll(() => (denied ? Promise.resolve({ items: [] as Attempt[] }) : api<{ items: Attempt[] }>(`/tasks/${taskId}/attempts`)), 2000, [taskId, denied]);
   const runs = usePoll(() => (denied ? Promise.resolve({ items: [] as TestRun[] }) : api<{ items: TestRun[] }>(`/tasks/${taskId}/test-runs`)), 5000, [taskId, denied]);
@@ -200,7 +175,7 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
   return (
     <section>
       {task.error?.status === 0 && <Denied error={task.error} />}
-      <TaskControls t={t} />
+      {canWrite(role) && <TaskControls t={t} role={role} reload={task.reload} />}
       <div className="card head">
         <div>
           <p className="muted small">任務</p>
@@ -212,7 +187,14 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
           <div><span className="muted">版本</span><span data-testid="task-version">{t.version}</span></div>
           <div><span className="muted">租約</span><span data-testid="lease-state" data-state={active ? 'active' : 'none'}>
             {active ? `有效（epoch ${active.lease_epoch}）` : '無'}</span></div>
-          <div><span className="muted">Planka 卡片</span><span>{t.planka_card_id ?? '投影中…'}</span></div>
+          <div><span className="muted">Planka 卡片</span><span data-testid="card-state" data-state={t.card_state}>
+            {t.card_state === 'deleted' ? '已在 Planka 被刪除（等待 owner 決定：還原卡片或取消任務）' : (t.planka_card_id ?? '投影中…')}</span></div>
+          {t.spec_revision_id && <div><span className="muted">規格版本</span><code data-testid="spec-revision" data-revision-id={t.spec_revision_id}>
+            {t.spec_revision_id.slice(0, 8)}</code></div>}
+          {t.state === 'BLOCKED' && t.block_reasons.length > 0 && <div><span className="muted">受阻原因</span>
+            <span data-testid="block-reasons" data-reasons={t.block_reasons.join(',')}>{t.block_reasons.map(BLOCK_LABEL).join('；')}</span></div>}
+          {t.merge_result && <div><span className="muted">合併結果</span><span data-testid="merge-result" data-repo={t.merge_result.repo}>
+            {t.merge_result.repo === 'none' ? '無 repository（fake profile）：已記錄核准，沒有任何 Git 動作' : t.merge_result.repo}</span></div>}
           {t.pinned_agent && <div><span className="muted">指定 agent</span><code>{t.pinned_agent.slice(0, 8)}</code></div>}
           {t.state === 'READY' && t.wait_reason && <div><span className="muted">等待原因</span>
             <span data-testid="wait-reason" data-reason={t.wait_reason}>{WAIT_LABEL[t.wait_reason] ?? t.wait_reason}</span></div>}
@@ -247,10 +229,13 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
   );
 }
 
-function TaskControls({ t }: { t: Task }) {
+const REPLANNABLE = new Set(['DRAFT', 'WAIT_APPROVAL', 'HOLD', 'BLOCKED', 'READY']);
+
+function TaskControls({ t, role, reload }: { t: Task; role: string | null; reload: () => void }) {
   const agents = usePoll(() => api<{ items: Agent[] }>('/agents'), 10000, []);
   const [pick, setPick] = useState('');
   const [msg, setMsg] = useState<string | null>(null);
+  const [deps, setDeps] = useState('');
   const run = async (body: Record<string, unknown>) => {
     setMsg(null);
     try {
@@ -260,6 +245,25 @@ function TaskControls({ t }: { t: Task }) {
     } catch (e) {
       setMsg(`操作失敗：${(e as ApiError).message}`);
     }
+    reload();
+  };
+  const approveMerge = async () => {
+    setMsg(null);
+    try {
+      const a = await api<Approval>(`/approvals/${t.merge_approval_id}`);
+      await post(`/approvals/${a.id}/decision`, { decision: 'approve', digest: a.digest, expected_version: a.version });
+      setMsg('已核准合併。');
+    } catch (e) { setMsg(`操作失敗：${(e as ApiError).message}`); }
+    reload();
+  };
+  const saveDeps = async () => {
+    setMsg(null);
+    try {
+      const cur = await api<Task>(`/tasks/${t.id}`);
+      await put(`/tasks/${t.id}/dependencies`, { prerequisite_ids: deps.split(/[\s,]+/).filter(Boolean), expected_version: cur.version });
+      setMsg('已更新前置任務。');
+    } catch (e) { setMsg(`操作失敗：${(e as ApiError).message}`); }
+    reload();
   };
   return (
     <div className="card controls">
@@ -272,13 +276,24 @@ function TaskControls({ t }: { t: Task }) {
           <button data-testid="task-assign" disabled={!pick} onClick={() => run({ command: 'assign', agent_id: pick })}>指定</button>
         </span>
       )}
+      {REPLANNABLE.has(t.state) && (
+        <span>
+          <input data-testid="dep-editor" value={deps} onChange={(e) => setDeps(e.target.value)} placeholder="前置任務 ID（以逗號分隔）" />
+          <button data-testid="dep-save" onClick={saveDeps}>設定前置</button>
+        </span>
+      )}
+      {t.spec_revision_id && REPLANNABLE.has(t.state) && <button data-testid="task-replan" onClick={() => run({ command: 'replan' })}>改用最新核准規格</button>}
+      {t.state === 'MERGE_PENDING' && role === 'owner' && t.merge_approval_id &&
+        <button data-testid="merge-approve" onClick={approveMerge}>核准合併</button>}
+      {t.card_state === 'deleted' && role === 'owner' &&
+        <button data-testid="card-restore" onClick={() => run({ command: 'restore_card' })}>還原 Planka 卡片</button>}
       {CANCELABLE.has(t.state) && <button className="danger" data-testid="task-cancel" onClick={() => run({ command: 'cancel' })}>取消任務</button>}
       {msg && <span className="muted small" role="status">{msg}</span>}
     </div>
   );
 }
 
-function AgentsPage() {
+function AgentsPage({ go }: { go: (p: string) => void }) {
   const [tick, setTick] = useState(0);
   const agents = usePoll(() => api<{ items: Agent[] }>('/agents'), 2000, [tick]);
   const alerts = usePoll(() => api<{ items: Attention[] }>('/attentions'), 3000, [tick]);
@@ -312,19 +327,7 @@ function AgentsPage() {
         </tbody>
       </table>
       <h3>需要處理</h3>
-      <table className="card table">
-        <thead><tr><th>嚴重度</th><th>內容</th><th>狀態</th><th>時間</th><th /></tr></thead>
-        <tbody>
-          {(alerts.data?.items ?? []).map((x) => (
-            <tr key={x.id} data-testid="attention-row" data-dedup-key={x.dedup_key} data-state={x.state}>
-              <td>{x.severity}</td><td>{x.message}<div className="muted small"><code>{x.dedup_key}</code></div></td>
-              <td>{x.state === 'open' ? '未處理' : x.state === 'acked' ? '已確認' : '已解決'}</td><td>{fmt(x.created_at)}</td>
-              <td>{x.state === 'open' && <button data-testid="attention-ack" onClick={() => act(() => post(`/attentions/${x.id}/ack`, {}))}>確認</button>}</td>
-            </tr>
-          ))}
-          {alerts.data && alerts.data.items.length === 0 && <tr><td colSpan={5} className="muted">目前沒有待處理事項</td></tr>}
-        </tbody>
-      </table>
+      <AttentionTable items={alerts.data?.items ?? []} go={go} act={act} />
     </section>
   );
 }
@@ -348,13 +351,20 @@ function RunPage({ runId, go }: { runId: string; go: (p: string) => void }) {
 export default function App() {
   const [path, go] = usePath();
   if (path === '/login') return <Login />;
-  const task = path.match(/^\/projects\/([0-9a-f-]{36})\/tasks\/([0-9a-f-]{36})\/?$/);
+  const task = path.match(/^\/projects\/([0-9a-f-]{36})\/tasks\/([0-9a-f-]{36})\/?$/) ?? path.match(/^\/tasks\/()([0-9a-f-]{36})\/?$/);
   const run = path.match(/^\/test-runs\/([0-9a-f-]{36})\/?$/);
+  const graph = path.match(/^\/projects\/([0-9a-f-]{36})\/graph\/?$/);
+  const specList = path.match(/^\/projects\/([0-9a-f-]{36})\/specs\/?$/);
+  const spec = path.match(/^\/specs\/([0-9a-f-]{36})\/?$/);
   let page: ReactNode;
   if (task) page = <TaskPage key={task[2]} taskId={task[2]} go={go} />;
   else if (run) page = <RunPage key={run[1]} runId={run[1]} go={go} />;
-  else if (path === '/' || path === '/projects') page = <Projects go={go} />;
-  else if (path === '/agents') page = <AgentsPage />;
+  else if (graph) page = <GraphPage key={graph[1]} projectId={graph[1]} go={go} />;
+  else if (specList) page = <SpecsPage key={specList[1]} projectId={specList[1]} go={go} />;
+  else if (spec) page = <SpecStudio key={spec[1]} specId={spec[1]} go={go} />;
+  else if (path === '/') page = <Overview go={go} />;
+  else if (path === '/projects') page = <Projects go={go} />;
+  else if (path === '/agents') page = <AgentsPage go={go} />;
   else page = <Denied error={new ApiError(404, 'not_found', 'not found')} />;
   return <Shell go={go}>{page}</Shell>;
 }

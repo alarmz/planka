@@ -88,6 +88,34 @@ def _error(ctx: Ctx, text: object, code: object = None) -> dict[str, Any]:
     return _ev("error", ctx, data, fc)
 
 
+VERDICTS = frozenset({"accept", "changes_requested", "pass", "fail"})
+
+
+def _message(ctx: Ctx, text: str) -> dict[str, Any]:
+    """An agent message; a review/validation stage verdict (ADR-0012 §5) is a JSON object {"cc_verdict", "findings"}."""
+    data: dict[str, Any] = {"text": redact(text)}
+    try:
+        o = json.loads(text) if text.lstrip().startswith("{") else None
+    except (ValueError, RecursionError):
+        o = None
+    if isinstance(o, dict) and isinstance(o.get("cc_verdict"), str) and o["cc_verdict"] in VERDICTS:
+        raw_findings = o.get("findings")
+        findings: list[Any] = raw_findings if isinstance(raw_findings, list) else []
+        data["verdict"] = o["cc_verdict"]
+        data["findings"] = [{"severity": redact(str(f.get("severity", "")))[:20], "title": redact(str(f.get("title", "")))[:300]}
+                            for f in findings[:50] if isinstance(f, dict)]
+    return _ev("message", ctx, data)
+
+
+def verdict_of(events: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The last structured verdict of an attempt's events, if any."""
+    for e in reversed(events):
+        d = e.get("data") or {}
+        if e.get("kind") == "message" and d.get("verdict") in VERDICTS:
+            return {"verdict": d["verdict"], "findings": list(d.get("findings") or [])}
+    return None
+
+
 def _claude(o: dict[str, Any], ctx: Ctx) -> dict[str, Any]:
     t = o.get("type")
     if t == "system":
@@ -98,7 +126,7 @@ def _claude(o: dict[str, Any], ctx: Ctx) -> dict[str, Any]:
             return _ev("unknown", ctx, {"provider_type": str(t)})
         c = content[0]
         if c.get("type") == "text":
-            return _ev("message", ctx, {"text": redact(str(c.get("text", "")))})
+            return _message(ctx, str(c.get("text", "")))
         if c.get("type") == "tool_use":
             return _ev("tool_start", ctx, {"tool": str(c.get("name", "")), "tool_id": str(c.get("id", ""))})
         if c.get("type") == "tool_result":
@@ -121,7 +149,7 @@ def _codex(o: dict[str, Any], ctx: Ctx) -> dict[str, Any]:
         item: dict[str, Any] = o["item"] if isinstance(o.get("item"), dict) else {}
         it = item.get("type")
         if it == "agent_message" and t == "item.completed":
-            return _ev("message", ctx, {"text": redact(str(item.get("text", "")))})
+            return _message(ctx, str(item.get("text", "")))
         if it == "command_execution":
             if t == "item.started":
                 return _ev("tool_start", ctx, {"tool": "command_execution", "tool_id": str(item.get("id", ""))})

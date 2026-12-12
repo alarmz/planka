@@ -12,7 +12,7 @@ from typing import Any
 from psycopg.types.json import Jsonb
 
 from cc_engine.db.conn import Conn, must
-from cc_engine.domain import fleet, service
+from cc_engine.domain import fleet, pipeline, service
 from cc_engine.domain.errors import ApiError, conflict, not_found
 from cc_engine.scheduler import claim
 
@@ -31,7 +31,7 @@ def touch_agent(conn: Conn, agent_id: Any) -> None:
 def envelope(c: dict[str, Any], t: dict[str, Any], agent: dict[str, Any]) -> dict[str, Any]:
     return {"task_id": c["task_id"], "attempt_id": c["attempt_id"], "epoch": c["epoch"], "spec_digest": NO_SPEC_DIGEST,
             "instructions_ref": f"instr:{service.task_digest(t)}", "allowed_repo": "s1-fake/no-repo",
-            "allowed_ref": f"agent/{c['task_id']}/{c['attempt_id']}", "base_sha": NO_BASE_SHA, "stage_kind": "dev",
+            "allowed_ref": f"agent/{c['task_id']}/{c['attempt_id']}", "base_sha": NO_BASE_SHA, "stage_kind": c.get("stage_kind", "dev"),
             "capabilities": sorted(set(agent["capabilities"])),
             "deadlines": {"ack_s": claim.ACK_TIMEOUT_S, "heartbeat_s": HEARTBEAT_S, "lease_s": LEASE_S, "inactivity_s": t.get("inactivity_s", 600),
                           "total_s": t.get("total_s", 5400)},
@@ -59,6 +59,7 @@ def runner_claim(conn: Conn, agent: dict[str, Any], cid: str) -> dict[str, Any] 
         c = got[0]
     t = conn.execute("select * from engine.tasks where id = %s", [c["task_id"]]).fetchone()
     t = must(t)
+    c["stage_kind"] = must(conn.execute("select stage_kind from engine.attempts where id = %s", [c["attempt_id"]]).fetchone())["stage_kind"]
     return {"attempt_id": c["attempt_id"], "epoch": c["epoch"], "fencing_token": c["fencing_token"], "expires_at": c["expires_at"],
             "envelope": envelope(c, t, agent)}
 
@@ -122,8 +123,9 @@ def events(conn: Conn, agent: dict[str, Any], attempt_id: Any, evs: list[dict[st
             conn.execute("update engine.attempts set state = 'running', started_at = engine.now(), progress_at = engine.now() where id = %s",
                          [attempt_id])
             t = service.lock_task(conn, att["task_id"])
-            service.transition(conn, t, "RUNNING", f"runner:{agent['id']}", cid)
-            service.emit(conn, t["project_id"], attempt_id, 2, "attempt.started", {"task_id": str(t["id"])}, cid)
+            if att["stage_kind"] == "dev":  # review/validation: the task is already REVIEWING/VALIDATING since the lease
+                service.transition(conn, t, "RUNNING", f"runner:{agent['id']}", cid)
+            service.emit(conn, t["project_id"], attempt_id, 2, "attempt.started", {"task_id": str(t["id"]), "stage_kind": att["stage_kind"]}, cid)
         elif e["kind"] not in ("finished",):
             conn.execute("update engine.attempts set progress_at = engine.now() where id = %s", [attempt_id])
         nxt += 1
@@ -179,8 +181,13 @@ def finish(conn: Conn, agent: dict[str, Any], attempt_id: Any, key: str, body: d
         state, fclass = "failed", stop
     else:
         state, fclass = _outcome(conn, attempt_id, exit_code, body.get("failure_class"))
-    conn.execute("""update engine.attempts set state = %s, exit_code = %s, failure_class = %s, finished_at = engine.now(), tree_clear = %s
-                    where id = %s""", [state, exit_code, fclass, tree_clear, attempt_id])
+    verdict = body.get("verdict") if att["stage_kind"] in ("review", "validation") else None
+    if state == "succeeded" and att["stage_kind"] in ("review", "validation") and verdict not in pipeline.EXPECTED[att["stage_kind"]]:
+        state, fclass = "failed", "evidence_missing"  # a stage without its structured verdict never passes
+    conn.execute("""update engine.attempts set state = %s, exit_code = %s, failure_class = %s, finished_at = engine.now(), tree_clear = %s,
+                    verdict = %s, findings = %s where id = %s""",
+                 [state, exit_code, fclass, tree_clear, verdict if state == "succeeded" else None,
+                  Jsonb(body.get("findings") or []) if verdict else None, attempt_id])
     conn.execute("update engine.leases set released_at = clock_timestamp() where id = %s", [ls["id"]])
     t = service.lock_task(conn, att["task_id"])
     actor = f"runner:{agent['id']}"
@@ -192,6 +199,8 @@ def finish(conn: Conn, agent: dict[str, Any], attempt_id: Any, key: str, body: d
             service.transition(conn, t, "NEEDS_ATTENTION", actor, cid, "process tree not clear")
     elif t["state"] == "CANCEL_REQUESTED":
         service.transition(conn, t, "CANCELED", actor, cid, "runner confirmed the process tree stopped")
+    elif t["state"] in ("REVIEWING", "VALIDATING"):
+        pipeline.stage_finished(conn, t, att, state, fclass, verdict, actor, cid)
     elif t["state"] == "RUNNING":
         if state == "succeeded":  # waits for an independent reviewer (never DONE here)
             service.transition(conn, t, "REVIEW_QUEUED", actor, cid)
@@ -240,6 +249,7 @@ def recovery_report(conn: Conn, agent: dict[str, Any], attempt_id: Any, key: str
             service.transition(conn, t, "NEEDS_ATTENTION", actor, cid, "stop not confirmed")
     elif t["state"] == "RECOVERY_PENDING":  # safe recovery confirmed (fake profile: no workspace/Git side effects)
         fleet.after_failure(conn, t, {**att, "failure_class": "lease_lost"}, "lease_lost", actor, cid)
+
     # a canceled-but-lost attempt (task NEEDS_ATTENTION, agent quarantined) stays with a human: nothing else changes
     resp = {"attempt_id": str(attempt_id), "attempt_state": new_state, "tree_clear": clear}
     service.remember(conn, scope, key, digest, 200, resp)
@@ -257,7 +267,7 @@ def expire_leases(conn: Conn, cid: str | None = None) -> int:
         conn.execute("update engine.leases set released_at = clock_timestamp() where id = %s", [r["lease_id"]])
         conn.execute("update engine.attempts set state = 'recovery_pending', failure_class = 'lease_lost' where id = %s", [r["attempt_id"]])
         t = service.lock_task(conn, r["task_id"])
-        if t["state"] in ("LEASED", "RUNNING"):
+        if t["state"] in ("LEASED", "RUNNING", "REVIEWING", "VALIDATING"):
             service.transition(conn, t, "RECOVERY_PENDING", "engine:lease-sweeper", cid, "lease_lost")
         elif t["state"] == "CANCEL_REQUESTED":
             service.transition(conn, t, "NEEDS_ATTENTION", "engine:lease-sweeper", cid, "cancel_unconfirmed")

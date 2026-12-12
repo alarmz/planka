@@ -202,6 +202,30 @@ def cmd_grant(a: argparse.Namespace) -> int:
     return out({"granted": True})
 
 
+def cmd_revoke(a: argparse.Namespace) -> int:
+    """Remove a user's project grant (ADR-0012 §1). Open event streams notice within one grant re-check (2 s)."""
+    with tx(dsn()) as conn:
+        u = conn.execute("select id from engine.users where username = %s", [a.username]).fetchone()
+        if not u:
+            print("unknown user", file=sys.stderr)
+            return 2
+        n = conn.execute("delete from engine.project_grants where user_id = %s and project_id = %s", [u["id"], a.project_id]).rowcount
+        service.audit(conn, "admin", "project.revoke", f"project:{a.project_id}", f"{a.username}:{n}", None)
+    return out({"revoked": n})
+
+
+def cmd_events_horizon(a: argparse.Namespace) -> int:
+    """Event retention boundary (ADR-0012 §7): cursors older than min_seq get 410 cursor_expired. --advance moves it to the
+    newest sequenced event (simulates retention in the isolated stack)."""
+    with tx(dsn()) as conn:
+        if a.advance:
+            conn.execute("""update engine.event_horizon set min_seq = greatest(min_seq,
+                              (select coalesce(max(stream_seq), 0) from engine.outbox)) where id = 1""")
+            service.audit(conn, "admin", "events.horizon", "event_horizon", "advanced", None)
+        h = must(conn.execute("select min_seq, (select coalesce(max(stream_seq), 0) from engine.outbox) max_seq from engine.event_horizon").fetchone())
+    return out({"min_seq": int(h["min_seq"]), "max_seq": int(h["max_seq"])})
+
+
 def cmd_clock(a: argparse.Namespace) -> int:
     """Injected Engine clock (ADR-0011 §2). Refused unless the running Engine enabled it (CC_TEST_CLOCK=1)."""
     with tx(dsn()) as conn:
@@ -281,8 +305,15 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("grant")
     s.add_argument("--username", required=True)
     s.add_argument("--project-id")
-    s.add_argument("--role", required=True, choices=("operator", "viewer", "fleet_admin"))
+    s.add_argument("--role", required=True, choices=("owner", "operator", "viewer", "fleet_admin"))
     s.set_defaults(fn=cmd_grant)
+    s = sub.add_parser("revoke")
+    s.add_argument("--username", required=True)
+    s.add_argument("--project-id", required=True)
+    s.set_defaults(fn=cmd_revoke)
+    s = sub.add_parser("events-horizon")
+    s.add_argument("--advance", action="store_true")
+    s.set_defaults(fn=cmd_events_horizon)
     s = sub.add_parser("clock")
     s.add_argument("action", choices=("advance", "reset", "show"))
     s.add_argument("--seconds", type=int, default=0)

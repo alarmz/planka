@@ -10,7 +10,7 @@ from collections.abc import Callable
 from cc_engine.adapters.planka.sync import PlankaSync
 from cc_engine.config import Settings
 from cc_engine.db.conn import tx
-from cc_engine.domain import runner_gateway
+from cc_engine.domain import events, runner_gateway
 from cc_engine.scheduler import claim
 
 log = logging.getLogger("cc_engine.workers")
@@ -49,7 +49,12 @@ def start(settings: Settings, sync: PlankaSync) -> threading.Event:
         sync.publish_outbox()
         sync.process_inbox()
 
-    loops = [("planka-drain", 0.5, drain, None), ("reconcile", settings.reconcile_every_s, sync.reconcile, sync.mark_error),
+    def sequencer() -> None:  # ADR-0012 §7: the only writer of outbox.stream_seq
+        with tx(settings.db_dsn) as conn:
+            events.sequence(conn)
+
+    loops = [("event-sequencer", 0.2, sequencer, None),
+             ("planka-drain", 0.5, drain, None), ("reconcile", settings.reconcile_every_s, sync.reconcile, sync.mark_error),
              ("lease-sweeper", 2.0, sweep, None)]
     for name, every, fn, on_err in loops:
         threading.Thread(target=_loop, args=(name, every, fn, stop, on_err), name=name, daemon=True).start()

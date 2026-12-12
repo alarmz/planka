@@ -51,3 +51,31 @@ button:disabled { opacity: .6; } button.link { background: none; color: var(--ac
 button.danger { background: #b42318; color: #fff; border-color: #b42318; }
 .ag-busy { background: #e0ecff; } .ag-draining, .ag-disabled { background: #fff4d6; }
 .ag-offline { background: #eceff3; color: #555; } .ag-auth_required, .ag-quarantined { background: #fde2e1; color: #8a1c13; }
+/* S3 overview, graph, spec studio (ADR-0012 §11) */
+.pad { padding: 14px 16px; }
+.overview-head { display: flex; align-items: center; justify-content: space-between; }
+.filters { display: flex; flex-wrap: wrap; gap: 12px; padding: 12px 16px; margin-bottom: 12px; }
+.filters select, .filters input { min-width: 140px; }
+select, textarea { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; font-weight: 400; }
+textarea { width: 100%; resize: vertical; }
+.counts { white-space: normal !important; display: flex; flex-wrap: wrap; gap: 4px; }
+.counts .zero { display: none; }
+.table td.wrap { white-space: normal; }
+.events { list-style: none; margin: 0; padding: 8px 16px; max-height: 260px; overflow: auto; display: flex; flex-direction: column; gap: 3px; }
+.graph-wrap { overflow: auto; padding: 8px; }
+.gnode rect { fill: #fff; stroke: #c4cad4; } .gnode.critical rect { stroke: var(--accent); stroke-width: 2; }
+.gnode.st-DONE rect { fill: #e3f4ea; } .gnode.st-BLOCKED rect { fill: #fdf3e1; } .gnode.st-RUNNING rect { fill: #e6eefc; }
+.gnode .gt { font-size: 13px; font-weight: 600; fill: var(--ink); } .gnode .gs { font-size: 12px; fill: var(--muted); }
+.studio { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; align-items: start; }
+@media (max-width: 900px) { .studio { grid-template-columns: 1fr; } }
+h3.first { margin-top: 0; }
+.msgs { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.msg { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); }
+.msg-agent { background: #f4f6fb; }
+.md p, .md ul { margin: 6px 0; } .md h4, .md h5 { margin: 6px 0; }
+.atts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.att-img { max-width: 220px; max-height: 160px; border: 1px solid var(--line); border-radius: 6px; }
+.chip { display: inline-block; padding: 3px 10px; border-radius: 999px; background: #eef1f6; font-size: 12px; }
+.chip.secret { background: #fde2e1; color: #8a1c13; }
+.composer { display: flex; flex-direction: column; gap: 8px; }
+.rev-approved { background: #e3f4ea; color: var(--ok); } .rev-superseded { background: #eceff3; color: #555; }

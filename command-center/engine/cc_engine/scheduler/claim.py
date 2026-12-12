@@ -39,17 +39,32 @@ def _eligible_agents(conn: Conn, agent_id: Any | None, fresh_s: int) -> list[dic
            for update of a skip locked""", [fresh_s, agent_id, agent_id]).fetchall()
 
 
+# ADR-0012 §5: one queue per stage. dev: READY tasks whose prerequisites are all DONE. review / validation: a different
+# identity than every earlier stage of the same task (no self-review), with the stage capability.
+STAGE_OF = {"READY": "dev", "REVIEW_QUEUED": "review", "VALIDATION_QUEUED": "validation"}
+STAGE_CAPABILITY = {"review": "review", "validation": "validation"}
+NEXT_STATE = {"dev": "LEASED", "review": "REVIEWING", "validation": "VALIDATING"}
+
+
 def _pick_task(conn: Conn, agent: dict[str, Any]) -> dict[str, Any] | None:
     return conn.execute(
         f"""select t.* from engine.tasks t join engine.projects p on p.id = t.project_id
-           where t.state = 'READY' and t.capability = any(%s) and (t.pinned_agent is null or t.pinned_agent = %s)
-             and exists (select 1 from engine.agent_projects ap where ap.agent_id = %s and ap.project_id = t.project_id)
+           where exists (select 1 from engine.agent_projects ap where ap.agent_id = %(a)s and ap.project_id = t.project_id)
              and not exists (select 1 from engine.attempts x where x.task_id = t.id and x.state in ('queued', 'leased', 'running'))
-             and (t.not_before is null or t.not_before <= engine.now())
              and (p.max_concurrency is null or {ACTIVE_IN_PROJECT} < p.max_concurrency)
+             and (
+               (t.state = 'READY' and t.capability = any(%(caps)s) and (t.pinned_agent is null or t.pinned_agent = %(a)s)
+                and (t.not_before is null or t.not_before <= engine.now())
+                and not exists (select 1 from engine.dependencies d join engine.tasks pt on pt.id = d.prerequisite_id
+                                where d.task_id = t.id and pt.state <> 'DONE'))
+               or (t.state = 'REVIEW_QUEUED' and 'review' = any(%(caps)s)
+                   and not exists (select 1 from engine.attempts x where x.task_id = t.id and x.stage_kind = 'dev' and x.agent_id = %(a)s))
+               or (t.state = 'VALIDATION_QUEUED' and 'validation' = any(%(caps)s)
+                   and not exists (select 1 from engine.attempts x where x.task_id = t.id and x.stage_kind in ('dev', 'review')
+                                   and x.agent_id = %(a)s)))
            order by {EFFECTIVE_PRIORITY} asc, t.ready_at asc nulls last, t.created_at asc, t.id
            limit 1 for update of t skip locked""",  # noqa: S608 - interpolates module constants only
-        [agent["capabilities"], agent["id"], agent["id"]]).fetchone()
+        {"caps": agent["capabilities"], "a": agent["id"]}).fetchone()
 
 
 def _within_limit(conn: Conn, project_id: Any) -> bool:
@@ -63,20 +78,22 @@ def _within_limit(conn: Conn, project_id: Any) -> bool:
 
 
 def lease(conn: Conn, agent: dict[str, Any], t: dict[str, Any], actor: str, cid: str | None) -> dict[str, Any]:
-    """Create attempt + lease for a locked (agent, READY task) pair. Returns the plain fencing token once."""
-    seq = conn.execute("select coalesce(max(seq), 0) + 1 n from engine.attempts where task_id = %s and stage_kind = 'dev'", [t["id"]]).fetchone()
+    """Create attempt + lease for a locked (agent, queued task) pair. Returns the plain fencing token once."""
+    stage = STAGE_OF[t["state"]]
+    seq = conn.execute("select coalesce(max(seq), 0) + 1 n from engine.attempts where task_id = %s", [t["id"]]).fetchone()
     epoch = conn.execute("select nextval('engine.lease_epoch_seq') e").fetchone()
     seq, epoch = must(seq), must(epoch)
     att = conn.execute("""insert into engine.attempts (task_id, stage_kind, seq, agent_id, lease_epoch, state)
-                          values (%s, 'dev', %s, %s, %s, 'leased') returning *""", [t["id"], seq["n"], agent["id"], epoch["e"]]).fetchone()
+                          values (%s, %s, %s, %s, %s, 'leased') returning *""", [t["id"], stage, seq["n"], agent["id"], epoch["e"]]).fetchone()
     att = must(att)
     token = secrets.token_urlsafe(32)
     ls = conn.execute("""insert into engine.leases (agent_id, attempt_id, epoch, fencing_token_hash, expires_at)
                          values (%s, %s, %s, %s, engine.now() + make_interval(secs => %s)) returning *""",
                       [agent["id"], att["id"], epoch["e"], token_hash(token), ACK_TIMEOUT_S]).fetchone()
     ls = must(ls)
-    service.transition(conn, t, "LEASED", actor, cid)
-    service.emit(conn, t["project_id"], att["id"], 1, "attempt.leased", {"task_id": str(t["id"]), "agent_id": str(agent["id"]), "epoch": epoch["e"]}, cid)
+    service.transition(conn, t, NEXT_STATE[stage], actor, cid)
+    service.emit(conn, t["project_id"], att["id"], 1, "attempt.leased", {"task_id": str(t["id"]), "agent_id": str(agent["id"]), "epoch": epoch["e"],
+                                                                         "stage_kind": stage}, cid)
     return {"task_id": str(t["id"]), "attempt_id": str(att["id"]), "agent_id": str(agent["id"]), "epoch": int(epoch["e"]),
             "fencing_token": token, "expires_at": service.iso(ls["expires_at"])}
 

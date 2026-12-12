@@ -6,11 +6,15 @@ caller cannot see are 404.
 """
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import logging
 import os
+import time
+import urllib.parse
 import uuid
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -18,7 +22,7 @@ from typing import Any
 from fastapi import Body, FastAPI, Header, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -28,9 +32,9 @@ from cc_engine.adapters.planka.client import Planka
 from cc_engine.adapters.planka.sync import PlankaSync
 from cc_engine.config import Settings, from_env
 from cc_engine.db.conn import Conn, must, tx
-from cc_engine.domain import fleet, runner_gateway, service
+from cc_engine.domain import access, attachments, deps, events, fleet, overview, pipeline, runner_gateway, service, specs
 from cc_engine.domain.canonical import sha256_hex
-from cc_engine.domain.errors import ApiError, not_found
+from cc_engine.domain.errors import ApiError, conflict, not_found
 
 log = logging.getLogger("cc_engine.api")
 WEB_DIR = Path(os.environ.get("CC_WEB_DIR", Path(__file__).resolve().parents[3] / "web" / "dist"))
@@ -96,12 +100,7 @@ def _user(conn: Conn, request: Request) -> JSON_T:
 
 
 def _grant(conn: Conn, user: JSON_T, project_id: Any, need: str = "viewer") -> str:
-    g = conn.execute("select role from engine.project_grants where user_id = %s and project_id = %s", [user["id"], project_id]).fetchone()
-    if not g:
-        raise not_found("project")
-    if need == "operator" and g["role"] != "operator":
-        raise ApiError(403, "forbidden", "operator role required")
-    return str(g["role"])
+    return access.require(conn, user, project_id, need)
 
 
 def _task_for(conn: Conn, user: JSON_T, task_id: str, need: str = "viewer") -> JSON_T:
@@ -294,7 +293,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def command(task_id: str, request: Request, response: Response, body: Any = Body(...), idempotency_key: str | None = Header(None)) -> JSON_T:
         key = _key(idempotency_key)
         b = _shape(body, {"command": str, "expected_version": int}, {"agent_id": str, "reason": str})
-        if b["command"] not in ("submit", "ready", "hold", "assign", "cancel", "retry", "replan") or b["expected_version"] < 1:
+        if b["command"] not in ("submit", "ready", "hold", "assign", "cancel", "retry", "replan", "restore_card") or b["expected_version"] < 1:
             raise _bad("invalid command or expected_version")
         if len(b.get("reason", "")) > 2000:
             raise _bad("reason too long")
@@ -302,8 +301,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             _valid_uuid(b["agent_id"], "agent_id")
         with tx(cfg.db_dsn) as conn:
             u = _user(conn, request)
-            t = _task_for(conn, u, task_id, "operator")
-            status, resp = service.run_command(conn, t["id"], key, b, f"user:{u['username']}", request.state.cid)
+            need = "owner" if b["command"] == "restore_card" else "operator"  # a deleted card is an owner decision (ADR-0012 §10)
+            t = _task_for(conn, u, task_id, need)
+            role = access.role_in(conn, u, t["project_id"])
+            status, resp = service.run_command(conn, t["id"], key, b, f"user:{u['username']} (role {role})", request.state.cid)
         response.status_code = status
         return resp
 
@@ -340,6 +341,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with tx(cfg.db_dsn) as conn:
             u = _user(conn, request)
             a = _approval_for(conn, u, approval_id, "operator")
+            if a["subject"].startswith("merge:"):  # ADR-0012 §5: owner-only, bound to the reviewed + validated candidate
+                return pipeline.decide_merge(conn, u, a, key, b, request.state.cid)
+            if a["subject"].startswith("spec_revision:"):
+                raise conflict("version_conflict", "specification revisions are approved through /spec-revisions/{id}/approve")
             _, resp = service.decide_approval(conn, a["id"], key, b, f"user:{u['username']}", request.state.cid)
         return resp
 
@@ -380,7 +385,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                        idempotency_key: str | None = Header(None)) -> JSON_T:
         key = _key(idempotency_key)
         b = _shape(body, {"epoch": int, "fencing_token": str, "exit_code": int, "head_sha": (str, type(None))},
-                   {"failure_class": (str, type(None)), "tree_clear": (bool, type(None))})
+                   {"failure_class": (str, type(None)), "tree_clear": (bool, type(None)), "verdict": (str, type(None)), "findings": list})
+        if b.get("verdict") is not None and b["verdict"] not in ("accept", "changes_requested", "pass", "fail"):  # ADR-0012 §5
+            raise _bad("unknown verdict")
+        if len(b.get("findings", [])) > 50 or not all(isinstance(f, dict) for f in b.get("findings", [])):
+            raise _bad("findings must be at most 50 objects")
         with tx(cfg.db_dsn) as conn:
             return runner_gateway.finish(conn, _agent(conn, authorization), _uuid(attempt_id, "attempt"), key, b, request.state.cid)
 
@@ -429,10 +438,239 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             rows = fleet.visible_attentions(conn, _user(conn, request), state)
         return {"items": [fleet.attention_json(x) for x in rows]}
 
+    @app.post(f"{api}/attentions/{{attention_id}}/resolve")
+    def resolve_attention(attention_id: str, request: Request, body: Any = Body(None)) -> JSON_T:
+        b = _shape(body or {}, {}, {"reason": str})
+        if len(b.get("reason", "")) > 2000:
+            raise _bad("reason too long")
+        with tx(cfg.db_dsn) as conn:
+            return fleet.resolve_attention(conn, _user(conn, request), _uuid(attention_id, "attention"), b.get("reason"), request.state.cid)
+
     @app.post(f"{api}/attentions/{{attention_id}}/ack")
     def ack_attention(attention_id: str, request: Request) -> JSON_T:
         with tx(cfg.db_dsn) as conn:
             return fleet.ack_attention(conn, _user(conn, request), _uuid(attention_id, "attention"), request.state.cid)
+
+    # ------------------------------------------------------------ overview / graph / dependencies (ADR-0012 §4, §6)
+    @app.get(f"{api}/dashboard")
+    def get_dashboard(request: Request, project_id: str | None = None, state: str | None = None, priority: int | None = None,
+                      agent_id: str | None = None, owner: str | None = None) -> JSON_T:
+        if state is not None and state not in overview.STATES:
+            raise _bad("unknown state filter")
+        if priority is not None and not 0 <= priority <= 4:
+            raise _bad("priority filter out of range")
+        f = {"project_id": _valid_uuid(project_id, "project_id") if project_id else None, "state": state, "priority": priority,
+             "agent_id": _valid_uuid(agent_id, "agent_id") if agent_id else None, "owner": owner[:128] if owner else None}
+        with tx(cfg.db_dsn) as conn:
+            return overview.dashboard(conn, _user(conn, request), f)
+
+    @app.get(f"{api}/projects/{{project_id}}/graph")
+    def project_graph(project_id: str, request: Request) -> JSON_T:
+        with tx(cfg.db_dsn) as conn:
+            pid = _uuid(project_id, "project")
+            _grant(conn, _user(conn, request), pid)
+            return deps.graph(conn, pid)
+
+    @app.put(f"{api}/tasks/{{task_id}}/dependencies")
+    def put_dependencies(task_id: str, request: Request, body: Any = Body(...), idempotency_key: str | None = Header(None)) -> JSON_T:
+        key = _key(idempotency_key)
+        b = _shape(body, {"prerequisite_ids": list, "expected_version": int})
+        if len(b["prerequisite_ids"]) > 50 or not all(isinstance(x, str) for x in b["prerequisite_ids"]):
+            raise _bad("prerequisite_ids must be at most 50 task ids")
+        ids = list(dict.fromkeys(_valid_uuid(x, "prerequisite_ids") for x in b["prerequisite_ids"]))
+        with tx(cfg.db_dsn) as conn:
+            u = _user(conn, request)
+            t = _task_for(conn, u, task_id, "operator")
+            scope = f"deps:{t['id']}"
+            digest, prev = service.idempotent(conn, scope, key, b)
+            if prev:
+                return prev[1]
+            new = deps.set_dependencies(conn, t, ids, b["expected_version"], f"user:{u['username']}", request.state.cid,
+                                        access.visible_projects(conn, u))
+            resp = service.task_json(new)
+            service.remember(conn, scope, key, digest, 200, resp)
+        return resp
+
+    # ------------------------------------------------------------ Specification Studio (ADR-0012 §2, §3)
+    @app.post(f"{api}/projects/{{project_id}}/specs", status_code=201)
+    def create_spec(project_id: str, request: Request, body: Any = Body(...)) -> JSON_T:
+        b = _shape(body, {"title": str})
+        if not 1 <= len(b["title"].strip()) <= 200:
+            raise _bad("title must be 1-200 characters")
+        with tx(cfg.db_dsn) as conn:
+            return specs.create_spec(conn, _user(conn, request), _uuid(project_id, "project"), b["title"].strip(), request.state.cid)
+
+    @app.get(f"{api}/projects/{{project_id}}/specs")
+    def list_specs(project_id: str, request: Request) -> JSON_T:
+        with tx(cfg.db_dsn) as conn:
+            pid = _uuid(project_id, "project")
+            _grant(conn, _user(conn, request), pid)
+            rows = conn.execute("select * from engine.specs where project_id = %s order by created_at desc limit 200", [pid]).fetchall()
+        return {"items": [specs.spec_json(r) for r in rows]}
+
+    @app.get(f"{api}/specs/{{spec_id}}")
+    def get_spec(spec_id: str, request: Request) -> JSON_T:
+        with tx(cfg.db_dsn) as conn:
+            u = _user(conn, request)
+            sp = specs.spec_for(conn, u, _uuid(spec_id, "spec"))
+            return {**specs.spec_json(sp), "role": access.role_in(conn, u, sp["project_id"])}
+
+    @app.get(f"{api}/specs/{{spec_id}}/messages")
+    def list_messages(spec_id: str, request: Request) -> JSON_T:
+        with tx(cfg.db_dsn) as conn:
+            sp = specs.spec_for(conn, _user(conn, request), _uuid(spec_id, "spec"))
+            rows = conn.execute("select * from engine.spec_messages where spec_id = %s order by seq", [sp["id"]]).fetchall()
+            return {"items": specs.with_attachments(conn, [specs.message_json(m) for m in rows])}
+
+    @app.post(f"{api}/specs/{{spec_id}}/messages", status_code=201)
+    def post_message(spec_id: str, request: Request, body: Any = Body(...)) -> JSON_T:
+        b = _shape(body, {"body_markdown": str}, {"attachment_ids": list})
+        if not 1 <= len(b["body_markdown"]) <= 20000 or len(b.get("attachment_ids", [])) > 10:
+            raise _bad("message must be 1-20000 characters with at most 10 attachments")
+        b["attachment_ids"] = [_valid_uuid(x, "attachment_ids") for x in b.get("attachment_ids", [])]
+        with tx(cfg.db_dsn) as conn:
+            return {"items": specs.post_message(conn, _user(conn, request), _uuid(spec_id, "spec"), b, request.state.cid)}
+
+    @app.post(f"{api}/specs/{{spec_id}}/revisions", status_code=201)
+    def create_revision(spec_id: str, request: Request, body: Any = Body(...)) -> JSON_T:
+        b = _shape(body, {"content_markdown": str}, {"attachment_ids": list, "proposal": dict})
+        if len(b["content_markdown"]) > 200_000 or len(b.get("attachment_ids", [])) > 20:
+            raise _bad("revision too large")
+        b["attachment_ids"] = [_valid_uuid(x, "attachment_ids") for x in b.get("attachment_ids", [])]
+        with tx(cfg.db_dsn) as conn:
+            return specs.create_revision(conn, _user(conn, request), _uuid(spec_id, "spec"), b, request.state.cid)
+
+    @app.get(f"{api}/specs/{{spec_id}}/revisions")
+    def list_revisions(spec_id: str, request: Request) -> JSON_T:
+        with tx(cfg.db_dsn) as conn:
+            sp = specs.spec_for(conn, _user(conn, request), _uuid(spec_id, "spec"))
+            rows = conn.execute("select * from engine.spec_revisions where spec_id = %s order by revision", [sp["id"]]).fetchall()
+            mats = {r["revision_id"]: r["task_ids"] for r in conn.execute(
+                "select revision_id, task_ids from engine.materializations where revision_id = any(%s)", [[r["id"] for r in rows]]).fetchall()}
+        return {"items": [{**specs.revision_json(r), "materialized_task_ids": [str(x) for x in mats.get(r["id"], [])]} for r in rows]}
+
+    @app.get(f"{api}/spec-revisions/{{revision_id}}")
+    def get_revision(revision_id: str, request: Request) -> JSON_T:
+        with tx(cfg.db_dsn) as conn:
+            return specs.revision_json(specs.revision_for(conn, _user(conn, request), _uuid(revision_id, "spec revision")))
+
+    @app.post(f"{api}/spec-revisions/{{revision_id}}/approve")
+    def approve_revision(revision_id: str, request: Request, body: Any = Body(...)) -> JSON_T:
+        b = _shape(body, {"decision": str, "digest": str, "expected_version": int}, {"reason": str})
+        if b["decision"] not in ("approve", "reject") or len(b.get("reason", "")) > 2000:
+            raise _bad("decision must be approve or reject")
+        with tx(cfg.db_dsn) as conn:
+            u = _user(conn, request)
+            rid = _uuid(revision_id, "spec revision")
+            specs.revision_for(conn, u, rid)  # 404 for a project the caller cannot see
+            return specs.approve(conn, u, rid, b, request.state.cid)
+
+    @app.post(f"{api}/spec-revisions/{{revision_id}}/materialize")
+    def materialize(revision_id: str, request: Request, body: Any = Body(...), idempotency_key: str | None = Header(None)) -> JSON_T:
+        key = _key(idempotency_key)
+        b = _shape(body, {"proposal_digest": str}, {"expected_version": int})
+        with tx(cfg.db_dsn) as conn:
+            u = _user(conn, request)
+            rid = _uuid(revision_id, "spec revision")
+            specs.revision_for(conn, u, rid, "operator")
+            scope = f"materialize:{rid}"
+            digest, prev = service.idempotent(conn, scope, key, b)
+            if prev:
+                return prev[1]
+            resp = specs.materialize(conn, u, rid, b, request.state.cid)
+            service.remember(conn, scope, key, digest, 200, resp)
+        return resp
+
+    # ------------------------------------------------------------ attachments (ADR-0012 §8)
+    @app.post(f"{api}/projects/{{project_id}}/attachments", status_code=201)
+    async def upload_attachment(project_id: str, request: Request, x_filename: str | None = Header(None),
+                                content_type: str | None = Header(None)) -> JSON_T:
+        pid = _uuid(project_id, "project")
+        name = urllib.parse.unquote(x_filename or "")[:1000]
+        buf = bytearray()
+        too_big = False
+        seen = 0
+        async for chunk in request.stream():  # read to the end (so the client gets the 413), keep at most MAX_BYTES + 1
+            seen += len(chunk)
+            if seen > 8 * attachments.MAX_BYTES:
+                break
+            if not too_big:
+                buf.extend(chunk)
+                if len(buf) > attachments.MAX_BYTES:
+                    too_big = True
+                    buf.clear()
+
+        def store() -> JSON_T:
+            with tx(cfg.db_dsn) as conn:
+                u = _user(conn, request)
+                access.require(conn, u, pid, "operator")
+                if too_big:
+                    raise attachments.AttachmentRejected(413, "too_large", f"{attachments.sanitize_filename(name)}: larger than 5 MiB")
+                return attachments.store(conn, u, pid, name, content_type or "", bytes(buf), request.state.cid)
+
+        return await run_in_threadpool(store)
+
+    @app.get(f"{api}/attachments/{{attachment_id}}")
+    def attachment_meta(attachment_id: str, request: Request) -> JSON_T:
+        with tx(cfg.db_dsn) as conn:
+            a, _ = attachments.read(conn, _user(conn, request), _uuid(attachment_id, "attachment"))
+        return attachments.attachment_json(a)
+
+    @app.get(f"{api}/attachments/{{attachment_id}}/content")
+    def attachment_content(attachment_id: str, request: Request) -> Response:
+        with tx(cfg.db_dsn) as conn:
+            a, data = attachments.read(conn, _user(conn, request), _uuid(attachment_id, "attachment"))
+        inline = a["content_type"] in attachments.INLINE_TYPES
+        disp = "inline" if inline else "attachment"
+        fname = urllib.parse.quote(a["filename"])
+        return Response(data, media_type=a["content_type"], headers={
+            "Content-Disposition": f"{disp}; filename=\"attachment\"; filename*=UTF-8''{fname}",
+            "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'",
+            "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin"})
+
+    # ------------------------------------------------------------ event stream (ADR-0012 §7)
+    @app.get(f"{api}/events")
+    async def event_stream(request: Request, cursor: int | None = None, last_event_id: str | None = Header(None)) -> Response:
+        def start() -> tuple[JSON_T, int, list[Any]]:
+            with tx(cfg.db_dsn) as conn:
+                u = _user(conn, request)
+                c = cursor if cursor is not None else (int(last_event_id) if last_event_id and last_event_id.isdigit() else None)
+                if c is None:
+                    c = events.head(conn)  # no cursor: live from now (the snapshot came from /dashboard)
+                events.check_cursor(conn, c)
+                return u, c, access.visible_projects(conn, u)
+
+        user, cur, granted = await run_in_threadpool(start)
+
+        def poll(c: int) -> tuple[list[JSON_T], list[Any], bool]:
+            with tx(cfg.db_dsn) as conn:
+                alive = auth.session_user(conn, request.cookies.get(COOKIE)) is not None
+                evs, projects = events.read(conn, user, c)
+                return evs, projects, alive
+
+        async def gen() -> AsyncIterator[str]:
+            c = cur
+            yield f"retry: 2000\nevent: hello\ndata: {json.dumps({'cursor': c})}\n\n"
+            last_ping = time.monotonic()
+            last_check = time.monotonic()
+            while not await request.is_disconnected():
+                evs, projects, alive = await run_in_threadpool(poll, c)
+                lost = [str(p) for p in granted if p not in projects]
+                if lost or not alive:  # grants re-checked on every poll (<= 2 s): revoked streams are told and closed
+                    yield f"event: revoked\ndata: {json.dumps({'project_ids': lost, 'session': alive})}\n\n"
+                    return
+                for e in evs:
+                    c = e["seq"]
+                    yield f"id: {c}\nevent: {e['type']}\ndata: {json.dumps(e)}\n\n"
+                if time.monotonic() - last_ping > 2:
+                    yield f": ping {c}\n\n"
+                    last_ping = time.monotonic()
+                if time.monotonic() - last_check > 2:
+                    granted[:] = [p for p in granted if p in projects] + [p for p in projects if p not in granted]
+                    last_check = time.monotonic()
+                await asyncio.sleep(0.5)
+
+        return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
     # ------------------------------------------------------------ Planka webhook / sync
     @app.post(f"{api}/integrations/planka/webhook", status_code=202)

@@ -15,7 +15,7 @@ from typing import Any
 
 from cc_engine.adapters.planka.client import Planka, PlankaError
 from cc_engine.db.conn import must, tx
-from cc_engine.domain import service
+from cc_engine.domain import deps, service
 from cc_engine.domain.errors import ApiError
 
 log = logging.getLogger("cc_engine.planka")
@@ -63,6 +63,8 @@ class PlankaSync:
         if not found:
             return "unbound"
         t, lists = found
+        if t["card_state"] == "deleted":
+            return "card_deleted"  # waiting for the owner's decision (restore / cancel): never re-created on our own
         want = lists[projected_list(t["state"])]
         if t["planka_card_id"] is None:
             card = self._find_marked(t["board_id"], str(t["id"])) or self.pk.create_card(want, t["title"], f"{MARKER}{t['id']}")
@@ -74,13 +76,18 @@ class PlankaSync:
         try:
             card = self.pk.card(t["planka_card_id"])
         except PlankaError as e:
-            if e.status == 404:
-                return "card_missing"  # deleted in Planka: surfaced by reconcile, never silently recreated
+            if e.status == 404:  # deleted in Planka: a traceable attention + owner decision, never silently recreated
+                self._card_gone(t["id"], str(t["planka_card_id"]), "projection")
+                return "card_missing"
             raise
         if card["listId"] != want:
             self.pk.move_card(card["id"], want)
             return "moved"
         return "ok"
+
+    def _card_gone(self, task_id: Any, card_id: str, source: str) -> bool:
+        with tx(self.dsn) as conn:
+            return deps.card_deleted(conn, task_id, card_id, source)
 
     def _find_marked(self, board_id: str, task_id: str) -> dict[str, Any] | None:
         """Crash between 'card created' and 'id stored' must not create a second card: look for our marker first."""
@@ -116,6 +123,13 @@ class PlankaSync:
         return len(rows)
 
     def handle_delivery(self, dedup_key: str, body: dict[str, Any]) -> str:
+        if body.get("event") == "cardDelete":
+            item_id = str(((body.get("data") or {}).get("item") or {}).get("id", ""))
+            with tx(self.dsn) as conn:
+                t = conn.execute("select id from engine.tasks where planka_card_id = %s", [item_id]).fetchone()
+            if not t:
+                return "unmanaged"
+            return "card_deleted" if self._card_gone(t["id"], item_id, "webhook") else "noop"
         if body.get("event") not in ("cardUpdate", "cardCreate"):
             return "ignored_event"
         user_id = str((body.get("user") or {}).get("id", ""))
@@ -171,12 +185,17 @@ class PlankaSync:
             with tx(self.dsn) as conn:
                 tasks = conn.execute("select * from engine.tasks where project_id = %s", [b["project_id"]]).fetchall()
             for t in tasks:
+                if t["card_state"] == "deleted":
+                    continue
                 if t["planka_card_id"] is None:
                     self.project_task(t["id"])
                     stats["created"] += 1
                     continue
                 c = cards.get(t["planka_card_id"])
-                if c is None or c["listId"] == lists[projected_list(t["state"])]:
+                if c is None:
+                    self._card_gone(t["id"], str(t["planka_card_id"]), "reconcile")
+                    continue
+                if c["listId"] == lists[projected_list(t["state"])]:
                     continue
                 moved_at = _parse(c.get("listChangedAt")) or _parse(c.get("updatedAt"))
                 if moved_at and (now - moved_at).total_seconds() < self.grace_s:

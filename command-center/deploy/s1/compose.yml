@@ -80,6 +80,9 @@ services:
       - CC_WEBHOOK_TOKEN=${CC_WEBHOOK_TOKEN:?run CC_STAGE=S1 scripts/env-up.sh}
       - CC_TEST_CLOCK=1      # ADR-0011 §2: injected clock, isolated test stack only
       - CC_HEARTBEAT_S=5     # ADR-0011 §2: shorter heartbeat in the test stack (production default 15)
+      - CC_SPEC_AGENT=fixture   # ADR-0012 §2: fake-profile discussion agent (fixture replies), test stack only
+      - CC_SPEC_FIXTURE=/app/fixtures/spec_conversation/default.json
+      - CC_ATTACHMENT_DIR=/data/attachments
     depends_on:
       engine-db:
         condition: service_healthy
@@ -88,6 +91,8 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    volumes:
+      - engine-data:/data   # ADR-0012 §8: attachment bytes (0600, uid 10001); metadata in engine-db
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     healthcheck:
@@ -119,3 +124,4 @@ volumes:
   planka-data:
   db-data:
   engine-db-data:
+  engine-data:

@@ -26,6 +26,8 @@ _COMMAND_TARGET: dict[str, dict[str, str]] = {
     "retry": {"*": "READY"},
     "cancel": {"RUNNING": "CANCEL_REQUESTED", "LEASED": "CANCEL_REQUESTED", "*": "CANCELED"},
 }
+# ADR-0012 §2: replan rebinds not-started work to the latest approved revision of its spec
+_REPLAN_FROM = {"DRAFT", "WAIT_APPROVAL", "HOLD", "BLOCKED", "READY"}
 _RETRY_FROM = {"NEEDS_ATTENTION"}
 _READY_FROM = {"HOLD", "BLOCKED"}
 
@@ -34,10 +36,18 @@ def iso(ts: datetime | None) -> str | None:
     return None if ts is None else ts.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
+def _s(v: Any) -> str | None:
+    return None if v is None else str(v)
+
+
 def task_json(t: dict[str, Any]) -> dict[str, Any]:
-    return {"id": str(t["id"]), "project_id": str(t["project_id"]), "planka_card_id": t["planka_card_id"], "spec_revision_id": None,
+    return {"id": str(t["id"]), "project_id": str(t["project_id"]), "planka_card_id": t["planka_card_id"],
+            "spec_revision_id": _s(t.get("spec_revision_id")), "proposal_key": t.get("proposal_key"),
+            "parent_task_id": _s(t.get("parent_task_id")), "card_state": t.get("card_state", "ok"),
+            "merge_approval_id": _s(t.get("merge_approval_id")), "merge_result": t.get("merge_result"),
             "requirement_ids": list(t["requirement_ids"] or []), "state": t["state"], "priority": t["priority"], "version": t["version"],
-            "block_reasons": [], "approval_id": str(t["approval_id"]) if t["approval_id"] else None, "release_policy": t["release_policy"],
+            "block_reasons": list(t.get("block_reasons") or []) if t["state"] == "BLOCKED" else [],
+            "approval_id": str(t["approval_id"]) if t["approval_id"] else None, "release_policy": t["release_policy"],
             "title": t["title"], "capability": t["capability"], "created_at": iso(t["created_at"]), "updated_at": iso(t["updated_at"]),
             "pinned_agent": str(t["pinned_agent"]) if t["pinned_agent"] else None, "retry_budget": t["retry_budget"],
             "deadlines": {"inactivity_s": t["inactivity_s"], "total_s": t["total_s"]},
@@ -82,6 +92,9 @@ def transition(conn: Conn, t: dict[str, Any], to: str, actor: str, cid: str | No
         raise conflict("version_conflict", "task changed concurrently", current_version=t["version"])
     emit(conn, t["project_id"], t["id"], new["version"], "task.transitioned",
          {"from": t["state"], "to": to, "actor": actor, **({"reason": reason} if reason else {})}, cid)
+    if to in state_machine.TERMINAL:  # dependents learn about it in the same transaction (ADR-0012 §4)
+        from cc_engine.domain import deps
+        deps.after_terminal(conn, new, actor, cid)
     return new
 
 
@@ -117,6 +130,15 @@ def run_command(conn: Conn, task_id: Any, key: str, body: dict[str, Any], actor:
     cmd = body["command"]
     if cmd == "assign":
         return _assign(conn, t, key, digest, body, actor, cid)
+    if cmd in ("replan", "restore_card"):
+        from cc_engine.domain import deps
+        handler = deps.replan if cmd == "replan" else deps.restore_card
+        new = handler(conn, t, actor, cid)
+        return _done(conn, t, key, digest, cmd, actor, new, cid)
+    if cmd == "ready" and t["state"] in _READY_FROM:
+        from cc_engine.domain import deps
+        new = deps.request_ready(conn, t, actor, cid)  # READY, or BLOCKED on unmet prerequisites; 422 on spec drift
+        return _done(conn, t, key, digest, cmd, actor, new, cid)
     if cmd not in _COMMAND_TARGET:
         raise ApiError(422, "validation_failed", f"command {cmd!r} is not available in this stage", {"command": cmd})
     if cmd == "ready" and t["state"] not in _READY_FROM:
@@ -134,6 +156,9 @@ def run_command(conn: Conn, task_id: Any, key: str, body: dict[str, Any], actor:
         a = must(a)
         conn.execute("update engine.tasks set approval_id = %s where id = %s", [a["id"], t["id"]])
         emit(conn, t["project_id"], a["id"], 1, "approval.requested", {"task_id": str(t["id"])}, cid)
+    if cmd == "cancel" and t.get("card_state") == "deleted":  # an explicit decision on a deleted card (ADR-0012 §10)
+        from cc_engine.domain import fleet
+        fleet.resolve_key(conn, f"task:{t['id']}:card_deleted", actor, "decision: cancel task")
     if new["state"] == "CANCEL_REQUESTED":  # the runner learns it through `control` and must confirm the stop
         conn.execute("""update engine.attempts set stop_reason = coalesce(stop_reason, 'cancel')
                         where task_id = %s and state in ('leased', 'running')""", [t["id"]])
@@ -144,6 +169,14 @@ def run_command(conn: Conn, task_id: Any, key: str, body: dict[str, Any], actor:
     conn.execute("""insert into engine.command_results (task_id, idempotency_key, request_digest, command, actor, status_code, response_json)
                     values (%s,%s,%s,%s,%s,%s,%s)""", [task_id, key, digest, cmd, actor, 200, Jsonb(resp)])
     audit(conn, actor, f"task.{cmd}", f"task:{task_id}", new["state"], cid)
+    return 200, resp
+
+
+def _done(conn: Conn, t: dict[str, Any], key: str, digest: str, cmd: str, actor: str, new: dict[str, Any], cid: str) -> tuple[int, dict[str, Any]]:
+    resp = {"accepted": True, "version": new["version"], "state": new["state"], "status": "confirmed"}
+    conn.execute("""insert into engine.command_results (task_id, idempotency_key, request_digest, command, actor, status_code, response_json)
+                    values (%s,%s,%s,%s,%s,%s,%s)""", [t["id"], key, digest, cmd, actor, 200, Jsonb(resp)])
+    audit(conn, actor, f"task.{cmd}", f"task:{t['id']}", new["state"], cid)
     return 200, resp
 
 
