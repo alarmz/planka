@@ -1,0 +1,91 @@
+// P3-004 依賴阻塞與解除 (FR-P3-004, owner W2, profile fake, mode ui). TDD RED until S3 lands (ADR-0012 §4, §5).
+// Given A→B→C，B/C ready request
+// When 驗收 A、觀察 B，再驗收 B
+// Then 前置未 Done 不派工；有效 Done 後正確解除
+import { request as pwRequest } from '@playwright/test';
+import { test, expect, checkpoint } from '../support/fixtures';
+import { brief, dbq, engineLogin, engineUrl, observeFor, pollUntil, seedBoard, taskPageUrl, webLogin } from '../support/s1';
+import { attemptsOf, command, tmpDir } from '../support/s2';
+import { approveMerge, approvedDag, graph, grant, proposalFixture, startPipeline, stopPipeline, type Pipeline } from '../support/s3';
+
+test('P3-004 | 依賴阻塞與解除', {
+  annotation: [{ type: 'case_id', description: 'P3-004' }, { type: 'requirement_id', description: 'FR-P3-004' }],
+}, async ({ page, request }, info) => {
+  test.setTimeout(420_000);
+  const label = `P3-004-${Date.now()}`;
+  const seeded = await seedBoard(request, label);
+  grant('owner', seeded.projectId);
+  const op = await engineLogin(request, 'operator');
+  const ownerCtx = await pwRequest.newContext();
+  const owner = await engineLogin(ownerCtx, 'owner');
+  const { tasks } = await approvedDag(op, owner, seeded.projectId, `${label} 鏈`, proposalFixture('chain3'));
+  const [A, B, C] = [tasks.A, tasks.B, tasks.C];
+
+  // Ready requests on B and C while their prerequisites are not DONE: both BLOCKED with explicit reasons.
+  for (const t of [B, C]) {
+    const r = await command(op, t.id, 'ready');
+    expect(r.status, `ready request ${t.id}: ${brief(r.body)}`).toBe(200);
+  }
+  expect((await op.task(B.id)).state).toBe('BLOCKED');
+  expect((await op.task(B.id)).block_reasons).toEqual([`waiting_on:${A.id}`]);
+  expect((await op.task(C.id)).block_reasons).toEqual([`waiting_on:${B.id}`]);
+  expect((await command(op, A.id, 'ready')).status).toBe(200);
+  await webLogin(page, 'operator');
+  await page.goto(taskPageUrl(seeded.projectId, B.id));
+  await expect(page.getByTestId('task-state')).toHaveAttribute('data-state', 'BLOCKED');
+  await expect(page.getByTestId('block-reasons')).toHaveAttribute('data-reasons', `waiting_on:${A.id}`);
+  await page.goto(`${engineUrl()}/projects/${seeded.projectId}/graph`);
+  await expect(page.locator(`[data-testid=graph-node][data-task-id="${B.id}"]`)).toHaveAttribute('data-blocked-by', A.id);
+  await expect(page.getByTestId('critical-path')).toHaveAttribute('data-task-ids', [A.id, B.id, C.id].join(','));
+  await checkpoint(page, info, '01-b-c-blocked');
+
+  let pipe: Pipeline | undefined;
+  try {
+    pipe = startPipeline(tmpDir('p3-004'), [seeded.projectId]);
+    // A runs dev → review (different identity) → validation (third identity) → MERGE_PENDING. B is never dispatched meanwhile.
+    const held = await observeFor(() => op.task(B.id), (t) => t.state === 'BLOCKED',
+      { durationMs: 20_000, intervalMs: 2_000, message: 'B stays BLOCKED while A is in progress' });
+    expect(held.state).toBe('BLOCKED');
+    await pollUntil(() => op.task(A.id), (t) => t.state === 'MERGE_PENDING', { timeoutMs: 150_000, message: 'A reached MERGE_PENDING' });
+    expect(attemptsOf(B.id), 'B never dispatched before A is DONE').toHaveLength(0);
+    const aAtt = dbq<{ stage_kind: string; agent_id: string }>(
+      'select stage_kind, agent_id::text from engine.attempts where task_id = $1 order by seq', [A.id]);
+    expect(aAtt.map((x) => [x.stage_kind, x.agent_id])).toEqual([
+      ['dev', pipe.dev.agentId], ['review', pipe.reviewer.agentId], ['validation', pipe.validator.agentId]]);
+
+    // The owner approves A's merge in the UI → A DONE → B released and dispatched.
+    const ownerPage = await page.context().browser()!.newPage();
+    await webLogin(ownerPage, 'owner');
+    await ownerPage.goto(taskPageUrl(seeded.projectId, A.id));
+    await ownerPage.getByTestId('merge-approve').click();
+    await expect(ownerPage.getByTestId('task-state')).toHaveAttribute('data-state', 'DONE', { timeout: 30_000 });
+    await expect(ownerPage.getByTestId('merge-result')).toHaveAttribute('data-repo', 'none');
+    await checkpoint(ownerPage, info, '02-a-done-no-repo-merge');
+    await ownerPage.close();
+    const bRel = await pollUntil(() => op.task(B.id), (t) => !['BLOCKED'].includes(t.state),
+      { timeoutMs: 30_000, message: 'B unblocked after A DONE' });
+    expect(['READY', 'LEASED', 'RUNNING', 'REVIEW_QUEUED', 'REVIEWING']).toContain(bRel.state);
+    expect((await op.task(C.id)).state, 'C still waits for B').toBe('BLOCKED');
+    await page.goto(`${engineUrl()}/projects/${seeded.projectId}/graph`);
+    await expect(page.locator(`[data-testid=graph-node][data-task-id="${A.id}"]`)).toHaveAttribute('data-state', 'DONE');
+    await expect(page.locator(`[data-testid=graph-node][data-task-id="${C.id}"]`)).toHaveAttribute('data-blocked-by', B.id);
+    await checkpoint(page, info, '03-b-released-c-blocked');
+
+    // Validate B → DONE → C released.
+    await approveMerge(owner, B.id, 150_000);
+    expect(attemptsOf(C.id), 'C not dispatched before B DONE').toHaveLength(0);
+    const cRel = await pollUntil(() => op.task(C.id), (t) => t.state !== 'BLOCKED', { timeoutMs: 30_000, message: 'C unblocked after B DONE' });
+    expect(cRel.block_reasons ?? []).toEqual([]);
+    await pollUntil(() => op.task(C.id), (t) => ['RUNNING', 'REVIEW_QUEUED', 'REVIEWING', 'VALIDATION_QUEUED', 'VALIDATING', 'MERGE_PENDING'].includes(t.state),
+      { timeoutMs: 60_000, message: 'C dispatched after release' });
+    await page.goto(taskPageUrl(seeded.projectId, C.id));
+    await expect(page.getByTestId('block-reasons')).toHaveCount(0);
+    await checkpoint(page, info, '04-c-released');
+    const g = await graph(op, seeded.projectId);
+    await info.attach('assertion-summary.json', { contentType: 'application/json', body: JSON.stringify({
+      case_id: 'P3-004', A: A.id, B: B.id, C: C.id, a_attempts: aAtt, graph_states: g.nodes.map((n) => [n.id, n.state]) }, null, 2) });
+  } finally {
+    stopPipeline(pipe);
+    await ownerCtx.dispose();
+  }
+});

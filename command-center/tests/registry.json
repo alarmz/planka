@@ -387,6 +387,160 @@
       "test_nodes": [
         "test_F2_013_unconfirmed_cancel_keeps_quarantine"
       ]
+    },
+    {
+      "case_id": "P3-001",
+      "requirement_id": "FR-P3-001",
+      "executable_path": "tests/e2e/s3/P3-001.spec.ts",
+      "title": "P3-001 | 規格討論及圖片",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "P3-001 | 規格討論及圖片"
+      ]
+    },
+    {
+      "case_id": "P3-002",
+      "requirement_id": "FR-P3-002",
+      "executable_path": "tests/e2e/s3/P3-002.spec.ts",
+      "title": "P3-002 | 核准版本及修改失效",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "P3-002 | 核准版本及修改失效"
+      ]
+    },
+    {
+      "case_id": "P3-003",
+      "requirement_id": "FR-P3-003",
+      "executable_path": "tests/e2e/s3/P3-003.spec.ts",
+      "title": "P3-003 | 任務拆解原子化",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "P3-003 | 任務拆解原子化"
+      ]
+    },
+    {
+      "case_id": "P3-004",
+      "requirement_id": "FR-P3-004",
+      "executable_path": "tests/e2e/s3/P3-004.spec.ts",
+      "title": "P3-004 | 依賴阻塞與解除",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "P3-004 | 依賴阻塞與解除"
+      ]
+    },
+    {
+      "case_id": "P3-005",
+      "requirement_id": "FR-P3-005",
+      "executable_path": "tests/terminal/test_p3_005_concurrent_cycle.py",
+      "title": "P3-005 併發循環偵測",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "terminal",
+      "runner": "pytest",
+      "test_nodes": [
+        "test_P3_005_concurrent_cycle_detection"
+      ]
+    },
+    {
+      "case_id": "P3-006",
+      "requirement_id": "FR-P3-006",
+      "executable_path": "tests/e2e/s3/P3-006.spec.ts",
+      "title": "P3-006 | 跨專案 Global View",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "P3-006 | 跨專案 Global View"
+      ]
+    },
+    {
+      "case_id": "P3-007",
+      "requirement_id": "FR-P3-007",
+      "executable_path": "tests/e2e/s3/P3-007.spec.ts",
+      "title": "P3-007 | SSE 斷線續接",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "P3-007 | SSE 斷線續接"
+      ]
+    },
+    {
+      "case_id": "P3-008",
+      "requirement_id": "FR-P3-008",
+      "executable_path": "tests/e2e/s3/P3-008.spec.ts",
+      "title": "P3-008 | 跨專案 ACL/RBAC",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "P3-008 | 跨專案 ACL/RBAC"
+      ]
+    },
+    {
+      "case_id": "P3-009",
+      "requirement_id": "FR-P3-009",
+      "executable_path": "tests/e2e/s3/P3-009.spec.ts",
+      "title": "P3-009 | 附件及惡意輸入",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "P3-009 | 附件及惡意輸入"
+      ]
+    },
+    {
+      "case_id": "P3-010",
+      "requirement_id": "FR-P3-010",
+      "executable_path": "tests/e2e/s3/P3-010.spec.ts",
+      "title": "P3-010 | 注意事項去重",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "P3-010 | 注意事項去重"
+      ]
+    },
+    {
+      "case_id": "P3-011",
+      "requirement_id": "FR-P3-011",
+      "executable_path": "tests/e2e/s3/P3-011.spec.ts",
+      "title": "P3-011 | 刪除 managed card",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "P3-011 | 刪除 managed card"
+      ]
     }
   ]
 }

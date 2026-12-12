@@ -9,7 +9,7 @@ if [ ! -f "$ENV_FILE" ]; then
     echo "CC_ADMIN_EMAIL=admin@cc-test.invalid"
     echo "CC_ADMIN_PASSWORD=$(openssl rand -base64 18 | tr -d '/+=')Aa1!"
     echo "CC_STACK_NAME=$CC_STACK_NAME"; echo "CC_PLANKA_PORT=$CC_PLANKA_PORT"; } > "$ENV_FILE"
-  if [ "$CC_STAGE" = S1 ] || [ "$CC_STAGE" = S2 ]; then   # ADR-0010 §1: synthetic engine/test identities, never real accounts
+  if [ "$CC_STAGE" = S1 ] || [ "$CC_STAGE" = S2 ] || [ "$CC_STAGE" = S3 ]; then   # ADR-0010 §1: synthetic engine/test identities, never real accounts
     ro_pw="$(openssl rand -hex 18)"
     { echo "CC_PLANKA_URL=http://127.0.0.1:$CC_PLANKA_PORT"
       echo "CC_ENGINE_PORT=47210"; echo "CC_ENGINE_URL=http://127.0.0.1:47210"; echo "CC_ENGINE_DB_PORT=47211"
@@ -21,7 +21,12 @@ if [ ! -f "$ENV_FILE" ]; then
       echo "CC_WEBHOOK_TOKEN=$(openssl rand -hex 24)"; } >> "$ENV_FILE"
   fi
 fi
-if [ "$CC_STAGE" = S1 ] || [ "$CC_STAGE" = S2 ]; then
+if [ "$CC_STAGE" = S1 ] || [ "$CC_STAGE" = S2 ] || [ "$CC_STAGE" = S3 ]; then
+  # ADR-0012 §1: synthetic project owner and viewer identities, added to an existing env file when missing (0600 kept)
+  for r in OWNER VIEWER; do
+    grep -q "^CC_${r}_USERNAME=" "$ENV_FILE" || { umask 077; lc="$(echo "$r" | tr 'A-Z' 'a-z')"
+      { echo "CC_${r}_USERNAME=cc_$lc"; echo "CC_${r}_PASSWORD=$(openssl rand -hex 12)Aa1!"; } >> "$ENV_FILE"; }
+  done
   # Engine bootstrap (ADR-0010 §1): DBs + Planka first, then schema, CC users, Planka service user + webhook, then the Engine.
   dc up -d --wait planka postgres engine-db
   wait_healthy 240
@@ -29,6 +34,8 @@ if [ "$CC_STAGE" = S1 ] || [ "$CC_STAGE" = S2 ]; then
     bash "$CC_ROOT/scripts/engine-admin.sh" migrate >/dev/null
     bash "$CC_ROOT/scripts/engine-admin.sh" ensure-user --username "$CC_OPERATOR_USERNAME" --password-env CC_OPERATOR_PASSWORD >/dev/null
     bash "$CC_ROOT/scripts/engine-admin.sh" ensure-user --username "$CC_OUTSIDER_USERNAME" --password-env CC_OUTSIDER_PASSWORD >/dev/null
+    bash "$CC_ROOT/scripts/engine-admin.sh" ensure-user --username "$CC_OWNER_USERNAME" --password-env CC_OWNER_PASSWORD >/dev/null
+    bash "$CC_ROOT/scripts/engine-admin.sh" ensure-user --username "$CC_VIEWER_USERNAME" --password-env CC_VIEWER_PASSWORD >/dev/null
     bash "$CC_ROOT/scripts/engine-admin.sh" bootstrap-planka --webhook-url "http://engine:8000/api/v1/integrations/planka/webhook" >/dev/null )
   ( cd "$CC_ROOT" && npm run -s build:web >/dev/null )
   # Label the image with the commit it was built from; run-suite refuses evidence runs on any other image.

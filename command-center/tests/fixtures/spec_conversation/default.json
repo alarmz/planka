@@ -1,0 +1,12 @@
+{
+  "comment": "ADR-0012 §2: deterministic replies of the fake-profile discussion agent (fixture-agent), one per user turn, in order. Synthetic content only.",
+  "turns": [
+    {"body_markdown": "了解。請確認：\n\n1. 匯出格式只要 **CSV** 嗎？\n2. 需要保留欄位順序嗎？"},
+    {"body_markdown": "收到，我整理成三個工作項目，依序完成。下面是拆解提案。",
+     "proposal": {"tasks": [
+       {"key": "A", "title": "定義匯出欄位", "capability": "dev", "priority": 1, "requirement_ids": ["REQ-1"], "depends_on": []},
+       {"key": "B", "title": "實作 CSV 匯出", "capability": "dev", "priority": 2, "requirement_ids": ["REQ-1", "REQ-2"], "depends_on": ["A"]},
+       {"key": "C", "title": "匯出 E2E 測試", "capability": "dev", "priority": 2, "requirement_ids": ["REQ-2"], "depends_on": ["B"]}]}},
+    {"body_markdown": "沒有其他問題了。草稿可以送核准。"}
+  ]
+}

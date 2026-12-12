@@ -195,7 +195,7 @@ export class EngineApi {
   async attempts(taskId: string) { return (await this.ok<{ items: Attempt[] }>(`/tasks/${taskId}/attempts`)).items; }
 }
 
-export type Role = 'operator' | 'outsider';
+export type Role = 'operator' | 'outsider' | 'owner' | 'viewer';  // owner/viewer: ADR-0012 §1
 function creds(role: Role) {
   const e = s1Env();
   return { username: e[`CC_${role.toUpperCase()}_USERNAME`], password: e[`CC_${role.toUpperCase()}_PASSWORD`] };

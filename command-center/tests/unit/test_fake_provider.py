@@ -111,3 +111,21 @@ def test_auth_prints_the_canary_only_when_given(dialect):
     canary = "sk-ant-api03-CANARYdeadbeef"
     assert canary in run("auth", dialect, env={"CC_FAKE_CANARY": canary}).stdout
     assert "CANARY" not in run("auth", dialect).stdout
+
+
+@pytest.mark.parametrize("dialect", ["claude", "codex"])
+@pytest.mark.parametrize(("scenario", "verdict"), [("review_accept", "accept"), ("review_changes", "changes_requested"),
+                                                   ("validate_pass", "pass"), ("validate_fail", "fail")])
+def test_stage_scenarios_emit_a_structured_verdict_message(scenario, verdict, dialect):
+    """ADR-0012 §5: review/validation verdicts are a JSON agent message, identical in both dialects; exit 0."""
+    p = run(scenario, dialect)
+    assert p.returncode == 0
+    texts = []
+    for ln in p.stdout.splitlines():
+        o = json.loads(ln)
+        if dialect == "claude" and o.get("type") == "assistant":
+            texts += [c.get("text", "") for c in o["message"]["content"] if c.get("type") == "text"]
+        if dialect == "codex" and o.get("type") == "item.completed" and o["item"].get("type") == "agent_message":
+            texts.append(o["item"]["text"])
+    verdicts = [json.loads(t)["cc_verdict"] for t in texts if t.startswith("{")]
+    assert verdicts == [verdict]

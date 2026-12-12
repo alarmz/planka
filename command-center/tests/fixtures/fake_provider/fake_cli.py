@@ -29,7 +29,11 @@ import time
 import uuid
 
 SCENARIOS = ("success", "exit_error", "hang", "hang_ignore_term", "auth", "rate_limit", "malformed", "malformed_then_success",
-             "unknown_event", "child_procs", "barrier", "long_task", "crash")
+             "unknown_event", "child_procs", "barrier", "long_task", "crash",
+             "review_accept", "review_changes", "validate_pass", "validate_fail")
+# S3 review/validation stages (ADR-0012 §5): the verdict is a structured agent message, the same in both dialects
+VERDICTS = {"review_accept": ("accept", []), "review_changes": ("changes_requested", [{"severity": "major", "title": "missing test"}]),
+            "validate_pass": ("pass", []), "validate_fail": ("fail", [{"severity": "major", "title": "E2E assertion failed"}])}
 
 
 def emit(obj: object) -> None:
@@ -165,6 +169,12 @@ def main() -> int:
             d.tool(f"step {i}", "ok")
             time.sleep(tick())
         d.result(True, "long task done")
+        return 0
+    if s in VERDICTS:
+        verdict, findings = VERDICTS[s]
+        d.tool("make test-unit", "3 passed")
+        d.message(json.dumps({"cc_verdict": verdict, "findings": findings}))
+        d.result(True, f"verdict {verdict}")
         return 0
     if s == "crash":
         d.message("about to crash")

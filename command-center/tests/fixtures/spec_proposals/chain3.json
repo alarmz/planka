@@ -1,0 +1,4 @@
+{"tasks": [
+  {"key": "A", "title": "前置 A", "capability": "dev", "priority": 1, "requirement_ids": ["REQ-A"], "depends_on": []},
+  {"key": "B", "title": "中段 B", "capability": "dev", "priority": 2, "requirement_ids": ["REQ-B"], "depends_on": ["A"]},
+  {"key": "C", "title": "末端 C", "capability": "dev", "priority": 2, "requirement_ids": ["REQ-C"], "depends_on": ["B"]}]}
