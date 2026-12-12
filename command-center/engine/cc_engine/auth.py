@@ -51,10 +51,14 @@ def session_user(conn: Conn, token: str | None) -> dict[str, Any] | None:
                         [hashlib.sha256(token.encode()).hexdigest()]).fetchone()
 
 
-def runner_agent(conn: Conn, bearer: str | None) -> dict[str, Any] | None:
+def runner_agent(conn: Conn, bearer: str | None, wind_down: bool = False) -> dict[str, Any] | None:
+    """Runner identity. A disabled or quarantined identity may not take new work, but it must still reach the fenced
+    wind-down endpoints of its own attempts (heartbeat/events/finish/recovery-report): that is how a cut-off worker learns
+    its lease is gone and confirms its processes stopped (ADR-0011 §6). Those calls change nothing the fence refuses."""
     if not bearer:
         return None
-    return conn.execute("select * from engine.agents where token_hash = %s and state not in ('disabled', 'quarantined')",
+    isolated = "" if wind_down else " and state not in ('disabled', 'quarantined')"
+    return conn.execute("select * from engine.agents where token_hash = %s" + isolated,  # noqa: S608 - constant fragment
                         [hashlib.sha256(bearer.encode()).hexdigest()]).fetchone()
 
 

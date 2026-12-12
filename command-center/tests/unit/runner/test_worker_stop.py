@@ -63,3 +63,29 @@ def test_stop_group_on_an_already_exited_process_is_clear():
 
 def test_pg_members_ignores_other_groups():
     assert worker().pg_members(2**22 + 12345) == []
+
+
+class _Gw:
+    def __init__(self, status: int) -> None:
+        self.status = status
+
+    def post(self, path, body, key=None):
+        return self.status, {"code": "x", "message": "refused"}
+
+
+def _attempt(tmp_path, status: int):
+    import argparse
+    w = worker()
+    claim = {"attempt_id": "a1", "epoch": 1, "fencing_token": "t",
+             "envelope": {"deadlines": {"heartbeat_s": 5, "lease_s": 60}, "stage_kind": "dev"}}
+    args = argparse.Namespace(raw_dir=str(tmp_path), grace_s=1.0)
+    return w.Attempt(_Gw(status), claim, args)
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 409])
+def test_engine_refusing_our_attempt_means_lease_lost(tmp_path, status):
+    """A quarantined/revoked identity or a reclaimed lease: the worker must stop, never keep the provider running."""
+    a = _attempt(tmp_path, status)
+    with pytest.raises(worker().LeaseLost):
+        a.call("/attempts/a1/heartbeat", {})
+    assert a.lost.is_set()

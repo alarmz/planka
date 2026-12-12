@@ -39,6 +39,10 @@ def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+# The Engine refusing our own attempt (stale fence, identity revoked, attempt invisible) means we may not keep it running.
+LOST_STATUS = frozenset({401, 403, 404, 409})
+
+
 class LeaseLost(Exception):
     pass
 
@@ -152,9 +156,9 @@ class Attempt:
                 time.sleep(1)
                 continue
             self.last_ok = time.monotonic()
-            if st == 409:
+            if st in LOST_STATUS:
                 self.lost.set()
-                raise LeaseLost(str((resp or {}).get("message") if isinstance(resp, dict) else resp))
+                raise LeaseLost(f"HTTP {st} " + str((resp or {}).get("message") if isinstance(resp, dict) else resp))
             self._control(resp)
             return st, resp
 
@@ -199,7 +203,8 @@ class Attempt:
                     return
                 continue
             self.last_ok = time.monotonic()
-            if st == 409:
+            if st in LOST_STATUS:
+                log.warning("attempt %s: heartbeat refused HTTP %s: lease gone, stopping provider", self.id, st)
                 self.lost.set()
                 self.request_stop(None)
                 return

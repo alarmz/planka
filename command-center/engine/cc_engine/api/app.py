@@ -115,8 +115,8 @@ def _task_for(conn: Conn, user: JSON_T, task_id: str, need: str = "viewer") -> J
     return t
 
 
-def _agent(conn: Conn, authorization: str | None) -> JSON_T:
-    a = auth.runner_agent(conn, _bearer(authorization))
+def _agent(conn: Conn, authorization: str | None, wind_down: bool = True) -> JSON_T:
+    a = auth.runner_agent(conn, _bearer(authorization), wind_down=wind_down)
     if not a:
         raise ApiError(401, "unauthenticated", "runner identity required")
     return a
@@ -348,7 +348,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def runner_claim(request: Request, body: Any = Body(...), authorization: str | None = Header(None)) -> Response:
         b = _shape(body, {"agent_id": str})
         with tx(cfg.db_dsn) as conn:
-            agent = _agent(conn, authorization)
+            agent = _agent(conn, authorization, wind_down=False)  # an isolated identity gets no new work
             if _uuid(b["agent_id"], "agent") != str(agent["id"]):
                 raise ApiError(403, "forbidden", "a runner may claim only for its own agent identity")
             got = runner_gateway.runner_claim(conn, agent, request.state.cid)
