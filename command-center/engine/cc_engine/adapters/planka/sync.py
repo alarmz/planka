@@ -77,7 +77,7 @@ class PlankaSync:
             card = self.pk.card(t["planka_card_id"])
         except PlankaError as e:
             if e.status == 404:  # deleted in Planka: a traceable attention + owner decision, never silently recreated
-                self._card_gone(t["id"], str(t["planka_card_id"]), "projection")
+                self._card_gone(t["id"], str(t["planka_card_id"]), "planka_404")
                 return "card_missing"
             raise
         if card["listId"] != want:
@@ -192,8 +192,8 @@ class PlankaSync:
                     stats["created"] += 1
                     continue
                 c = cards.get(t["planka_card_id"])
-                if c is None:
-                    self._card_gone(t["id"], str(t["planka_card_id"]), "reconcile")
+                if c is None:  # not in the (earlier) board read: ask for the card itself; only a 404 is a deletion
+                    self.project_task(t["id"])
                     continue
                 if c["listId"] == lists[projected_list(t["state"])]:
                     continue
