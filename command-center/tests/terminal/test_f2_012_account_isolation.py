@@ -25,10 +25,13 @@ def test_F2_012_account_and_workspace_isolation(record, tmp_path):
     c = "F2-012"
     decisions = {d["id"]: d for d in json.loads((ROOT / "docs/acceptance/decisions.json").read_text())["decisions"]}
     open_ = [d for d in NEEDED if decisions.get(d, {}).get("status") != "resolved"]
+    # the precondition is itself recorded (as B0-004 does), so a BLOCKED run still carries its assertion evidence
+    record(c, "owner decisions D-03/D-06 resolved", not open_, open_)
     if open_:
         blocked(f"owner decisions {', '.join(open_)} unresolved: the 8 agent accounts and their runner units do not exist for this "
                 "system; an agent may not create accounts or use sudo (AGENTS.md)")
     missing = [u for u in AGENT_USERS if not _user_exists(u)]
+    record(c, "the eight agent accounts are provisioned", not missing, missing)
     if missing:
         blocked(f"accounts not provisioned by the administrator: {missing}")
 
