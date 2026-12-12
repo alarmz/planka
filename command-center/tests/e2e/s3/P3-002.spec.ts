@@ -10,8 +10,11 @@ import { approveRevision, createSpec, grant, proposalFixture, revision, saveRevi
 
 test('P3-002 | 核准版本及修改失效', {
   annotation: [{ type: 'case_id', description: 'P3-002' }, { type: 'requirement_id', description: 'FR-P3-002' }],
-}, async ({ page, request }, info) => {
+}, async ({ page, request, consoleGuard }, info) => {
   test.setTimeout(180_000);
+  // SPEC §9.3: the case drives the UI into a refusal on purpose (materialize of an unapproved revision → 409 revision_not_approved).
+  consoleGuard.allow(/Failed to load resource: the server responded with a status of 409 \(Conflict\)$/,
+    'step 1: the UI materialize of an unapproved revision is refused by the server (the case under test)');
   const label = `P3-002-${Date.now()}`;
   const seeded = await seedBoard(request, label);
   grant('owner', seeded.projectId);

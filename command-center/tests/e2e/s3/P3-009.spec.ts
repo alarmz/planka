@@ -12,8 +12,15 @@ const FAKE_SECRET = `token glpat-${'x'.repeat(20)} 不應外送`;
 
 test('P3-009 | 附件及惡意輸入', {
   annotation: [{ type: 'case_id', description: 'P3-009' }, { type: 'requirement_id', description: 'FR-P3-009' }],
-}, async ({ page, request }, info) => {
+}, async ({ page, request, consoleGuard }, info) => {
   test.setTimeout(180_000);
+  // SPEC §9.3: hostile uploads the case makes through the UI on purpose; each must be refused by the server.
+  consoleGuard.allow(/Failed to load resource: the server responded with a status of 415 \(Unsupported Media Type\)$/,
+    'step 2: fake.png / icon.svg / run.exe refused by type sniffing');
+  consoleGuard.allow(/Failed to load resource: the server responded with a status of 413 \(Request Entity Too Large\)$/,
+    'step 2: big.png refused by the 5 MiB limit');
+  consoleGuard.allow(/Failed to load resource: the server responded with a status of 422 \(Unprocessable Entity\)$/,
+    'step 3: sending an attachment with a secret to the model is refused (secret_detected)');
   const label = `P3-009-${Date.now()}`;
   const seeded = await seedBoard(request, label);
   const op = await engineLogin(request, 'operator');

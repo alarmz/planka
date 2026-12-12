@@ -14,8 +14,12 @@ const depsOf = (revId: string) => dbq<{ n: number }>(`select count(*)::int n fro
 
 test('P3-003 | 任務拆解原子化', {
   annotation: [{ type: 'case_id', description: 'P3-003' }, { type: 'requirement_id', description: 'FR-P3-003' }],
-}, async ({ page, request }, info) => {
+}, async ({ page, request, consoleGuard }, info) => {
   test.setTimeout(180_000);
+  // SPEC §9.3: errors this case provokes on purpose through the UI.
+  consoleGuard.allow(/Failed to load resource: net::ERR_FAILED$/, 'step 2: the test aborts the first materialize response (lost response)');
+  consoleGuard.allow(/Failed to load resource: the server responded with a status of 422 \(Unprocessable Entity\)$/,
+    'step 4: invalid proposals (bad_tail, cyclic) are rejected whole by the server (the case under test)');
   const label = `P3-003-${Date.now()}`;
   const seeded = await seedBoard(request, label);
   grant('owner', seeded.projectId);

@@ -71,9 +71,17 @@ test('P3-004 | 依賴阻塞與解除', {
     await expect(page.locator(`[data-testid=graph-node][data-task-id="${C.id}"]`)).toHaveAttribute('data-blocked-by', B.id);
     await checkpoint(page, info, '03-b-released-c-blocked');
 
-    // Validate B → DONE → C released.
-    await approveMerge(owner, B.id, 150_000);
-    expect(attemptsOf(C.id), 'C not dispatched before B DONE').toHaveLength(0);
+    // Validate B → DONE → C released. While B awaits its merge, C is never dispatched; once B is DONE, C may be dispatched
+    // at once, so "before B DONE" is checked against B's DONE transition time, not against the moment the test looks.
+    await pollUntil(() => op.task(B.id), (t) => t.state === 'MERGE_PENDING', { timeoutMs: 150_000, message: 'B reached MERGE_PENDING' });
+    expect(attemptsOf(C.id), 'C not dispatched while B is not DONE').toHaveLength(0);
+    expect((await op.task(C.id)).state, 'C still BLOCKED while B awaits its merge').toBe('BLOCKED');
+    await approveMerge(owner, B.id, 30_000);
+    const bDoneAt = dbq<{ at: string }>(`select min(created_at)::text at from engine.outbox
+      where aggregate_id::text = $1 and type = 'task.transitioned' and payload->>'to' = 'DONE'`, [B.id])[0].at;
+    expect(bDoneAt, 'B DONE transition recorded').toBeTruthy();
+    expect(dbq<{ n: number }>('select count(*)::int n from engine.attempts where task_id = $1 and created_at < $2::timestamptz',
+      [C.id, bDoneAt])[0].n, 'no attempt of C created before B DONE').toBe(0);
     const cRel = await pollUntil(() => op.task(C.id), (t) => t.state !== 'BLOCKED', { timeoutMs: 30_000, message: 'C unblocked after B DONE' });
     expect(cRel.block_reasons ?? []).toEqual([]);
     await pollUntil(() => op.task(C.id), (t) => ['RUNNING', 'REVIEW_QUEUED', 'REVIEWING', 'VALIDATION_QUEUED', 'VALIDATING', 'MERGE_PENDING'].includes(t.state),

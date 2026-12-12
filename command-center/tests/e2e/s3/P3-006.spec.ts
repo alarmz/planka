@@ -84,9 +84,14 @@ test('P3-006 | 跨專案 Global View', {
   await page.getByTestId('filter-project').selectOption('');
   await page.getByTestId('filter-state').selectOption('HOLD');
   const withHold = [p1, p2, p3].filter((p) => (dbStateCounts(p.projectId).HOLD ?? 0) > 0).map((p) => p.projectId).sort();
-  await expect(page.getByTestId('dashboard-project')).toHaveCount(withHold.length);
-  const shown = await page.getByTestId('dashboard-project').evaluateAll((els) => els.map((e) => e.getAttribute('data-project-id')!).sort());
-  expect(shown.filter((id) => [p1, p2, p3].some((p) => p.projectId === id))).toEqual(withHold);
+  // The isolated stack is shared with other cases' projects, so the filtered list is checked per row, not by a fixed count:
+  // exactly our projects that have HOLD work, and every row shown (ours or not) really has HOLD work in the DB.
+  const shownIds = () => page.getByTestId('dashboard-project').evaluateAll((els) => els.map((e) => e.getAttribute('data-project-id')!).sort());
+  await expect.poll(async () => (await shownIds()).filter((id) => [p1, p2, p3].some((p) => p.projectId === id)),
+    { timeout: 15_000, message: 'HOLD filter shows exactly our projects with HOLD work' }).toEqual(withHold);
+  const shown = await shownIds();
+  for (const id of shown) expect(dbStateCounts(id).HOLD ?? 0, `project ${id} shown under the HOLD filter has HOLD work`).toBeGreaterThan(0);
+  expect(shown, 'UI rows equal the server-side filter').toEqual((await dashboard(op, '?state=HOLD')).projects.map((x) => x.id).sort());
   await page.getByTestId('filter-state').selectOption('');
   await checkpoint(page, info, '02-filtered');
 

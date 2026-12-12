@@ -36,7 +36,10 @@ test('P3-008 | 跨專案 ACL/RBAC', {
     `/projects/${other.projectId}/graph`, `/projects/${other.projectId}/tasks`, `/attachments/${otherAtt.body.id}/content`]) {
     expect((await op.get(p)).status, `operator GET ${p}`).toBe(404);
   }
-  expect((await command(op, otherTask.id, 'ready')).status, 'operator command on foreign task').toBe(404);
+  // Sent directly with the task's real version (read by the owner), so a refusal can only come from access control.
+  const otherVersion = (await owner.task(otherTask.id)).version;
+  expect((await op.post(`/tasks/${otherTask.id}/commands`, { command: 'ready', expected_version: otherVersion })).status,
+    'operator command on foreign task').toBe(404);
   expect((await op.post(`/projects/${other.projectId}/specs`, { title: 'x' })).status).toBe(404);
   expect((await setDeps(op, myTask.id, [otherTask.id])).status, 'cannot even name a foreign task as prerequisite').toBe(404);
   const opDash = await dashboard(op);

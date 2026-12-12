@@ -11,8 +11,12 @@ import { dbStateCounts, eventsHorizonAdvance, sseCollect } from '../support/s3';
 
 test('P3-007 | SSE 斷線續接', {
   annotation: [{ type: 'case_id', description: 'P3-007' }, { type: 'requirement_id', description: 'FR-P3-007' }],
-}, async ({ page, request }, info) => {
+}, async ({ page, request, consoleGuard }, info) => {
   test.setTimeout(240_000);
+  // SPEC §9.3: the case cuts the browser network on purpose (setOffline) while the UI polls and streams.
+  consoleGuard.allow(/Failed to load resource: net::ERR_INTERNET_DISCONNECTED$/, 'requests in flight while the test holds the browser offline');
+  consoleGuard.allow(/Failed to load resource: the server responded with a status of 410 \(Gone\)$/,
+    'step 4: the expired cursor is answered 410 cursor_expired (UI reconnect and the in-page check; the case under test)');
   const label = `P3-007-${Date.now()}`;
   const seeded = await seedBoard(request, label);
   const op = await engineLogin(request, 'operator');
@@ -65,7 +69,10 @@ test('P3-007 | SSE 斷線續接', {
     const oldSeq = Number(await sse.getAttribute('data-seq'));
     await page.context().setOffline(true);
     await expect(sse).toHaveAttribute('data-state', 'reconnecting', { timeout: 20_000 });
-    expect((await command(op, held[0].id, 'hold')).status).toBe(200);
+    // A state change while offline. (held[0] was released earlier and the runner may already have taken it, so a hold on it
+    // is not always a legal transition; a new approved task always produces fresh events.)
+    const offlineTask = await heldTask(op, seeded.projectId, `${label} 離線新增`);
+    expect(offlineTask.state).toBe('HOLD');
     eventsHorizonAdvance();
     await page.context().setOffline(false);
     await expect(sse, 'expired cursor → fresh snapshot').toHaveAttribute('data-state', /resync|live/, { timeout: 30_000 });
