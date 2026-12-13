@@ -37,9 +37,22 @@ function useLiveDashboard(filters: Filters) {
     return Math.min(d.snapshot_version, u.snapshot_version);
   }, []);
 
+  // Coalesce refreshes without starving them: the first event arms one timer (never re-armed by later events), at most one
+  // load is in flight, and events that arrive during a load trigger exactly one more load afterwards. A plain debounce
+  // never fired while events kept arriving < 250 ms apart (S3 GREEN run 36d68238, P3-006).
+  const loading = useRef(false);
+  const dirty = useRef(false);
   const scheduleRefresh = useCallback(() => {
-    window.clearTimeout(refreshTimer.current);
-    refreshTimer.current = window.setTimeout(() => { loadSnapshot().catch((e) => setError(e as ApiError)); }, 250);
+    if (loading.current) { dirty.current = true; return; }
+    if (refreshTimer.current !== undefined) return;
+    refreshTimer.current = window.setTimeout(() => {
+      refreshTimer.current = undefined;
+      loading.current = true;
+      loadSnapshot().catch((e) => setError(e as ApiError)).finally(() => {
+        loading.current = false;
+        if (dirty.current) { dirty.current = false; scheduleRefresh(); }
+      });
+    }, 250);
   }, [loadSnapshot]);
 
   useEffect(() => { scheduleRefresh(); }, [filters, scheduleRefresh]);

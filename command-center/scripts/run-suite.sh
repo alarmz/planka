@@ -66,6 +66,8 @@ else
   "${cmd[@]}" > "$RUN_DIR/terminal/runner-output.log" 2>&1 || rc=$?
 fi
 FINISHED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+# Stop runner workers the tests started but did not stop (e.g. a test that hit its timeout); recorded with the run.
+if [ "$CC_STAGE" != S0 ]; then bash "$CC_ROOT/scripts/runner-ctl.sh" stop-all > "$RUN_DIR/terminal/runner-cleanup.json" 2>&1 || true; fi
 echo "$(cat "$RUN_DIR/terminal/command.txt") -> exit $rc (started $STARTED finished $FINISHED)" > "$RUN_DIR/terminal/command.log"
 
 # Service logs for the run window (synthetic data only; redact anything that looks like a bearer token).

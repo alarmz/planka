@@ -5,6 +5,7 @@
 #   runner-ctl.sh start --agent-id ID --token-file F --scenario S [--barrier F] [--dialect claude|codex] [--fake-trace F]
 #                       [--via-proxy] [--fake-env CC_FAKE_X=V]... [--grace-s N]
 #   runner-ctl.sh stop|status|partition|heal --agent-id ID
+#   runner-ctl.sh stop-all                              (every runner started here; used by run-suite)
 #   runner-ctl.sh exec-as --agent-id ID -- CMD...      (F2-012; needs the agent's own Unix account)
 # status -> {"runner":"up|down","pid":N,"provider_pids":[...]}
 export CC_STAGE=S1
@@ -29,7 +30,7 @@ while [ $# -gt 0 ]; do
     *) echo "unknown argument $1" >&2; exit 64 ;;
   esac
 done
-[[ "$agent" =~ ^[0-9a-f-]{36}$ ]] || { echo "--agent-id must be a UUID" >&2; exit 64; }
+[ "$action" = stop-all ] || [[ "$agent" =~ ^[0-9a-f-]{36}$ ]] || { echo "--agent-id must be a UUID" >&2; exit 64; }
 RDIR="$STATE_DIR/runners"; mkdir -p "$RDIR"; chmod 700 "$RDIR"
 pidf="$RDIR/$agent.pid"; logf="$RDIR/$agent.log"
 pxpid="$RDIR/$agent.proxy.pid"; pxport="$RDIR/$agent.proxy.port"; block="$RDIR/$agent.partitioned"
@@ -43,6 +44,14 @@ stop_pid() {
   kill -0 "$pid" 2>/dev/null && kill -KILL "$pid"
   rm -f "$f"
 }
+# stop-all: every runner/proxy this script started (pid files under .state/runners). run-suite calls it after each run so a
+# test that timed out (Playwright does not await its finally) cannot leak a runner into later runs (S3 run 36d68238).
+if [ "$action" = stop-all ]; then
+  n=0
+  for f in "$RDIR"/*.pid; do [ -e "$f" ] || continue; alive "$f" && n=$((n + 1)); stop_pid "$f"; done
+  rm -f "$RDIR"/*.partitioned "$RDIR"/*.proxy.port
+  echo "{\"stopped\":$n}"; exit 0
+fi
 case "$action" in
   start)
     [ -f "$token" ] || { echo "--token-file missing" >&2; exit 64; }
