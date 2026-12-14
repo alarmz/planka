@@ -38,14 +38,20 @@ def setup():
 
 def test_catalog_lists_every_case_with_planned_ones_and_uncovered_requirements(setup):
     op = setup["st"].engine_as("operator")
-    r = op.get("/api/v1/test-cases")
+    reg = op.get("/api/v1/test-cases")  # OpenAPI listTestCases: the executable registry only
+    assert reg.status == 200 and reg.body["schema_version"] == 1, reg.body
+    assert {e["case_id"] for e in reg.body["entries"]} == {e["case_id"] for e in json.loads((ROOT / "tests" / "registry.json").read_text())["entries"]}
+    r = op.get("/api/v1/test-catalog")
     assert r.status == 200, r.body
     by = {c["case_id"]: c for c in r.body["items"]}
     spec = json.loads(SPEC_CASES.read_text())["cases"]
     assert set(by) == {c["case_id"] for c in spec}
     assert by["B0-001"]["status"] == "REGISTERED" and by["E5-001"]["status"] == "PLANNED"
     assert "FR-E5-001" in r.body["uncovered_requirements"]
-    assert op.post("/api/v1/test-cases/B0-001", {"required": False}).status in (404, 405), "mandatory status has no write API"
+    for path in ("/api/v1/test-cases/B0-001", "/api/v1/test-catalog/B0-001"):
+        assert op.post(path, {"required": False}).status in (404, 405), "mandatory status has no write API"
+    h = op.get("/api/v1/test-catalog/B0-001")
+    assert h.status == 200 and h.body["case"]["required"] is True and any(x["run_id"] == setup["run_id"] for x in h.body["runs"])
 
 
 def test_evidence_items_are_listed_and_video_streams_with_range(setup):
@@ -91,17 +97,21 @@ def test_evidence_of_another_project_is_not_found_and_access_is_audited(setup):
 def test_rerun_accepts_only_registered_cases_known_commits_and_listed_envs(setup):
     op = setup["st"].engine_as("operator")
     run = op.get(f"/api/v1/test-runs/{setup['run_id']}").body
-    ok = op.post("/api/v1/test-runs/reruns", {"project_id": setup["project"], "case_ids": ["B0-001"], "commit_sha": run["commit_sha"], "env": "s1"},
+    ok = op.post("/api/v1/test-runs", {"case_ids": ["B0-001"], "commit_sha": run["commit_sha"], "env": "fake"},
                  headers={"Idempotency-Key": f"it-{uuid.uuid4()}"})
-    assert ok.status == 202 and ok.body["state"] == "queued", ok.body
-    for body in ({"case_ids": ["B0-001"], "commit_sha": run["commit_sha"], "env": "s1", "command": "rm -rf /"},
-                 {"case_ids": ["NOPE-1"], "commit_sha": run["commit_sha"], "env": "s1"},
-                 {"case_ids": ["E5-001"], "commit_sha": run["commit_sha"], "env": "s1"},
-                 {"case_ids": ["B0-001"], "commit_sha": "0" * 40, "env": "s1"},
-                 {"case_ids": ["B0-001"], "commit_sha": run["commit_sha"], "env": "production"}):
-        r = op.post("/api/v1/test-runs/reruns", {"project_id": setup["project"], **body}, headers={"Idempotency-Key": f"it-{uuid.uuid4()}"})
+    assert ok.status == 202 and ok.body["status"] == "NOT_RUN" and ok.body["run_id"] != setup["run_id"], ok.body
+    assert any(x["run_id"] == ok.body["run_id"] and x["status"] == "NOT_RUN" for x in op.get("/api/v1/test-runs").body["items"])
+    assert op.get(f"/api/v1/test-runs/{setup['run_id']}").status == 200, "the old run is kept"
+    for body in ({"case_ids": ["B0-001"], "commit_sha": run["commit_sha"], "env": "fake", "command": "rm -rf /"},
+                 {"case_ids": ["B0-001; rm -rf /"], "commit_sha": run["commit_sha"], "env": "fake"},
+                 {"case_ids": ["X9-999"], "commit_sha": run["commit_sha"], "env": "fake"},
+                 {"case_ids": ["E5-001"], "commit_sha": run["commit_sha"], "env": "fake"},
+                 {"case_ids": ["B0-001"], "commit_sha": "0" * 40, "env": "fake"},
+                 {"case_ids": ["B0-001"], "commit_sha": run["commit_sha"], "env": "production"},
+                 {"case_ids": ["B0-001"], "commit_sha": run["commit_sha"], "env": "live"}):
+        r = op.post("/api/v1/test-runs", body, headers={"Idempotency-Key": f"it-{uuid.uuid4()}"})
         assert r.status in (409, 422), f"{body} -> {r.status} {r.body}"
     viewer = setup["st"].engine_as("viewer")
-    r = viewer.post("/api/v1/test-runs/reruns", {"project_id": setup["project"], "case_ids": ["B0-001"], "commit_sha": run["commit_sha"], "env": "s1"},
+    r = viewer.post("/api/v1/test-runs", {"case_ids": ["B0-001"], "commit_sha": run["commit_sha"], "env": "fake"},
                     headers={"Idempotency-Key": f"it-{uuid.uuid4()}"})
-    assert r.status in (403, 404)
+    assert r.status in (403, 409), "a viewer of another project cannot rerun this project's commit"
