@@ -76,12 +76,12 @@ def index_run(conn: Conn, run_dir: Path, m: dict[str, Any], project_id: Any, sto
         conn.execute("""insert into engine.test_results (run_id, case_id, status, attempt, candidate_sha, commit_sha, env_digest, finished_at)
                         values (%s,%s,%s,%s,%s,%s,%s,%s) on conflict do nothing""",
                      [run_id, r["case_id"], r["status"], r.get("attempt", 0), m.get("candidate_sha"), m["commit_sha"], m.get("env_digest"), fin])
-    if conn.execute("select 1 from engine.evidence where run_id = %s limit 1", [run_id]).fetchone():
-        return {"evidence": "already indexed"}
+    indexed = bool(conn.execute("select 1 from engine.evidence where run_id = %s limit 1", [run_id]).fetchone())
     q = conn.execute("select evidence_quota_bytes from engine.projects where id = %s", [project_id]).fetchone()
     limit = int(q["evidence_quota_bytes"]) if q else 0
-    new_bytes = sum(int(a["bytes"]) for a in m["artifacts"])
-    level = policy.quota_level(project_bytes(conn, project_id) + new_bytes, limit)
+    # the run is already linked to the project: an indexed run is counted by project_bytes, a new one is added here
+    used = project_bytes(conn, project_id) + (0 if indexed else sum(int(a["bytes"]) for a in m["artifacts"]))
+    level = policy.quota_level(used, limit)
     required = bool(conn.execute("select 1 from engine.test_cases where case_id = any(%s) and required", [[r["case_id"] for r in m["results"]]]).fetchone())
     if level != "ok":
         fleet.raise_attention(conn, f"project:{project_id}:evidence_quota_{level}", "critical" if level == "critical" else "warning",
@@ -89,6 +89,8 @@ def index_run(conn: Conn, run_dir: Path, m: dict[str, Any], project_id: Any, sto
                               project_id=project_id)
     if not policy.quota_allows(level, required=required):
         raise ValueError("evidence quota >= 95%: optional evidence is not stored (required evidence still is)")
+    if indexed:
+        return {"evidence": "already indexed", "quota": level}
     status = {r["case_id"]: r["status"] for r in m["results"]}
     gate_run = m.get("stage", "").startswith("S") and not m.get("task_id")
     for a in m["artifacts"]:
