@@ -2,10 +2,11 @@
 // Given A→B→C，B/C ready request
 // When 驗收 A、觀察 B，再驗收 B
 // Then 前置未 Done 不派工；有效 Done 後正確解除
+// SPEC §3.2 card detail (v1): A's Planka card links to its Command Center page and carries one comment per stage result.
 // ADR-0013 §1: 「有效 Done」= SPEC §5 DONE: protected merge of the validated candidate, read back from git, post-merge smoke PASS.
 import { request as pwRequest } from '@playwright/test';
 import { test, expect, checkpoint } from '../support/fixtures';
-import { brief, dbq, engineLogin, engineUrl, observeFor, pollUntil, seedBoard, taskPageUrl, webLogin } from '../support/s1';
+import { brief, dbq, engineLogin, engineUrl, observeFor, PlankaS1, pollUntil, s1Env, seedBoard, taskPageUrl, webLogin } from '../support/s1';
 import { attemptsOf, command, tmpDir } from '../support/s2';
 import {
   approveMerge, approvedDag, expectRealMerge, graph, grant, mainSha, proposalFixture, repoBind, startPipeline, stopPipeline,
@@ -72,6 +73,27 @@ test('P3-004 | 依賴阻塞與解除', {
     await expect(ownerPage.getByTestId('merge-result')).toHaveAttribute('data-smoke', 'pass');
     expectRealMerge(seeded.projectId, (await op.task(A.id)).merge_result as MergeResult, aCand);
     await checkpoint(ownerPage, info, '02-a-done-merged');
+    // The Planka card of A tells the story without opening Command Center (SPEC §3.2): link + one note per stage result.
+    const pk = await PlankaS1.login(request);
+    const aCard = String((await op.task(A.id)).planka_card_id);
+    const desc = String((await pk.card(aCard)).description ?? '');
+    expect(desc.split('\n')[0], 'marker stays the first line').toBe(`cc-task:${A.id}`);
+    expect(desc, 'card links to the Command Center task page').toContain(taskPageUrl(seeded.projectId, A.id));
+    const svc = s1Env().CC_PLANKA_SERVICE_USER_ID;
+    expect(svc, 'service user id known').toMatch(/^\d+$/);
+    const notes = await pollUntil(async () => (await pk.comments(aCard)).filter((c) => c.text.includes('cc-event:')),
+      (n) => n.some((c) => c.text.includes('已合併')), { timeoutMs: 30_000, message: 'merge note on the card' });
+    expect(notes.every((c) => c.userId === svc), 'notes written by the Engine service user').toBe(true);
+    const texts = [...notes].sort((x, y) => x.createdAt.localeCompare(y.createdAt)).map((c) => c.text);
+    const order = ['開發完成', '審查通過', '驗證通過', '已合併'].map((k) => texts.findIndex((t) => t.includes(k)));
+    expect(order.every((i) => i >= 0), `one note per stage: ${JSON.stringify(texts)}`).toBe(true);
+    expect([...order].sort((x, y) => x - y), 'notes in stage order').toEqual(order);
+    expect(texts[order[0]], 'dev note names the candidate').toContain(aCand.candidate_sha.slice(0, 12));
+    expect(texts[order[3]], 'merge note names the merged commit and smoke').toContain(aCand.candidate_sha.slice(0, 12));
+    expect(texts[order[3]]).toContain('smoke 通過');
+    const markers = notes.map((c) => /cc-event:(\S+)/.exec(c.text)?.[1]);
+    expect(new Set(markers).size, 'no duplicate notes').toBe(markers.length);
+    expect(texts.every((t) => t.length <= 2000), 'notes stay short (no logs on the card)').toBe(true);
     await ownerPage.close();
     const bRel = await pollUntil(() => op.task(B.id), (t) => !['BLOCKED'].includes(t.state),
       { timeoutMs: 30_000, message: 'B unblocked after A DONE' });
