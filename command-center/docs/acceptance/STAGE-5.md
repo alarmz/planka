@@ -28,6 +28,18 @@
 - integration 回歸：19/19 PASS（含 S5 API 5 項、E7）。unit + contract：890 PASS。
 - 先前未通過的執行（照實保留）：`31a6aaeb` e2e `ee1d0b26` NO-GO（E5 6 案 FAIL）；`dcdb8b3a` e2e `a98b629c` NO-GO（E5-003、E5-005 FAIL，均為測試缺陷，見 §6）。
 
+### 2.1 獨立 review 修正後的 candidate `8c7661120411cfc86cc99eab7d8b8430f3e2a7dd`
+- Gate `artifacts/command-center/S5/8c766112…/gate-20261214T063349Z.json` → **BLOCKED**，`failed_case_ids` 為空（missing 同上）。
+
+| Run | Suite | 結果 |
+|---|---|---|
+| `c7e7b921-9a9f-4af5-9c58-0d140eb9515e` | S5 e2e | 35/35 PASS |
+| `6b09882d-01d2-499b-a15c-79bf12a6de16` | S5 terminal | 9 PASS；B0-004、F2-012、E5-009 BLOCKED |
+| `cc28a2f9-ccd7-43b8-8e91-0b88879957e1` | S5 contract | PASS |
+| `5ea41be9-4e12-46cb-8434-8d4da81a4760` | S5 negative-control | B0-003 FAIL（預期） |
+
+- integration 19/19 PASS；unit + contract 897 PASS。
+
 ## 3. 案例狀態
 | 案例 | 狀態 | 說明 |
 |---|---|---|
