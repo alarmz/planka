@@ -1,22 +1,20 @@
-"""Fake-profile quality pipeline to DONE (SPEC §5, ADR-0012 §5, owner question Q-S3-01).
+"""Quality pipeline to DONE (SPEC §5, ADR-0012 §5, ADR-0013 §1).
 
-dev attempt succeeded → REVIEW_QUEUED → review by a different identity → VALIDATION_QUEUED → validation by a third
-identity → MERGE_PENDING with a merge Approval bound to that exact review + validation → owner approves → merge adapter.
-The only merge adapter in S3 is `no-repo`: a project without a repository binding has nothing to merge, which is recorded
-explicitly. A project WITH a repository binding is refused here (S4's Git broker owns that path, G4-008).
+dev attempt succeeded and the broker built a candidate → REVIEW_QUEUED → review of that candidate by a different identity →
+VALIDATION_QUEUED → validation by a third identity → MERGE_PENDING with a merge Approval bound to the exact candidate, target
+and tree plus that review + validation → owner approves → protected merge (compare-and-swap, read back) + post-merge smoke →
+DONE. A project without a repository has no candidate and never gets here (SPEC §5: DONE needs a protected merge).
 """
 from __future__ import annotations
 
 from typing import Any
 
-from psycopg.types.json import Jsonb
-
 from cc_engine.db.conn import Conn, must
-from cc_engine.domain import access, service
+from cc_engine.domain import access, gitflow, service
 from cc_engine.domain.canonical import sha256_hex
 from cc_engine.domain.errors import ApiError, conflict
 
-MERGE_POLICY = "s3-merge-v1"
+MERGE_POLICY = "s3-merge-v2"  # v2: bound to candidate/target/tree, real merge (ADR-0013)
 EXPECTED = {"review": frozenset({"accept", "changes_requested"}), "validation": frozenset({"pass", "fail"})}
 
 
@@ -37,7 +35,9 @@ def _back_to_dev(conn: Conn, t: dict[str, Any], fclass: str, actor: str, cid: st
 def merge_digest(conn: Conn, t: dict[str, Any]) -> str:
     stages = conn.execute("""select id, stage_kind, verdict from engine.attempts where task_id = %s and stage_kind in ('review', 'validation')
                              and state = 'succeeded' order by seq""", [t["id"]]).fetchall()
-    return sha256_hex({"task": service.task_digest(t), "stages": [[str(s["id"]), s["stage_kind"], s["verdict"]] for s in stages[-2:]]})
+    latest = {s["stage_kind"]: s for s in stages}  # the latest review AND the latest validation (also after a re-validation)
+    return sha256_hex({"task": service.task_digest(t), "candidate": gitflow.merge_binding(t),
+                       "stages": [[str(s["id"]), s["stage_kind"], s["verdict"]] for s in (latest.get("review"), latest.get("validation")) if s]})
 
 
 def stage_finished(conn: Conn, t: dict[str, Any], att: dict[str, Any], state: str, fclass: str | None, verdict: str | None,
@@ -62,13 +62,14 @@ def stage_finished(conn: Conn, t: dict[str, Any], att: dict[str, Any], state: st
     service.emit(conn, t["project_id"], a["id"], 1, "approval.requested", {"task_id": str(t["id"]), "subject": "merge"}, cid)
 
 
-def decide_merge(conn: Conn, user: dict[str, Any], a: dict[str, Any], key: str, body: dict[str, Any], cid: str) -> dict[str, Any]:
+def decide_merge(conn: Conn, user: dict[str, Any], a: dict[str, Any], key: str, body: dict[str, Any], cid: str) -> tuple[int, dict[str, Any]]:
+    """(status, body). A 409 `target_moved` is returned, not raised: its state change (re-validation) must be committed."""
     role = access.require(conn, user, a["project_id"], "viewer", "approval")
     if access.RANK[role] < access.RANK["owner"]:
         raise ApiError(403, "forbidden", "only a project owner can approve a merge")
     digest, prev = service.idempotent(conn, f"approval:{a['id']}", key, body)
     if prev:
-        return prev[1]
+        return prev[0], prev[1]
     if body["expected_version"] != a["version"]:
         raise conflict("version_conflict", "expected_version is stale", current_version=a["version"])
     if a["decision"] != "pending":
@@ -79,18 +80,17 @@ def decide_merge(conn: Conn, user: dict[str, Any], a: dict[str, Any], key: str, 
     if body["digest"] != a["digest"] or a["digest"] != merge_digest(conn, t):
         raise conflict("digest_mismatch", "the approval no longer matches the reviewed and validated candidate")
     actor = f"user:{user['username']} (role {role})"
+    if body["decision"] == "approve":
+        status, err = gitflow.merge(conn, t, a, actor, cid)  # 409 no_repository is raised (nothing changes)
+        if err is not None:  # target moved: approval superseded, new candidate queued for validation (committed)
+            service.remember(conn, f"approval:{a['id']}", key, digest, status, err)
+            service.audit(conn, actor, "merge.approve", f"task:{t['id']}", err["code"], cid)
+            return status, err
     new = must(conn.execute("""update engine.approvals set decision = %s, approver = %s, reason = %s, version = version + 1, decided_at = now()
                                where id = %s returning *""", [body["decision"], actor, body.get("reason"), a["id"]]).fetchone())
-    if body["decision"] == "approve":
-        p = must(conn.execute("select repo_binding from engine.projects where id = %s", [t["project_id"]]).fetchone())
-        if p["repo_binding"]:
-            raise conflict("repo_bound", "this project has a repository: merging is the Git broker's job (S4), not the no-repo adapter")
-        result = {"repo": "none", "merged": False, "reason": "fake profile: no repository bound", "approval_id": str(a["id"])}
-        conn.execute("update engine.tasks set merge_result = %s where id = %s", [Jsonb(result), t["id"]])
-        service.transition(conn, t, "DONE", actor, cid, "merge approved (no-repo)")
-    else:
+    if body["decision"] != "approve":
         service.transition(conn, t, "NEEDS_ATTENTION", actor, cid, "merge rejected")
     resp = service.approval_json(new)
     service.remember(conn, f"approval:{a['id']}", key, digest, 200, resp)
-    service.audit(conn, actor, f"merge.{body['decision']}", f"task:{t['id']}", "no-repo", cid)
-    return resp
+    service.audit(conn, actor, f"merge.{body['decision']}", f"task:{t['id']}", "local", cid)
+    return 200, resp

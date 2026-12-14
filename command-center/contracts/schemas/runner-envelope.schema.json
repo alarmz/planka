@@ -14,6 +14,7 @@
     "allowed_repo": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._/-]{0,200}$" },
     "allowed_ref": { "type": "string", "pattern": "^agent/[0-9a-f-]{36}/[0-9a-f-]{36}$" },
     "base_sha": { "$ref": "common.schema.json#/$defs/sha" },
+    "candidate_sha": { "description": "review/validation: the exact candidate to check (ADR-0013 §1)", "$ref": "common.schema.json#/$defs/sha" },
     "stage_kind": { "enum": ["dev", "review", "validation", "spec_discussion"] },
     "capabilities": { "type": "array", "items": { "type": "string", "pattern": "^[a-z0-9_.-]{1,64}$" }, "uniqueItems": true },
     "deadlines": { "type": "object", "required": ["ack_s", "heartbeat_s", "lease_s", "inactivity_s", "total_s"], "additionalProperties": false,

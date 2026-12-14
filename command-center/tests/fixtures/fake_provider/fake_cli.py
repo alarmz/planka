@@ -30,7 +30,7 @@ import uuid
 
 SCENARIOS = ("success", "exit_error", "hang", "hang_ignore_term", "auth", "rate_limit", "malformed", "malformed_then_success",
              "unknown_event", "child_procs", "barrier", "long_task", "crash",
-             "review_accept", "review_changes", "validate_pass", "validate_fail")
+             "review_accept", "review_changes", "validate_pass", "validate_fail", "smoke_break", "protected_change")
 # S3 review/validation stages (ADR-0012 §5): the verdict is a structured agent message, the same in both dialects
 VERDICTS = {"review_accept": ("accept", []), "review_changes": ("changes_requested", [{"severity": "major", "title": "missing test"}]),
             "validate_pass": ("pass", []), "validate_fail": ("fail", [{"severity": "major", "title": "E2E assertion failed"}])}
@@ -95,6 +95,26 @@ def trace(children: list[int] | None = None) -> None:
                                 "children": children or []}) + "\n")
 
 
+def in_git() -> bool:
+    """ADR-0013 §1: the runner starts the provider inside a git workspace when the project has a repository."""
+    return os.path.isdir(".git")
+
+
+def work_change(session: str) -> None:
+    """A dev provider's real change: one new file per run (unique, so independent tasks never conflict)."""
+    if in_git():
+        os.makedirs("work", exist_ok=True)
+        with open(os.path.join("work", f"{session}.md"), "w", encoding="utf-8") as f:
+            f.write(f"# change {session}\n\nWritten by the fake provider.\n")
+
+
+def checked_out() -> str | None:
+    if not in_git():
+        return None
+    p = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False)  # noqa: S607
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
 def tick() -> float:
     return float(os.environ.get("CC_FAKE_TICK", "0.5"))
 
@@ -112,6 +132,7 @@ def main() -> int:
 
     d.init()
     if s == "success":
+        work_change(d.session)
         d.message("working on the task")
         d.tool("make test-unit", "3 passed")
         d.result(True, "done")
@@ -138,6 +159,7 @@ def main() -> int:
         raw("Segmentation fault? not json at all")
         return 0  # exit 0 WITHOUT a valid terminal result: must never become PASS
     if s == "malformed_then_success":
+        work_change(d.session)
         d.message("before garbage")
         raw('{"type": "assistant", "mess')
         d.result(True, "done")
@@ -162,19 +184,33 @@ def main() -> int:
             n += 1
             d.tool(f"echo waiting {n}", f"barrier closed ({n})")
             time.sleep(tick())
+        work_change(d.session)
         d.result(True, "barrier released, done")
         return 0
     if s == "long_task":
         for i in range(int(os.environ.get("CC_FAKE_STEPS", "10"))):
             d.tool(f"step {i}", "ok")
             time.sleep(tick())
+        work_change(d.session)
         d.result(True, "long task done")
         return 0
     if s in VERDICTS:
         verdict, findings = VERDICTS[s]
         d.tool("make test-unit", "3 passed")
-        d.message(json.dumps({"cc_verdict": verdict, "findings": findings}))
+        d.message(json.dumps({"cc_verdict": verdict, "findings": findings, "candidate_sha": checked_out()}))
         d.result(True, f"verdict {verdict}")
+        return 0
+    if s == "smoke_break":  # a change that removes a path the post-merge smoke requires
+        if in_git() and os.path.exists("README.md"):
+            os.remove("README.md")
+        d.result(True, "removed README.md")
+        return 0
+    if s == "protected_change":  # a change to a path only the owner may change (broker must reject it)
+        if in_git():
+            os.makedirs(".cc", exist_ok=True)
+            with open(os.path.join(".cc", "smoke.json"), "w", encoding="utf-8") as f:
+                f.write('{"required_paths": []}\n')
+        d.result(True, "edited .cc/smoke.json")
         return 0
     if s == "crash":
         d.message("about to crash")

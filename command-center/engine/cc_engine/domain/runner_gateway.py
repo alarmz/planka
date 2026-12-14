@@ -12,7 +12,7 @@ from typing import Any
 from psycopg.types.json import Jsonb
 
 from cc_engine.db.conn import Conn, must
-from cc_engine.domain import fleet, pipeline, service
+from cc_engine.domain import fleet, gitflow, pipeline, service
 from cc_engine.domain.errors import ApiError, conflict, not_found
 from cc_engine.scheduler import claim
 
@@ -28,10 +28,12 @@ def touch_agent(conn: Conn, agent_id: Any) -> None:
                     where id = %s""", [agent_id])
 
 
-def envelope(c: dict[str, Any], t: dict[str, Any], agent: dict[str, Any]) -> dict[str, Any]:
+def envelope(c: dict[str, Any], t: dict[str, Any], agent: dict[str, Any], git: dict[str, Any] | None = None) -> dict[str, Any]:
+    g = git or {}
     return {"task_id": c["task_id"], "attempt_id": c["attempt_id"], "epoch": c["epoch"], "spec_digest": NO_SPEC_DIGEST,
-            "instructions_ref": f"instr:{service.task_digest(t)}", "allowed_repo": "s1-fake/no-repo",
-            "allowed_ref": f"agent/{c['task_id']}/{c['attempt_id']}", "base_sha": NO_BASE_SHA, "stage_kind": c.get("stage_kind", "dev"),
+            "instructions_ref": f"instr:{service.task_digest(t)}", "allowed_repo": g.get("allowed_repo", gitflow.NO_REPO),
+            "allowed_ref": f"agent/{c['task_id']}/{c['attempt_id']}", "base_sha": g.get("base_sha") or NO_BASE_SHA,
+            **({"candidate_sha": g["candidate_sha"]} if g.get("candidate_sha") else {}), "stage_kind": c.get("stage_kind", "dev"),
             "capabilities": sorted(set(agent["capabilities"])),
             "deadlines": {"ack_s": claim.ACK_TIMEOUT_S, "heartbeat_s": HEARTBEAT_S, "lease_s": LEASE_S, "inactivity_s": t.get("inactivity_s", 600),
                           "total_s": t.get("total_s", 5400)},
@@ -59,9 +61,23 @@ def runner_claim(conn: Conn, agent: dict[str, Any], cid: str) -> dict[str, Any] 
         c = got[0]
     t = conn.execute("select * from engine.tasks where id = %s", [c["task_id"]]).fetchone()
     t = must(t)
-    c["stage_kind"] = must(conn.execute("select stage_kind from engine.attempts where id = %s", [c["attempt_id"]]).fetchone())["stage_kind"]
+    att = must(conn.execute("select * from engine.attempts where id = %s", [c["attempt_id"]]).fetchone())
+    att = gitflow.pin_attempt(conn, att, t)  # ADR-0013 §1: dev works from main, review/validation from the exact candidate
+    c["stage_kind"] = att["stage_kind"]
     return {"attempt_id": c["attempt_id"], "epoch": c["epoch"], "fencing_token": c["fencing_token"], "expires_at": c["expires_at"],
-            "envelope": envelope(c, t, agent)}
+            "envelope": envelope(c, t, agent, gitflow.envelope_fields(conn, att, t))}
+
+
+def source(conn: Conn, agent: dict[str, Any], attempt_id: Any, body: dict[str, Any]) -> dict[str, Any]:
+    """Fenced read of the attempt's source bundle (ADR-0013 §1): only the lease holder, only while the attempt is live."""
+    touch_agent(conn, agent["id"])
+    f = _fenced(conn, agent, attempt_id, body["epoch"], body["fencing_token"])
+    att = f["attempt"]
+    if att["state"] not in ("leased", "running"):
+        raise conflict("version_conflict", "attempt is not live", attempt_state=att["state"])
+    t = must(conn.execute("select * from engine.tasks where id = %s", [att["task_id"]]).fetchone())
+    _extend(conn, f["lease"]["id"])
+    return gitflow.source(conn, att, t)
 
 
 def _fenced(conn: Conn, agent: dict[str, Any], attempt_id: Any, epoch: int, token: str | None) -> dict[str, Any]:
@@ -184,6 +200,13 @@ def finish(conn: Conn, agent: dict[str, Any], attempt_id: Any, key: str, body: d
     verdict = body.get("verdict") if att["stage_kind"] in ("review", "validation") else None
     if state == "succeeded" and att["stage_kind"] in ("review", "validation") and verdict not in pipeline.EXPECTED[att["stage_kind"]]:
         state, fclass = "failed", "evidence_missing"  # a stage without its structured verdict never passes
+    t0 = must(conn.execute("select * from engine.tasks where id = %s", [att["task_id"]]).fetchone())
+    if state == "succeeded" and att["stage_kind"] in ("review", "validation") and not gitflow.stage_checked_candidate(conn, t0, att, body):
+        state, fclass = "failed", "evidence_missing"  # ADR-0013 §1: a verdict counts only for the exact, untouched candidate
+    if state == "succeeded" and att["stage_kind"] == "dev" and t0["state"] == "RUNNING" and gitflow.bound(conn, t0["project_id"]):
+        git_fail = gitflow.dev_result(conn, t0, att, body, f"runner:{agent['id']}", cid)
+        if git_fail:
+            state, fclass = "failed", git_fail
     conn.execute("""update engine.attempts set state = %s, exit_code = %s, failure_class = %s, finished_at = engine.now(), tree_clear = %s,
                     verdict = %s, findings = %s where id = %s""",
                  [state, exit_code, fclass, tree_clear, verdict if state == "succeeded" else None,
@@ -204,6 +227,9 @@ def finish(conn: Conn, agent: dict[str, Any], attempt_id: Any, key: str, body: d
     elif t["state"] == "RUNNING":
         if state == "succeeded":  # waits for an independent reviewer (never DONE here)
             service.transition(conn, t, "REVIEW_QUEUED", actor, cid)
+        elif fclass in ("git_conflict", "git_rejected", "no_changes"):  # not safely retryable: a human decides (SPEC §5.2)
+            gitflow.attention_for(conn, t, att, fclass)
+            service.transition(conn, t, "NEEDS_ATTENTION", actor, cid, fclass)
         elif stop == "deadline_exceeded":
             service.transition(conn, t, "NEEDS_ATTENTION", actor, cid, fclass)
         else:

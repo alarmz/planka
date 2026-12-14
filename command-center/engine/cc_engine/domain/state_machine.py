@@ -37,8 +37,13 @@ _TABLE: Final = {
 }
 # ADR-0010 §3 (Q-S1-01): approved but not yet released
 _ADR_0010: Final = {("WAIT_APPROVAL", "HOLD")}
+# ADR-0013 §2: SPEC §1/§4/§5 — work can be stopped in every execution stage, not only in dev (the diagram is the main path)
+_ADR_0013: Final = {
+    ("REVIEWING", "CANCEL_REQUESTED"), ("VALIDATING", "CANCEL_REQUESTED"),
+    ("REVIEW_QUEUED", "CANCELED"), ("VALIDATION_QUEUED", "CANCELED"), ("MERGE_PENDING", "CANCELED"),
+}
 
-ALLOWED: Final[frozenset[tuple[str, str]]] = frozenset(_DIAGRAM | _TABLE | _ADR_0010)
+ALLOWED: Final[frozenset[tuple[str, str]]] = frozenset(_DIAGRAM | _TABLE | _ADR_0010 | _ADR_0013)
 TERMINAL: Final = frozenset({"DONE", "CANCELED", "FAILED"})
 
 

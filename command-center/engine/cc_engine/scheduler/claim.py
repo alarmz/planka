@@ -40,7 +40,8 @@ def _eligible_agents(conn: Conn, agent_id: Any | None, fresh_s: int) -> list[dic
 
 
 # ADR-0012 §5: one queue per stage. dev: READY tasks whose prerequisites are all DONE. review / validation: a different
-# identity than every earlier stage of the same task (no self-review), with the stage capability.
+# identity than every earlier stage of the same task (no self-review), with the stage capability, and only for a task that has
+# a candidate (ADR-0013 §1: review/validation check an exact commit; no repository = nothing to review).
 STAGE_OF = {"READY": "dev", "REVIEW_QUEUED": "review", "VALIDATION_QUEUED": "validation"}
 STAGE_CAPABILITY = {"review": "review", "validation": "validation"}
 NEXT_STATE = {"dev": "LEASED", "review": "REVIEWING", "validation": "VALIDATING"}
@@ -57,9 +58,9 @@ def _pick_task(conn: Conn, agent: dict[str, Any]) -> dict[str, Any] | None:
                 and (t.not_before is null or t.not_before <= engine.now())
                 and not exists (select 1 from engine.dependencies d join engine.tasks pt on pt.id = d.prerequisite_id
                                 where d.task_id = t.id and pt.state <> 'DONE'))
-               or (t.state = 'REVIEW_QUEUED' and 'review' = any(%(caps)s)
+               or (t.state = 'REVIEW_QUEUED' and 'review' = any(%(caps)s) and t.candidate_sha is not null
                    and not exists (select 1 from engine.attempts x where x.task_id = t.id and x.stage_kind = 'dev' and x.agent_id = %(a)s))
-               or (t.state = 'VALIDATION_QUEUED' and 'validation' = any(%(caps)s)
+               or (t.state = 'VALIDATION_QUEUED' and 'validation' = any(%(caps)s) and t.candidate_sha is not null
                    and not exists (select 1 from engine.attempts x where x.task_id = t.id and x.stage_kind in ('dev', 'review')
                                    and x.agent_id = %(a)s)))
            order by {EFFECTIVE_PRIORITY} asc, t.ready_at asc nulls last, t.created_at asc, t.id

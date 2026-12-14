@@ -8,11 +8,16 @@ the provider CLI as a child process group, streams normalized events, heartbeats
   then confirm through /proc that nothing of the group is left (`tree_clear`), and report it with the finish.
 - Lease lost (409) or no contact with the Engine for `lease_s` (self-fencing): stop the provider group, then keep
   trying to deliver a recovery report; the Engine re-dispatches only after that confirmation.
+- Repository (ADR-0013 §1): the Engine hands out a source bundle; the provider works in the runner's own workspace. A dev
+  attempt returns its commits as a bundle + head SHA; review/validation get a read-only checkout of the exact candidate.
+  The runner never holds a write credential for any repository.
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -26,7 +31,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from cc_runner import normalize
+from cc_runner import normalize, workspace
 
 log = logging.getLogger("cc_runner")
 ENV_ALLOW = ("PATH", "LANG", "LC_ALL", "TZ")
@@ -133,6 +138,12 @@ class Attempt:
         self.proc: subprocess.Popen[str] | None = None
         self.raw = Path(args.raw_dir) / f"{self.id}.jsonl"
         self.raw.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        env = claim["envelope"]
+        self.stage = env.get("stage_kind", "dev")
+        self.repo = str(env.get("allowed_repo", "")).startswith("local/")
+        self.base_sha = env.get("base_sha")
+        self.candidate_sha = env.get("candidate_sha")
+        self.ws = Path(args.raw_dir) / "ws" / self.id
 
     def ctx(self) -> dict[str, Any]:
         return {"attempt_id": self.id, "epoch": self.epoch, "seq": self.seq, "raw_ref": f"raw:{self.id}:{self.seq}", "at": now()}
@@ -236,12 +247,58 @@ class Attempt:
             time.sleep(0.1)
         return False
 
+    def prepare_workspace(self) -> bool:
+        """Source bundle from the Engine → own checkout (dev: base, writable; stages: candidate, read-only)."""
+        st, src = self.call(f"/attempts/{self.id}/source", {"epoch": self.epoch, "fencing_token": self.token})
+        want = self.base_sha if self.stage == "dev" else self.candidate_sha
+        if st != 200 or not isinstance(src, dict) or src.get("sha") != want:
+            log.warning("attempt %s: source refused HTTP %s", self.id, st)
+            return False
+        try:
+            data = base64.b64decode(src["bundle_b64"], validate=True)
+            if hashlib.sha256(data).hexdigest() != src["bundle_sha256"]:
+                return False
+            workspace.prepare(data, want, self.ws, readonly=self.stage != "dev")
+        except (workspace.WorkspaceError, ValueError, KeyError) as e:
+            log.warning("attempt %s: workspace not prepared: %s", self.id, e)
+            return False
+        return True
+
+    def git_result(self, body: dict[str, Any], rc: int) -> None:
+        """Hand the work back: dev = commits as a bundle; stages = which candidate was checked and whether it stayed untouched."""
+        if self.stage == "dev":
+            if rc == 0 and not self.stop_reason:
+                got = workspace.collect(self.ws, str(self.base_sha), message=f"cc: task {self.c['envelope']['task_id']} attempt {self.id}")
+                if got:
+                    head, bundle = got
+                    body.update({"head_sha": head, "bundle_b64": base64.b64encode(bundle).decode(),
+                                 "bundle_sha256": hashlib.sha256(bundle).hexdigest()})
+        else:
+            body["workspace_untouched"] = workspace.untouched(self.ws, str(self.candidate_sha))
+
     def run(self) -> None:
         start = {"attempt_id": self.id, "epoch": self.epoch, "seq": 0, "kind": "started", "at": now(),
                  "data": {"stage_kind": self.c["envelope"]["stage_kind"]}}
         self.send(start)  # ACK: LEASED -> RUNNING
+        try:
+            if self.repo and not self.prepare_workspace():
+                body = {"epoch": self.epoch, "fencing_token": self.token, "exit_code": 1, "head_sha": None, "tree_clear": True,
+                        "failure_class": "workspace_error"}
+                st, _ = self.call(f"/attempts/{self.id}/finish", body, key=f"runner-finish-{self.id}")
+                log.warning("attempt %s: no workspace -> finished as workspace_error (HTTP %s)", self.id, st)
+                return
+            self.run_provider()
+        except (LeaseLost, Fenced) as e:  # lost before the provider started: nothing to stop
+            log.warning("attempt %s: %s before the provider started", self.id, e)
+            self.recover(True)
+        finally:
+            workspace.remove(self.ws)
+            self.done.set()
+
+    def run_provider(self) -> None:
+        cwd = self.ws if self.repo else self.raw.parent
         proc = subprocess.Popen(self.provider_cmd(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,  # noqa: S603
-                                text=True, env=self.provider_env(), start_new_session=True, cwd=str(self.raw.parent))
+                                text=True, env=self.provider_env(), start_new_session=True, cwd=str(cwd))
         self.proc = proc
         CURRENT[:] = [proc]
         threading.Thread(target=self.heartbeat_loop, daemon=True).start()
@@ -272,6 +329,13 @@ class Attempt:
             v = normalize.verdict_of(self.events)
             if v and self.c["envelope"].get("stage_kind") in ("review", "validation"):
                 body["verdict"], body["findings"] = v["verdict"], v["findings"]
+                if self.repo:
+                    body["candidate_sha"] = v.get("candidate_sha")
+            if self.repo:
+                try:
+                    self.git_result(body, rc)
+                except workspace.WorkspaceError as e:  # no bundle: the Engine records no_changes / evidence_missing
+                    log.warning("attempt %s: git result not collected: %s", self.id, e)
             st, resp = self.call(f"/attempts/{self.id}/finish", body, key=f"runner-finish-{self.id}")
             log.info("attempt %s finished rc=%s tree_clear=%s -> HTTP %s %s", self.id, rc, clear, st, (resp or {}).get("attempt_state"))
         except (LeaseLost, Fenced) as e:

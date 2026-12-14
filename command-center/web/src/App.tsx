@@ -18,7 +18,9 @@ const WAIT_LABEL: Record<string, string> = {
   capability_unavailable: '沒有具備所需能力且有權限的 agent', pinned_agent_unavailable: '指定的 agent 無法執行此專案的任務',
   project_concurrency_limit: '已達專案同時執行上限', retry_backoff: '重試退避中', no_idle_agent: '沒有閒置的 agent',
 };
-const CANCELABLE = new Set(['DRAFT', 'WAIT_APPROVAL', 'BLOCKED', 'READY', 'HOLD', 'LEASED', 'RUNNING']);
+// ADR-0013 §2: work can be stopped in every execution stage; MERGE_PENDING (not merged yet) too
+const CANCELABLE = new Set(['DRAFT', 'WAIT_APPROVAL', 'BLOCKED', 'READY', 'HOLD', 'LEASED', 'RUNNING', 'REVIEW_QUEUED', 'REVIEWING',
+  'VALIDATION_QUEUED', 'VALIDATING', 'MERGE_PENDING']);
 const ASSIGNABLE = new Set(['DRAFT', 'WAIT_APPROVAL', 'HOLD', 'READY']);
 const SYNC_LABEL: Record<Sync['state'], string> = { live: '已同步', stale: '資料可能過期', offline: 'Engine 離線' };
 
@@ -193,8 +195,14 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
             {t.spec_revision_id.slice(0, 8)}</code></div>}
           {t.state === 'BLOCKED' && t.block_reasons.length > 0 && <div><span className="muted">受阻原因</span>
             <span data-testid="block-reasons" data-reasons={t.block_reasons.join(',')}>{t.block_reasons.map(BLOCK_LABEL).join('；')}</span></div>}
-          {t.merge_result && <div><span className="muted">合併結果</span><span data-testid="merge-result" data-repo={t.merge_result.repo}>
-            {t.merge_result.repo === 'none' ? '無 repository（fake profile）：已記錄核准，沒有任何 Git 動作' : t.merge_result.repo}</span></div>}
+          {t.candidate_sha && t.state !== 'DONE' && <div><span className="muted">候選版本</span>
+            <code data-testid="candidate" data-candidate-sha={t.candidate_sha} data-target-sha={t.target_sha ?? ''}>
+              {t.candidate_sha.slice(0, 12)}（目標 main {t.target_sha?.slice(0, 12)}）</code></div>}
+          {t.merge_result && <div><span className="muted">合併結果</span><span data-testid="merge-result" data-repo={t.merge_result.repo}
+            data-merged-sha={t.merge_result.merged_sha ?? ''} data-smoke={t.merge_result.smoke?.status ?? ''}>
+            {t.merge_result.merged
+              ? `已合併進 main：${t.merge_result.merged_sha?.slice(0, 12)}；合併後 smoke ${t.merge_result.smoke?.status === 'pass' ? '通過' : '失敗（release blocked）'}`
+              : '未合併'}</span></div>}
           {t.pinned_agent && <div><span className="muted">指定 agent</span><code>{t.pinned_agent.slice(0, 8)}</code></div>}
           {t.state === 'READY' && t.wait_reason && <div><span className="muted">等待原因</span>
             <span data-testid="wait-reason" data-reason={t.wait_reason}>{WAIT_LABEL[t.wait_reason] ?? t.wait_reason}</span></div>}

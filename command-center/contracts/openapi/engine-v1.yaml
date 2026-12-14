@@ -1,13 +1,16 @@
 openapi: 3.1.0
 info:
   title: Planka AI Command Center Engine API
-  version: 1.0.0-draft.5
+  version: 1.0.0-draft.6
   description: |
     Engine API v1 (SPEC §4.1). DRAFT pending owner freeze (ADR-0007). This is the Engine API, not Planka's.
     draft.4 (ADR-0011, S2): /attentions, /attentions/{id}/ack, /attempts/{id}/recovery-report; heartbeat/events answer
     with a stop `control`; Task wait_reason/not_before/pinned_agent/deadlines; TaskCreate.deadlines; Finish.tree_clear.
     draft.5 (ADR-0012, S3): owner role; specs list/read, messages, revisions list, revision read; attachments upload/read/content;
     /attentions/{id}/resolve; TaskCommand restore_card; SpecRevision proposal/proposal_digest; Attention occurrences.
+    draft.6 (ADR-0013, S3): /attempts/{id}/source (fenced source bundle); Finish bundle_b64/bundle_sha256/candidate_sha/
+    workspace_untouched; Task candidate_sha/target_sha/candidate_tree, merge_result = real merge + post-merge smoke;
+    Approval decision canceled/superseded; merge approval 409 target_moved (committed re-validation) / no_repository.
     All state changes go through the domain transition service. Errors use error.schema.json.
 servers:
   - url: /api/v1
@@ -144,6 +147,11 @@ paths:
     post: { tags: [runner], operationId: attemptFinish, security: [{ runnerIdentity: [] }], parameters: [{ $ref: '#/components/parameters/AttemptId' }, { $ref: '#/components/parameters/IdempotencyKey' }],
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Finish' } } } },
       responses: { '200': { description: "durable result recorded; never implies task DONE" }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /attempts/{attemptId}/source:
+    post: { tags: [runner], operationId: attemptSource, security: [{ runnerIdentity: [] }], parameters: [{ $ref: '#/components/parameters/AttemptId' }],
+      description: "ADR-0013 §1: read-only git bundle of the attempt's pinned commit (dev: base on main; review/validation: the candidate). Fenced; no credential is ever handed out.",
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Fence' } } } },
+      responses: { '200': { description: source bundle, content: { application/json: { schema: { type: object, required: [sha, bundle_b64, bundle_sha256], properties: { sha: { type: string, pattern: '^[0-9a-f]{40}$' }, bundle_b64: { type: string }, bundle_sha256: { $ref: '#/components/schemas/Digest' } } } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
   /attempts/{attemptId}/recovery-report:
     post: { tags: [runner], operationId: attemptRecoveryReport, security: [{ runnerIdentity: [] }], parameters: [{ $ref: '#/components/parameters/AttemptId' }, { $ref: '#/components/parameters/IdempotencyKey' }],
       description: "Old worker of a lost lease confirms its provider tree stopped (ADR-0011 §6). Fenced by the attempt's last lease epoch+token. 409 lease_active while the lease is not reclaimed yet.",
@@ -240,7 +248,7 @@ components:
     Attachment: { type: object, required: [id, filename, content_type, bytes, sha256, sensitivity], properties: { id: { $ref: '#/components/schemas/Uuid' }, project_id: { $ref: '#/components/schemas/Uuid' }, filename: { type: string }, content_type: { type: string }, bytes: { type: integer }, sha256: { $ref: '#/components/schemas/Digest' }, sensitivity: { enum: [normal, secret] }, created_at: { type: string } } }
     SpecRevision: { type: object, required: [id, spec_id, revision, content_digest, status], properties: { id: { $ref: '#/components/schemas/Uuid' }, spec_id: { $ref: '#/components/schemas/Uuid' }, revision: { type: integer }, content_digest: { $ref: '#/components/schemas/Digest' }, status: { enum: [draft, approved, superseded] }, approval_id: { type: ['string', 'null'] }, content_markdown: { type: string }, attachment_ids: { type: array, items: { type: string } }, proposal: { $ref: '#/components/schemas/Proposal' }, proposal_digest: { $ref: '#/components/schemas/Digest' }, version: { type: integer } } }
     DigestBoundDecision: { type: object, required: [decision, digest, expected_version], additionalProperties: false, properties: { decision: { enum: [approve, reject] }, digest: { $ref: '#/components/schemas/Digest' }, expected_version: { type: integer }, reason: { type: string, maxLength: 2000 } } }
-    Approval: { type: object, required: [id, subject, digest, policy_version, decision, version, created_at], properties: { id: { $ref: '#/components/schemas/Uuid' }, subject: { type: string }, digest: { $ref: '#/components/schemas/Digest' }, policy_version: { type: string }, approver: { type: string }, decision: { enum: [pending, approve, reject] }, version: { type: integer, minimum: 1 }, reason: { type: ['string', 'null'] }, created_at: { type: string, format: date-time }, superseded_at: { type: ['string', 'null'] } } }
+    Approval: { type: object, required: [id, subject, digest, policy_version, decision, version, created_at], properties: { id: { $ref: '#/components/schemas/Uuid' }, subject: { type: string }, digest: { $ref: '#/components/schemas/Digest' }, policy_version: { type: string }, approver: { type: string }, decision: { enum: [pending, approve, reject, canceled, superseded] }, version: { type: integer, minimum: 1 }, reason: { type: ['string', 'null'] }, created_at: { type: string, format: date-time }, superseded_at: { type: ['string', 'null'] } } }
     MaterializeRequest: { type: object, required: [proposal_digest, expected_version], additionalProperties: false, properties: { proposal_digest: { $ref: '#/components/schemas/Digest' }, expected_version: { type: integer } } }
     TaskCreate: { type: object, required: [title, capability, acceptance_policy], additionalProperties: false, properties: { title: { type: string, minLength: 1, maxLength: 300 }, priority: { type: integer, minimum: 0, maximum: 4, default: 2 }, capability: { type: string }, pinned_agent: { type: ['string', 'null'] }, requirement_ids: { type: array, items: { type: string } }, retry_budget: { type: integer, minimum: 1, maximum: 3, default: 3 }, acceptance_policy: { type: string }, deadlines: { $ref: '#/components/schemas/Deadlines' } } }
     Task:
@@ -267,7 +275,10 @@ components:
         parent_task_id: { type: ['string', 'null'] }
         card_state: { description: "deleted: the managed Planka card is gone, waiting for an owner decision (ADR-0012 §10)", enum: [ok, deleted] }
         merge_approval_id: { type: ['string', 'null'] }
-        merge_result: { description: "no-repo merge record (fake profile, ADR-0012 §5)", type: ['object', 'null'] }
+        merge_result: { description: "protected merge read back from git + post-merge smoke (ADR-0013 §1)", type: ['object', 'null'] }
+        candidate_sha: { description: "exact commit that would be merged (ADR-0013 §1)", type: ['string', 'null'] }
+        target_sha: { description: "main the candidate was built on", type: ['string', 'null'] }
+        candidate_tree: { type: ['string', 'null'] }
     TaskList: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/Task' } }, next_cursor: { type: ['string', 'null'] } } }
     TaskCommand: { type: object, required: [command, expected_version], additionalProperties: false, properties: { command: { enum: [submit, ready, hold, assign, cancel, retry, replan, restore_card] }, expected_version: { type: integer, minimum: 1 }, agent_id: { $ref: '#/components/schemas/Uuid' }, reason: { type: string, maxLength: 2000 } } }
     CommandResult: { type: object, required: [accepted, version], properties: { accepted: { type: boolean }, version: { type: integer }, state: { type: string }, status: { enum: [requested, confirmed] } } }
@@ -277,7 +288,7 @@ components:
     AgentCommand: { type: object, required: [command], additionalProperties: false, properties: { command: { enum: [drain, enable, disable, quarantine] }, reason: { type: string } } }
     Fence: { type: object, required: [epoch, fencing_token, seq], additionalProperties: false, properties: { epoch: { type: integer, minimum: 1 }, fencing_token: { type: string }, seq: { type: integer, minimum: 0 } } }
     Claim: { type: object, required: [attempt_id, epoch, fencing_token, expires_at, envelope], properties: { attempt_id: { $ref: '#/components/schemas/Uuid' }, epoch: { type: integer }, fencing_token: { type: string }, expires_at: { type: string, format: date-time }, envelope: { $ref: '../schemas/runner-envelope.schema.json' } } }
-    Finish: { type: object, required: [epoch, fencing_token, exit_code, head_sha], additionalProperties: false, properties: { epoch: { type: integer }, fencing_token: { type: string }, exit_code: { type: integer }, head_sha: { type: ['string', 'null'] }, failure_class: { type: ['string', 'null'] }, tree_clear: { description: "runner confirmed nothing of the provider process group is left", type: ['boolean', 'null'] }, verdict: { description: "review/validation stage verdict (ADR-0012 §5)", enum: [accept, changes_requested, pass, fail, null] }, findings: { type: array, maxItems: 50, items: { type: object } } } }
+    Finish: { type: object, required: [epoch, fencing_token, exit_code, head_sha], additionalProperties: false, properties: { epoch: { type: integer }, fencing_token: { type: string }, exit_code: { type: integer }, head_sha: { type: ['string', 'null'] }, failure_class: { type: ['string', 'null'] }, tree_clear: { description: "runner confirmed nothing of the provider process group is left", type: ['boolean', 'null'] }, verdict: { description: "review/validation stage verdict (ADR-0012 §5)", enum: [accept, changes_requested, pass, fail, null] }, findings: { type: array, maxItems: 50, items: { type: object } }, bundle_b64: { description: "dev: commits base..head as a git bundle (ADR-0013 §1)", type: string }, bundle_sha256: { $ref: '#/components/schemas/Digest' }, candidate_sha: { description: "review/validation: commit the stage checked", type: ['string', 'null'] }, workspace_untouched: { type: boolean } } }
     Attempt: { type: object, required: [id, task_id, stage_kind, seq, state], properties: { id: { $ref: '#/components/schemas/Uuid' }, task_id: { $ref: '#/components/schemas/Uuid' }, stage_kind: { enum: [dev, review, validation, spec_discussion] }, seq: { type: integer, minimum: 1 }, agent_id: { type: ['string', 'null'] }, lease_epoch: { type: ['integer', 'null'] }, state: { enum: [queued, leased, running, succeeded, failed, canceled, recovery_pending] }, lease_active: { type: boolean }, exit_code: { type: ['integer', 'null'] }, failure_class: { type: ['string', 'null'] }, started_at: { type: ['string', 'null'] }, finished_at: { type: ['string', 'null'] } } }
     SyncStatus: { type: object, required: [state, last_reconciled_at], properties: { state: { enum: [live, stale, offline] }, last_reconciled_at: { type: ['string', 'null'], format: date-time }, lag_seconds: { type: ['number', 'null'] } } }
     TestRunRequest: { type: object, required: [case_ids, commit_sha, env], additionalProperties: false, description: "whitelisted case IDs only; no shell", properties: { case_ids: { type: array, items: { type: string, pattern: '^[A-Z][0-9]-[0-9]{3}$' }, minItems: 1 }, commit_sha: { $ref: '#/components/schemas/Sha' }, env: { enum: [fake, sandbox, live] } } }

@@ -6,9 +6,12 @@ LABEL cc.source_sha=$CC_SOURCE_SHA
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONPATH=/app/engine CC_WEB_DIR=/app/web/dist
 COPY deploy/s1/engine/requirements.txt /tmp/requirements.txt
+# ADR-0013 §1: git for the local Git broker, version pinned (a changed archive fails the build instead of upgrading silently)
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends git=1:2.47.3-0+deb13u1 \
+ && rm -rf /var/lib/apt/lists/*
 RUN pip install --require-hashes --no-deps -r /tmp/requirements.txt && rm /tmp/requirements.txt \
  && useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin ccengine \
- && mkdir -p /data/attachments && chown -R 10001:10001 /data && chmod 700 /data/attachments
+ && mkdir -p /data/attachments /data/git && chown -R 10001:10001 /data && chmod 700 /data/attachments /data/git
 COPY --chown=root:root engine/cc_engine /app/engine/cc_engine
 COPY --chown=root:root web/dist /app/web/dist
 # ADR-0012 §2: synthetic fixture conversation of the fake-profile discussion agent (used only when CC_SPEC_AGENT=fixture)

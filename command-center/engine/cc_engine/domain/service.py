@@ -24,7 +24,9 @@ _COMMAND_TARGET: dict[str, dict[str, str]] = {
     "ready": {"*": "READY"},
     "hold": {"*": "HOLD"},
     "retry": {"*": "READY"},
-    "cancel": {"RUNNING": "CANCEL_REQUESTED", "LEASED": "CANCEL_REQUESTED", "*": "CANCELED"},
+    # a running process (dev/review/validation) must confirm its stop; queued stages and MERGE_PENDING cancel at once (ADR-0013 §2)
+    "cancel": {"RUNNING": "CANCEL_REQUESTED", "LEASED": "CANCEL_REQUESTED", "REVIEWING": "CANCEL_REQUESTED",
+               "VALIDATING": "CANCEL_REQUESTED", "*": "CANCELED"},
 }
 # ADR-0012 §2: replan rebinds not-started work to the latest approved revision of its spec
 _REPLAN_FROM = {"DRAFT", "WAIT_APPROVAL", "HOLD", "BLOCKED", "READY"}
@@ -45,6 +47,7 @@ def task_json(t: dict[str, Any]) -> dict[str, Any]:
             "spec_revision_id": _s(t.get("spec_revision_id")), "proposal_key": t.get("proposal_key"),
             "parent_task_id": _s(t.get("parent_task_id")), "card_state": t.get("card_state", "ok"),
             "merge_approval_id": _s(t.get("merge_approval_id")), "merge_result": t.get("merge_result"),
+            "candidate_sha": t.get("candidate_sha"), "target_sha": t.get("target_sha"), "candidate_tree": t.get("candidate_tree"),
             "requirement_ids": list(t["requirement_ids"] or []), "state": t["state"], "priority": t["priority"], "version": t["version"],
             "block_reasons": list(t.get("block_reasons") or []) if t["state"] == "BLOCKED" else [],
             "approval_id": str(t["approval_id"]) if t["approval_id"] else None, "release_policy": t["release_policy"],
@@ -159,6 +162,9 @@ def run_command(conn: Conn, task_id: Any, key: str, body: dict[str, Any], actor:
     if cmd == "cancel" and t.get("card_state") == "deleted":  # an explicit decision on a deleted card (ADR-0012 §10)
         from cc_engine.domain import fleet
         fleet.resolve_key(conn, f"task:{t['id']}:card_deleted", actor, "decision: cancel task")
+    if cmd == "cancel" and t["state"] == "MERGE_PENDING" and t.get("merge_approval_id"):  # nothing merged: the approval dies with it
+        conn.execute("""update engine.approvals set decision = 'canceled', version = version + 1, decided_at = now(), approver = %s,
+                        reason = 'task canceled before the merge' where id = %s and decision = 'pending'""", [actor, t["merge_approval_id"]])
     if new["state"] == "CANCEL_REQUESTED":  # the runner learns it through `control` and must confirm the stop
         conn.execute("""update engine.attempts set stop_reason = coalesce(stop_reason, 'cancel')
                         where task_id = %s and state in ('leased', 'running')""", [t["id"]])

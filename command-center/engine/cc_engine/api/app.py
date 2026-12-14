@@ -333,7 +333,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return service.approval_json(_approval_for(conn, _user(conn, request), approval_id))
 
     @app.post(f"{api}/approvals/{{approval_id}}/decision")
-    def decide(approval_id: str, request: Request, body: Any = Body(...), idempotency_key: str | None = Header(None)) -> JSON_T:
+    def decide(approval_id: str, request: Request, body: Any = Body(...), idempotency_key: str | None = Header(None)) -> Any:
         key = _key(idempotency_key)
         b = _shape(body, {"decision": str, "digest": str, "expected_version": int}, {"reason": str})
         if b["decision"] not in ("approve", "reject"):
@@ -341,11 +341,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with tx(cfg.db_dsn) as conn:
             u = _user(conn, request)
             a = _approval_for(conn, u, approval_id, "operator")
-            if a["subject"].startswith("merge:"):  # ADR-0012 §5: owner-only, bound to the reviewed + validated candidate
-                return pipeline.decide_merge(conn, u, a, key, b, request.state.cid)
-            if a["subject"].startswith("spec_revision:"):
-                raise conflict("version_conflict", "specification revisions are approved through /spec-revisions/{id}/approve")
-            _, resp = service.decide_approval(conn, a["id"], key, b, f"user:{u['username']}", request.state.cid)
+            if a["subject"].startswith("merge:"):  # ADR-0012 §5 / ADR-0013: owner-only, bound to the validated candidate
+                status, resp = pipeline.decide_merge(conn, u, a, key, b, request.state.cid)
+            else:
+                if a["subject"].startswith("spec_revision:"):
+                    raise conflict("version_conflict", "specification revisions are approved through /spec-revisions/{id}/approve")
+                status, resp = service.decide_approval(conn, a["id"], key, b, f"user:{u['username']}", request.state.cid)
+        if status != 200:  # committed state change (merge: target moved → re-validation), reported as an error
+            return err(request, status, resp["code"], resp["message"], resp.get("details"))
         return resp
 
     # ------------------------------------------------------------ runner gateway
@@ -385,13 +388,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                        idempotency_key: str | None = Header(None)) -> JSON_T:
         key = _key(idempotency_key)
         b = _shape(body, {"epoch": int, "fencing_token": str, "exit_code": int, "head_sha": (str, type(None))},
-                   {"failure_class": (str, type(None)), "tree_clear": (bool, type(None)), "verdict": (str, type(None)), "findings": list})
+                   {"failure_class": (str, type(None)), "tree_clear": (bool, type(None)), "verdict": (str, type(None)), "findings": list,
+                    "bundle_b64": str, "bundle_sha256": str, "candidate_sha": (str, type(None)), "workspace_untouched": bool})
         if b.get("verdict") is not None and b["verdict"] not in ("accept", "changes_requested", "pass", "fail"):  # ADR-0012 §5
             raise _bad("unknown verdict")
         if len(b.get("findings", [])) > 50 or not all(isinstance(f, dict) for f in b.get("findings", [])):
             raise _bad("findings must be at most 50 objects")
         with tx(cfg.db_dsn) as conn:
             return runner_gateway.finish(conn, _agent(conn, authorization), _uuid(attempt_id, "attempt"), key, b, request.state.cid)
+
+    @app.post(f"{api}/attempts/{{attempt_id}}/source")
+    def attempt_source(attempt_id: str, body: Any = Body(...), authorization: str | None = Header(None)) -> JSON_T:
+        """ADR-0013 §1: the attempt's read-only source bundle (dev: main at the pinned base; stages: the candidate)."""
+        b = _shape(body, {"epoch": int, "fencing_token": str})
+        with tx(cfg.db_dsn) as conn:
+            return runner_gateway.source(conn, _agent(conn, authorization), _uuid(attempt_id, "attempt"), b)
 
     @app.post(f"{api}/attempts/{{attempt_id}}/recovery-report")
     def attempt_recovery(attempt_id: str, request: Request, body: Any = Body(...), authorization: str | None = Header(None),

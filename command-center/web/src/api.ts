@@ -3,7 +3,9 @@ export type Task = { id: string; project_id: string; title: string; state: strin
   approval_id: string | null; capability: string; updated_at: string | null; pinned_agent: string | null; wait_reason: string | null;
   not_before: string | null; retry_budget: number; spec_revision_id: string | null; proposal_key: string | null;
   parent_task_id: string | null; card_state: 'ok' | 'deleted'; block_reasons: string[]; merge_approval_id: string | null;
-  merge_result: { repo: string; merged: boolean; reason: string } | null; priority: number; requirement_ids: string[] };
+  merge_result: { repo: string; merged: boolean; merged_sha?: string; target_before?: string; tree?: string;
+    smoke?: { status: string; checks: { name: string; ok: boolean }[] } } | null;
+  candidate_sha?: string | null; target_sha?: string | null; candidate_tree?: string | null; priority: number; requirement_ids: string[] };
 export type Agent = { id: string; unix_user: string; provider: string; capabilities: string[]; state: string; heartbeat_at: string | null;
   current_attempt_id: string | null };
 export type Attention = { id: string; dedup_key: string; severity: string; state: string; message: string; links: Record<string, string>;

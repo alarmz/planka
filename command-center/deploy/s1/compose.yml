@@ -83,6 +83,7 @@ services:
       - CC_SPEC_AGENT=fixture   # ADR-0012 §2: fake-profile discussion agent (fixture replies), test stack only
       - CC_SPEC_FIXTURE=/app/fixtures/spec_conversation/default.json
       - CC_ATTACHMENT_DIR=/data/attachments
+      - CC_GIT_ROOT=/data/git        # ADR-0013 §1: bare repos of the local Git broker (engine is the only writer)
     depends_on:
       engine-db:
         condition: service_healthy
@@ -92,7 +93,7 @@ services:
     tmpfs:
       - /tmp
     volumes:
-      - engine-data:/data   # ADR-0012 §8: attachment bytes (0600, uid 10001); metadata in engine-db
+      - engine-data:/data   # ADR-0012 §8: attachment bytes (0600, uid 10001); ADR-0013: /data/git bare repos
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     healthcheck:

@@ -264,6 +264,25 @@ def cmd_project_limit(a: argparse.Namespace) -> int:
     return out({"project_id": a.project_id, "max_concurrency": a.max_concurrency})
 
 
+def cmd_repo_bind(a: argparse.Namespace) -> int:
+    """ADR-0013 §1: bind the project to its local bare repo (the Engine creates it on first use and is its only writer).
+    Only allowed while no task of the project has started: a binding never changes under running work."""
+    with tx(dsn()) as conn:
+        p = conn.execute("select id, repo_binding from engine.projects where id = %s for update", [a.project_id]).fetchone()
+        if p is None:
+            print("unknown project", file=sys.stderr)
+            return 2
+        if p["repo_binding"] != "local":
+            busy = conn.execute("""select 1 from engine.attempts x join engine.tasks t on t.id = x.task_id where t.project_id = %s limit 1""",
+                                [a.project_id]).fetchone()
+            if busy:
+                print("project already has attempts: bind a repository before any work starts", file=sys.stderr)
+                return 2
+            conn.execute("update engine.projects set repo_binding = 'local' where id = %s", [a.project_id])
+            service.audit(conn, "admin", "project.repo_bind", f"project:{a.project_id}", "local", None)
+    return out({"project_id": a.project_id, "repo_binding": "local"})
+
+
 def cmd_import_run(a: argparse.Namespace) -> int:
     from cc_engine.evidence.importer import import_run
 
@@ -322,6 +341,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--project-id", required=True)
     s.add_argument("--max-concurrency", type=int)
     s.set_defaults(fn=cmd_project_limit)
+    s = sub.add_parser("repo-bind")
+    s.add_argument("--project-id", required=True)
+    s.set_defaults(fn=cmd_repo_bind)
     s = sub.add_parser("import-run")
     s.add_argument("--run-dir", required=True)
     s.add_argument("--project-id", required=True)

@@ -104,6 +104,9 @@ def _message(ctx: Ctx, text: str) -> dict[str, Any]:
         data["verdict"] = o["cc_verdict"]
         data["findings"] = [{"severity": redact(str(f.get("severity", "")))[:20], "title": redact(str(f.get("title", "")))[:300]}
                             for f in findings[:50] if isinstance(f, dict)]
+        cand = o.get("candidate_sha")  # ADR-0013 §1: the commit the stage actually checked
+        if isinstance(cand, str) and re.fullmatch(r"[0-9a-f]{40}", cand):
+            data["candidate_sha"] = cand
     return _ev("message", ctx, data)
 
 
@@ -112,7 +115,7 @@ def verdict_of(events: list[dict[str, Any]]) -> dict[str, Any] | None:
     for e in reversed(events):
         d = e.get("data") or {}
         if e.get("kind") == "message" and d.get("verdict") in VERDICTS:
-            return {"verdict": d["verdict"], "findings": list(d.get("findings") or [])}
+            return {"verdict": d["verdict"], "findings": list(d.get("findings") or []), "candidate_sha": d.get("candidate_sha")}
     return None
 
 

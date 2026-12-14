@@ -17,7 +17,7 @@ STAGE-3 報告（b191e412）把兩件事寫成 owner 選擇題，實際上是偏
   Engine 在 `CC_GIT_ROOT`（engine-data volume，`/data/git/<project_id>.git`，uid 10001、0700）第一次使用時建 bare repo，
   `main` 有一個 seed commit：`README.md` 與 `.cc/smoke.json`（`{"required_paths": ["README.md"]}`）。
   Runner、Planka、測試都沒有寫入權；Engine（broker 角色）是唯一寫入者。
-- **dev stage**：envelope 的 `allowed_repo = local:<project_id>`、`base_sha = main`（claim 當下，存在 `attempts.base_sha`）、
+- **dev stage**：envelope 的 `allowed_repo = local/<project_id>`、`base_sha = main`（claim 當下，存在 `attempts.base_sha`）、
   `allowed_ref = agent/<task>/<attempt>`。Runner 用 fenced 的 `POST /attempts/{id}/source` 取得 base 的 git bundle，
   在自己的 workspace clone、checkout base，provider 在 workspace 內工作。Provider 成功結束後，runner 以固定身份 commit
   所有變更，產生 `base..HEAD` 的 bundle，finish 帶 `head_sha`、`bundle_b64`、`bundle_sha256`。
