@@ -170,7 +170,7 @@ def test_dev_scenarios_leave_a_non_git_directory_alone(tmp_path):
 def test_fault_scenarios_touch_the_named_path(tmp_path, scenario, path):
     ws = _ws(tmp_path)
     assert run_in(ws, scenario).returncode == 0
-    assert path in _git("status", "--porcelain", cwd=ws)
+    assert path in _git("status", "--porcelain", "--untracked-files=all", cwd=ws)  # list new files, not collapsed dirs
 
 
 @pytest.mark.parametrize("scenario", ["review_accept", "validate_pass"])
@@ -178,7 +178,8 @@ def test_stage_verdict_names_the_checked_out_candidate(tmp_path, scenario):
     ws = _ws(tmp_path)
     head = _git("rev-parse", "HEAD", cwd=ws)
     p = run_in(ws, scenario)
-    texts = [json.loads(ln)["message"]["content"][0]["text"] for ln in p.stdout.splitlines() if json.loads(ln).get("type") == "assistant"]
+    texts = [c["text"] for ln in p.stdout.splitlines() if json.loads(ln).get("type") == "assistant"
+             for c in json.loads(ln)["message"]["content"] if c.get("type") == "text"]
     v = [json.loads(t) for t in texts if t.startswith("{")]
     assert v and v[0]["candidate_sha"] == head
     assert _git("status", "--porcelain", cwd=ws) == ""  # a stage never changes the workspace
