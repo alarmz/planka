@@ -8,13 +8,22 @@ STATE_DIR="${CC_STATE_DIR:-$CC_ROOT/.state}"
 export CC_STAGE="${CC_STAGE:-S0}"
 case "$CC_STAGE" in
   S0) _stack=ccs0; _port=47100 ;;
-  S1|S2|S3|S4|S5) _stack=ccs1; _port=47110 ;;   # ADR-0011 §1, ADR-0012, ADR-0016: S2-S5 (fake profile) run on the S1 stack
+  S1|S2|S3|S4|S5) _stack=ccs1; _port=47110; _eport=47210 ;;   # ADR-0011 §1, ADR-0012, ADR-0016: S2-S5 (fake profile) run on the S1 stack
+  TRIAL) _stack=ccs2; _port=47120; _eport=47220 ;;   # ADR-0017: hands-on prototype, never acceptance evidence
   *) echo "unsupported CC_STAGE=$CC_STAGE" >&2; exit 3 ;;
 esac
 _lc="$(echo "$CC_STAGE" | tr 'A-Z' 'a-z')"
 case "$_lc" in s2|s3|s4|s5) _lc=s1 ;; esac
 ENV_FILE="$STATE_DIR/$_lc.env"
-COMPOSE_FILE="$CC_ROOT/deploy/$_lc/compose.yml"
+_deploy="$_lc"; [ "$_lc" = trial ] && _deploy=s1   # the trial stack runs the S1 compose under its own name and ports
+COMPOSE_FILE="$CC_ROOT/deploy/$_deploy/compose.yml"
+if [ "$_deploy" = s1 ]; then
+  export CC_ENGINE_PORT="${CC_ENGINE_PORT:-$_eport}" CC_ENGINE_DB_PORT="${CC_ENGINE_DB_PORT:-$((_eport + 1))}"
+  _ev=s1; [ "$_lc" = trial ] && _ev=trial
+  export CC_EVIDENCE_DIR="${CC_EVIDENCE_DIR:-$STATE_DIR/evidence-$_ev}"
+  export CC_ENGINE_IMAGE="${CC_ENGINE_IMAGE:-cc-engine:$_ev-local}"
+fi
+is_engine_stack() { [ "$_deploy" = s1 ]; }
 export CC_STACK_NAME="${CC_STACK_NAME:-$_stack}"
 export CC_PLANKA_PORT="${CC_PLANKA_PORT:-$_port}"
 

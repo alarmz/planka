@@ -3,7 +3,7 @@
 # scheduler pass inside it.   engine-ctl.sh start|stop|status | scheduler-tick --instance X --start-at <unix_ns>
 # ADR-0011 §9 (F2-011, isolated stack only): kill (SIGKILL the Engine: API, scheduler, sweeper, Planka drain),
 # db-restart (restart engine-db), planka-pause | planka-unpause (freeze Planka to leave outbox events unpublished).
-export CC_STAGE=S1
+[ "${CC_STAGE:-}" = TRIAL ] || export CC_STAGE=S1   # ADR-0017
 . "$(dirname "$0")/lib.sh"
 guard_not_production
 load_env

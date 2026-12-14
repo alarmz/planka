@@ -3,26 +3,26 @@
 . "$(dirname "$0")/lib.sh"
 guard_not_production
 mkdir -p "$STATE_DIR"; chmod 700 "$STATE_DIR"
-if [ "$CC_STAGE" != S0 ]; then mkdir -p "$STATE_DIR/evidence-s1"; chmod 755 "$STATE_DIR/evidence-s1"; fi   # ADR-0016 §2
+if is_engine_stack; then mkdir -p "$CC_EVIDENCE_DIR"; chmod 755 "$CC_EVIDENCE_DIR"; fi   # ADR-0016 §2
 if [ ! -f "$ENV_FILE" ]; then
   umask 077
   { echo "CC_SECRET_KEY=$(openssl rand -hex 32)"
     echo "CC_ADMIN_EMAIL=admin@cc-test.invalid"
     echo "CC_ADMIN_PASSWORD=$(openssl rand -base64 18 | tr -d '/+=')Aa1!"
     echo "CC_STACK_NAME=$CC_STACK_NAME"; echo "CC_PLANKA_PORT=$CC_PLANKA_PORT"; } > "$ENV_FILE"
-  if [ "$CC_STAGE" = S1 ] || [ "$CC_STAGE" = S2 ] || [ "$CC_STAGE" = S3 ]; then   # ADR-0010 §1: synthetic engine/test identities, never real accounts
+  if is_engine_stack; then   # ADR-0010 §1: synthetic engine/test identities, never real accounts
     ro_pw="$(openssl rand -hex 18)"
     { echo "CC_PLANKA_URL=http://127.0.0.1:$CC_PLANKA_PORT"
-      echo "CC_ENGINE_PORT=47210"; echo "CC_ENGINE_URL=http://127.0.0.1:47210"; echo "CC_ENGINE_DB_PORT=47211"
+      echo "CC_ENGINE_PORT=$CC_ENGINE_PORT"; echo "CC_ENGINE_URL=http://127.0.0.1:$CC_ENGINE_PORT"; echo "CC_ENGINE_DB_PORT=$CC_ENGINE_DB_PORT"
       echo "CC_ENGINE_DB_PASSWORD=$(openssl rand -hex 18)"
       echo "CC_ENGINE_RO_PASSWORD=$ro_pw"
-      echo "CC_ENGINE_RO_DSN=postgresql://cc_engine_ro:$ro_pw@127.0.0.1:47211/cc_engine"
+      echo "CC_ENGINE_RO_DSN=postgresql://cc_engine_ro:$ro_pw@127.0.0.1:$CC_ENGINE_DB_PORT/cc_engine"
       echo "CC_OPERATOR_USERNAME=cc_operator"; echo "CC_OPERATOR_PASSWORD=$(openssl rand -hex 12)Aa1!"
       echo "CC_OUTSIDER_USERNAME=cc_outsider"; echo "CC_OUTSIDER_PASSWORD=$(openssl rand -hex 12)Aa1!"
       echo "CC_WEBHOOK_TOKEN=$(openssl rand -hex 24)"; } >> "$ENV_FILE"
   fi
 fi
-if [ "$CC_STAGE" = S1 ] || [ "$CC_STAGE" = S2 ] || [ "$CC_STAGE" = S3 ]; then
+if is_engine_stack; then
   # ADR-0012 §1: synthetic project owner and viewer identities, added to an existing env file when missing (0600 kept)
   for r in OWNER VIEWER; do
     grep -q "^CC_${r}_USERNAME=" "$ENV_FILE" || ( umask 077; lc="$(echo "$r" | tr 'A-Z' 'a-z')"

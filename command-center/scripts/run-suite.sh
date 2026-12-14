@@ -5,6 +5,7 @@
 set -euo pipefail
 # The stage selects its own isolated stack (lib.sh); cumulative regression of earlier stages runs on that same stack.
 export CC_STAGE="${STAGE:-${CC_STAGE:-S0}}"
+case "$CC_STAGE" in S[0-7]) ;; *) echo "run-suite: $CC_STAGE is not an acceptance stage (the TRIAL stack never produces evidence, ADR-0017)" >&2; exit 3 ;; esac
 . "$(dirname "$0")/lib.sh"
 guard_not_production
 suite="${1:?suite}"; shift || true

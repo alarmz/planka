@@ -69,7 +69,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/s1/engine/Dockerfile
-    image: cc-engine:s1-local
+    image: ${CC_ENGINE_IMAGE:-cc-engine:s1-local}
     restart: "no"
     ports:
       - "127.0.0.1:${CC_ENGINE_PORT:-47210}:8000"   # loopback only
@@ -96,7 +96,7 @@ services:
       - /tmp
     volumes:
       - engine-data:/data   # ADR-0012 §8: attachment bytes (0600, uid 10001); ADR-0013: /data/git bare repos
-      - ../../.state/evidence-s1:/evidence:ro   # ADR-0016 §2: read-only; blobs 0444 addressed by sha256
+      - ${CC_EVIDENCE_DIR:-../../.state/evidence-s1}:/evidence:ro   # ADR-0016 §2: read-only; blobs 0444 addressed by sha256
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     healthcheck:

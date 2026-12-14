@@ -2,7 +2,7 @@
 # ADR-0013 §1: READ-ONLY look into a project's bare repo inside the Engine container (the broker is the only writer).
 # Tests use it to check the merge independently of the Engine API: main SHA, trees, parents, files.
 #   git-inspect.sh PROJECT_UUID rev-parse|ls-tree|rev-list|cat-file|show|for-each-ref ARGS...
-export CC_STAGE=S1
+[ "${CC_STAGE:-}" = TRIAL ] || export CC_STAGE=S1   # ADR-0017
 . "$(dirname "$0")/lib.sh"
 guard_not_production
 load_env

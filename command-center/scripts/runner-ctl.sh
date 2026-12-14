@@ -8,7 +8,7 @@
 #   runner-ctl.sh stop-all                              (every runner started here; used by run-suite)
 #   runner-ctl.sh exec-as --agent-id ID -- CMD...      (F2-012; needs the agent's own Unix account)
 # status -> {"runner":"up|down","pid":N,"provider_pids":[...]}
-export CC_STAGE=S1
+[ "${CC_STAGE:-}" = TRIAL ] || export CC_STAGE=S1   # ADR-0017
 . "$(dirname "$0")/lib.sh"
 guard_not_production
 load_env
