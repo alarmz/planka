@@ -48,7 +48,7 @@ class RawRunner:
         a = self.claim["attempt_id"]
         ev = {"attempt_id": a, "epoch": self.claim["epoch"], "seq": 0, "kind": "started", "raw_ref": f"raw:{a}:0",
               "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "data": {"stage_kind": self.claim["envelope"]["stage_kind"]}}
-        return self.c.post(f"/api/v1/attempts/{a}/events", {"events": [ev]})
+        return self.c.post(f"/api/v1/attempts/{a}/events", {"events": [ev], "fencing_token": self.claim["fencing_token"]})
 
     def finish(self, **body: Any) -> Any:
         a = self.claim["attempt_id"]

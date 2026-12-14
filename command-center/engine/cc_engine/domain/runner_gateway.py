@@ -108,7 +108,7 @@ def heartbeat(conn: Conn, agent: dict[str, Any], attempt_id: Any, body: dict[str
     return {"ok": True, "control": control(f["attempt"])}
 
 
-def events(conn: Conn, agent: dict[str, Any], attempt_id: Any, evs: list[dict[str, Any]], cid: str) -> dict[str, Any]:
+def events(conn: Conn, agent: dict[str, Any], attempt_id: Any, evs: list[dict[str, Any]], cid: str, token: str) -> dict[str, Any]:
     """Fenced, monotonic seq. A resent identical event is accepted idempotently; a gap or a changed resend is 409."""
     touch_agent(conn, agent["id"])
     if not evs:
@@ -116,7 +116,7 @@ def events(conn: Conn, agent: dict[str, Any], attempt_id: Any, evs: list[dict[st
     epochs = {int(e["epoch"]) for e in evs}
     if len(epochs) != 1 or any(str(e["attempt_id"]) != str(attempt_id) for e in evs):
         raise ApiError(400, "validation_failed", "events must belong to this attempt and one epoch")
-    f = _fenced(conn, agent, attempt_id, epochs.pop(), None)
+    f = _fenced(conn, agent, attempt_id, epochs.pop(), token)  # epoch AND token: a re-delivery fences the older holder out
     att, ls = f["attempt"], f["lease"]
     last = conn.execute("select max(seq) m from engine.attempt_events where attempt_id = %s", [attempt_id]).fetchone()
     nxt = 0 if last is None or last["m"] is None else int(last["m"]) + 1

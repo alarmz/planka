@@ -387,7 +387,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post(f"{api}/attempts/{{attempt_id}}/events", status_code=202)
     def attempt_events(attempt_id: str, request: Request, body: Any = Body(...), authorization: str | None = Header(None)) -> JSON_T:
-        b = _shape(body, {"events": list})
+        b = _shape(body, {"events": list, "fencing_token": str})  # SPEC §5.1: events are fenced like heartbeat/finish (review E6)
         for e in b["events"]:
             _shape(e, {"attempt_id": str, "epoch": int, "seq": int, "kind": str, "at": str},
                    {"data": dict, "raw_ref": str, "failure_class": str})
@@ -398,7 +398,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if e["kind"] == "finished" and "exit_code" not in (e.get("data") or {}):
                 raise _bad("finished needs data.exit_code")
         with tx(cfg.db_dsn) as conn:
-            return runner_gateway.events(conn, _agent(conn, authorization), _uuid(attempt_id, "attempt"), b["events"], request.state.cid)
+            return runner_gateway.events(conn, _agent(conn, authorization), _uuid(attempt_id, "attempt"), b["events"], request.state.cid,
+                                         b["fencing_token"])
 
     @app.post(f"{api}/attempts/{{attempt_id}}/finish")
     def attempt_finish(attempt_id: str, request: Request, body: Any = Body(...), authorization: str | None = Header(None),

@@ -35,6 +35,10 @@ def _eligible_agents(conn: Conn, agent_id: Any | None, fresh_s: int) -> list[dic
            where a.state in ('idle', 'online') and a.heartbeat_at > engine.now() - make_interval(secs => %s)
              and (%s::uuid is null or a.id = %s::uuid)
              and not exists (select 1 from engine.leases l where l.agent_id = a.id and l.released_at is null)
+             -- SPEC §5.1 (internal review E5): an old attempt of this identity may still be running; no new work until its
+             -- worker reports the stop (recovery report) or a human resolves it
+             and not exists (select 1 from engine.attempts x where x.agent_id = a.id and x.state = 'recovery_pending'
+                             and x.recovery_reported_at is null)
            order by a.heartbeat_at desc, a.id
            for update of a skip locked""", [fresh_s, agent_id, agent_id]).fetchall()
 

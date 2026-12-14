@@ -13,6 +13,7 @@ info:
     Approval decision canceled/superseded; merge approval 409 target_moved (committed re-validation) / no_repository.
     draft.7 (ADR-0015, S3): task approval decision is owner-only and 403 self_approval for the task's author; Approval
     approver_role; task command `ready` 409 approval_required without an approve decision; `hold` refused on WAIT_APPROVAL.
+    BREAKING: /attempts/{id}/events requires fencing_token (fenced like heartbeat/finish; review E6).
     All state changes go through the domain transition service. Errors use error.schema.json.
 servers:
   - url: /api/v1
@@ -143,7 +144,7 @@ paths:
       responses: { '200': { description: lease extended, content: { application/json: { schema: { type: object, required: [ok], properties: { ok: { type: boolean }, control: { $ref: '#/components/schemas/Control' } } } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
   /attempts/{attemptId}/events:
     post: { tags: [runner], operationId: attemptEvents, security: [{ runnerIdentity: [] }], parameters: [{ $ref: '#/components/parameters/AttemptId' }],
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [events], properties: { events: { type: array, items: { $ref: '../schemas/runner-event.schema.json' } } } } } } },
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [events, fencing_token], properties: { events: { type: array, items: { $ref: '../schemas/runner-event.schema.json' } }, fencing_token: { type: string } } } } } },
       responses: { '202': { description: "accepted (fenced, monotonic seq)", content: { application/json: { schema: { type: object, required: [accepted], properties: { accepted: { type: integer }, control: { $ref: '#/components/schemas/Control' } } } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
   /attempts/{attemptId}/finish:
     post: { tags: [runner], operationId: attemptFinish, security: [{ runnerIdentity: [] }], parameters: [{ $ref: '#/components/parameters/AttemptId' }, { $ref: '#/components/parameters/IdempotencyKey' }],

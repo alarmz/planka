@@ -183,7 +183,7 @@ class Attempt:
 
     def send(self, ev: dict[str, Any]) -> None:
         for _ in range(5):
-            st, _ = self.call(f"/attempts/{self.id}/events", {"events": [ev]})
+            st, _ = self.call(f"/attempts/{self.id}/events", {"events": [ev], "fencing_token": self.token})
             if st == 202:
                 self.seq += 1
                 return

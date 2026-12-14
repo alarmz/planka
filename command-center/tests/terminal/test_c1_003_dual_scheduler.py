@@ -61,7 +61,8 @@ def test_C1_003_dual_scheduler_atomic_claim(record, tmp_path):
             fence = {"epoch": cl.body["epoch"], "fencing_token": cl.body["fencing_token"]}
             ev = runner.post(f"/api/v1/attempts/{cl.body['attempt_id']}/events",
                              {"events": [{"attempt_id": cl.body["attempt_id"], "epoch": fence["epoch"], "seq": 0, "kind": "started",
-                                          "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}]})
+                                          "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}],
+                              "fencing_token": fence["fencing_token"]})  # events are fenced by the token too (ADR-0015 §7)
             assert ev.status == 202, f"round {i}: ACK HTTP {ev.status} {ev.body}"
             fin = runner.post(f"/api/v1/attempts/{cl.body['attempt_id']}/finish", {**fence, "exit_code": 0, "head_sha": None},
                               headers={"Idempotency-Key": idem()})

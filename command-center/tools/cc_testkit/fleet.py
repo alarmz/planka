@@ -86,7 +86,7 @@ class RunnerIdentity:
 
     def ack(self, cl: dict[str, Any]) -> None:
         ev = {"attempt_id": cl["attempt_id"], "epoch": cl["epoch"], "seq": 0, "kind": "started", "at": now_iso()}
-        r = self.c.post(f"/api/v1/attempts/{cl['attempt_id']}/events", {"events": [ev]})
+        r = self.c.post(f"/api/v1/attempts/{cl['attempt_id']}/events", {"events": [ev], "fencing_token": cl["fencing_token"]})
         assert r.status == 202, f"ACK HTTP {r.status} {r.body}"
 
     def finish(self, cl: dict[str, Any], exit_code: int = 0) -> Any:

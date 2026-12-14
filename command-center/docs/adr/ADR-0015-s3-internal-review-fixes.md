@@ -39,6 +39,15 @@
 - `cardDelete` webhook 先回查 Planka：卡片還在就忽略；只有 404 才算刪除；Planka 無法連線時保留這筆，之後重試。
 - Git broker 用 `diff-tree -z` 取得原始路徑，避免帶引號的非 ASCII 或控制字元路徑繞過 `.cc/` 等受保護路徑的檢查。
 
+## 7. Fencing 與派工（SPEC §5.1）
+- **契約破壞性變更（需 owner 確認）**：`POST /attempts/{id}/events` 必須帶 `fencing_token`，與 heartbeat/finish 一樣同時驗 epoch 和 token。
+  原本只驗 epoch，lease 重送換了 token 之後，舊持有者仍能送 ACK 或 progress（審查 E6）。
+  - 所有 client 都已同步修改：runner、testkit 的 `ack()`、C1-003 terminal 測試、integration 測試。
+  - C1-003 只是在請求裡補上 token，原有斷言沒改。
+- 同一 identity 若還有 `recovery_pending`、且尚未收到 recovery report 的 attempt，就不派新工作（審查 E5）。
+  F2-006 原本就要求收到 recovery report 之後才重新派工，兩者一致。
+
 ## 尚未處理（記錄在 REVIEW-S3-internal.md）
 - cookie `Secure`：隔離 stack 是 http://127.0.0.1，等有 TLS 的部署（S6）再開。
-- 其他項目：E4–E10、E12–E15、R2–R13、S8、S11–S15，依批次繼續處理。
+- 其他項目：E4、E7–E10、E12–E15、R2、R4、R6–R8、R10–R13、S8、S11–S15，依批次繼續處理。
+- R6/R7/R8（證據與 gate 工具）：SPEC §6.2 規定 evidence verifier 的變更要經 owner + independent reviewer 特別核准，所以只提出方案，不擅自修改。
