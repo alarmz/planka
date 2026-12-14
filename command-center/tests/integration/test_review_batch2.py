@@ -95,7 +95,10 @@ def test_S3_operator_cannot_resolve_and_viewer_cannot_ack_project_attentions():
     x = wait(lambda: [a for a in owner.get("/api/v1/attentions").body["items"] if a["dedup_key"] == key], bool, 30, "attention")[0]
     a = viewer.post(f"/api/v1/attentions/{x['id']}/ack", {})
     assert a.status == 403, f"viewer ack must be refused, got {a.status}"
-    r = op.post(f"/api/v1/attentions/{x['id']}/resolve", {"reason": "hide it"})
+    # cc_operator may hold fleet_admin on this stack (F2-013 grants it), which may resolve; use a plain operator
+    grant("outsider", project, "operator", st)
+    plain_op = st.engine_as("outsider")
+    r = plain_op.post(f"/api/v1/attentions/{x['id']}/resolve", {"reason": "hide it"})
     assert r.status == 403, f"operator resolve must be refused (owner/fleet_admin only), got {r.status}"
 
 
