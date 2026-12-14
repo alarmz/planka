@@ -135,3 +135,33 @@ def test_auth_error_canary_credential_is_redacted(dialect):
     assert any(e.get("failure_class") == "auth_required" for e in evs)
     assert "CANARY" not in json.dumps(evs)
     assert all("CANARY" not in norm().redact(ln) for ln in _run_env("auth", dialect, {"CC_FAKE_CANARY": canary}))
+
+
+# internal review R5 (SPEC §6.1/§11): secrets in the provider's own output formats
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("line", [
+    '{"password": "hunter2-very-secret"}',
+    '{"api_key":"abcd1234efgh5678"}',
+    "GITLAB_TOKEN=abcdefgh12345678",
+    "export DB_PASSWORD='s3cr3t-value-x'",
+    "client_secret: zzzzyyyyxxxx1234",
+])
+def test_redact_hides_key_value_secrets(line):
+    from cc_runner.normalize import redact
+    out = redact(line)
+    for v in ("hunter2-very-secret", "abcd1234efgh5678", "abcdefgh12345678", "s3cr3t-value-x", "zzzzyyyyxxxx1234"):
+        assert v not in out, out
+
+
+def test_redact_hides_pem_private_keys():
+    from cc_runner.normalize import redact
+    pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----"
+    out = redact(f"key: {pem} done")
+    assert "b3BlbnNzaC1rZXktdjEAAAAA" not in out and "done" in out
+
+
+def test_redact_keeps_harmless_text():
+    from cc_runner.normalize import redact
+    assert redact("the token bucket is empty; password policy updated") == "the token bucket is empty; password policy updated"
