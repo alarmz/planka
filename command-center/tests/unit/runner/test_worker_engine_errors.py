@@ -84,3 +84,28 @@ def test_provider_is_stopped_and_reported_when_the_engine_keeps_failing(tmp_path
         if a.proc is not None and a.proc.poll() is None:
             os.killpg(a.proc.pid, 9)
             a.proc.wait()
+
+
+class OkGateway:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def post(self, path: str, body: dict[str, Any], key: str | None = None) -> tuple[int, Any]:
+        self.calls.append(path)
+        return (202, {"accepted": 1}) if path.endswith("/events") else (200, {"ok": True})
+
+
+def test_heartbeats_continue_while_the_workspace_is_prepared(tmp_path, monkeypatch):
+    """Internal review R12: a slow clone must not lose the lease (SPEC §5.1 heartbeat)."""
+    from cc_runner import worker as w
+    gw = OkGateway()
+    claim = {"attempt_id": "a-2", "epoch": 1, "fencing_token": "t",
+             "envelope": {"stage_kind": "dev", "allowed_repo": "local/p", "base_sha": "a" * 40,
+                          "deadlines": {"heartbeat_s": 0.1, "lease_s": 5}}}
+    args = argparse.Namespace(provider=str(FAKE), scenario="success", dialect="claude", grace_s=0.5, raw_dir=str(tmp_path),
+                              barrier=None, fake_trace=None, fake_env=None)
+    a = w.Attempt(gw, claim, args)
+    monkeypatch.setattr(a, "prepare_workspace", lambda: (time.sleep(1.0), False)[1])
+    a.run()
+    beats = [p for p in gw.calls if p.endswith("/heartbeat")]
+    assert len(beats) >= 3, f"no heartbeat while preparing the workspace: {gw.calls}"
