@@ -136,3 +136,15 @@ def test_cleanup_keeps_evidence_of_a_run_linked_to_work_still_awaiting_approval(
     rows = [{"id": "p", "retention_until": NOW - timedelta(days=1), "legal_hold": False, "candidate_sha": "c9", "state": "stored", "pending": True},
             {"id": "q", "retention_until": NOW - timedelta(days=1), "legal_hold": False, "candidate_sha": "c9", "state": "stored", "pending": False}]
     assert pol().cleanup_plan(rows, NOW, pending_candidates=set()) == ["q"]
+
+
+# ---- independent review 2026-12-14 (finding 4): failing/flaky evidence outlives the FLAKY state --------------------
+def test_flaky_and_its_pass_runs_are_kept_like_failures_and_cleanup_spares_uncleared_flaky_cases():
+    from datetime import UTC, datetime, timedelta
+
+    from cc_engine.evidence import policy
+    t = datetime(2027, 1, 1, tzinfo=UTC)
+    assert policy.retention_until(t, "FLAKY", stage_gate=False) == t + timedelta(days=policy.RETENTION_DAYS["fail"])
+    rows = [{"id": "f", "state": "stored", "retention_until": t, "case_id": "A-1"},
+            {"id": "g", "state": "stored", "retention_until": t, "case_id": "B-1"}]
+    assert policy.cleanup_plan(rows, t + timedelta(days=1), pending_candidates=set(), flaky_cases={"A-1"}) == ["g"]

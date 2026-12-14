@@ -48,3 +48,40 @@ def test_case_status_is_evidence_incomplete_when_a_required_type_is_missing():
     need = {"A-1": ["video", "trace"], "B-1": ["video", "trace"], "C-1": ["video"]}
     out = intake().case_statuses(results, stored, need)
     assert out == {"A-1": "PASS", "B-1": "EVIDENCE_INCOMPLETE", "C-1": "FAIL"}, "a FAIL stays FAIL; only a PASS without its evidence is downgraded"
+
+
+# ---- independent review 2026-12-14 (findings 1, 3, 10) -------------------------------------------------------------
+def test_verifier_findings_downgrade_the_pass_of_the_case_they_name():
+    results = [{"case_id": "A-1", "status": "PASS"}, {"case_id": "B-1", "status": "PASS"}]
+    stored = {"A-1": {"video"}, "B-1": {"video"}}
+    need = {"A-1": ["video"], "B-1": ["video"]}
+    out = intake().case_statuses(results, stored, need, findings=["A-1: PASS with zero assertions"])
+    assert out == {"A-1": "EVIDENCE_INCOMPLETE", "B-1": "PASS"}
+    out = intake().case_statuses(results, stored, need, findings=["B-1/video (e2e/B-1/v.webm): video not decodable"])
+    assert out == {"A-1": "PASS", "B-1": "EVIDENCE_INCOMPLETE"}
+
+
+def test_a_finding_that_names_no_case_of_the_run_downgrades_every_pass():
+    results = [{"case_id": "A-1", "status": "PASS"}, {"case_id": "B-1", "status": "FAIL"}]
+    out = intake().case_statuses(results, {"A-1": {"video"}}, {"A-1": ["video"]}, findings=["run-x: something about the run"])
+    assert out == {"A-1": "EVIDENCE_INCOMPLETE", "B-1": "FAIL"}
+
+
+def test_a_case_missing_from_the_catalog_is_still_downgraded_by_its_findings():
+    out = intake().case_statuses([{"case_id": "Z-9", "status": "PASS"}], {}, {}, findings=["Z-9: EVIDENCE_INCOMPLETE missing video"])
+    assert out == {"Z-9": "EVIDENCE_INCOMPLETE"}
+
+
+def test_fail_then_pass_of_the_same_case_within_one_run_is_flaky_not_pass():
+    results = [{"case_id": "A-1", "status": "FAIL", "attempt": 0}, {"case_id": "A-1", "status": "PASS", "attempt": 1}]
+    assert intake().case_statuses(results, {"A-1": {"video"}}, {"A-1": ["video"]}) == {"A-1": "FLAKY"}
+
+
+def test_classify_reports_an_unreadable_file_instead_of_aborting(tmp_path: Path):
+    a = art(tmp_path, "u", "A-1", "trace", b"data")
+    (tmp_path / a["relpath"]).chmod(0)
+    try:
+        ok, problems = intake().classify(tmp_path, [a])
+    finally:
+        (tmp_path / a["relpath"]).chmod(0o644)
+    assert ok == [] and problems == {"u": "unreadable"}
