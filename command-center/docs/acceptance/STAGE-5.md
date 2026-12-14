@@ -57,6 +57,23 @@
 | 已索引的 run 連到新專案時沒檢查 quota | E5-009 smoke | `6f19937b` |
 | 缺件 run 被整個拒絕，Test Center 看不到缺什麼 | unit `test_s5_intake.py` | `2d85f913`：簽章對 → EVIDENCE_INCOMPLETE + 缺件明細 |
 
+## 5.1 獨立 review（2026-12-14，唯讀 agent）
+沒有發現跨專案外洩、IDOR、path traversal、shell/SQL injection、XSS。處理結果：
+
+| # | 發現 | 處理 |
+|---|---|---|
+| 1 高 | verifier 的 case 層級問題（零斷言、影片無法解碼、引用不存在的 evidence、case 不在 catalog）不會讓該 case 的 PASS 降級 | 已修，有 unit RED |
+| 2 中高 | 95% 拒收時 critical attention 隨 rollback 消失 | 已修（rollback 後另開 transaction 記 attention + audit）；目前 catalog 沒有 optional case，觸發不了，**沒有 RED** |
+| 3 中 | 同一 run 內同 case 先 FAIL 後 PASS 被合併成 PASS | 已修：標 FLAKY，有 unit RED |
+| 4 中 | FLAKY 未解除前，失敗證據可能被過期刪除 | 已修：cleanup 跳過仍 FLAKY 的 case，有 unit RED |
+| 5 中 | rerun job 卡在 running 沒有回收；產出前 `GET /test-runs/{id}` 回 404 | **未修**，列為已知限制 |
+| 6 低 | retention 刪檔與同 sha 的 import 競態 | 未修（只由 admin 觸發），已知限制 |
+| 7 低 | 95% 時 optional 證據跟著 required run 一起存 | 已修（只存 required case 與 run 層級檔案），沒有 RED |
+| 8 低 | rerun 產生的 run 被當 gate 證據保留 365 天 | 已修，沒有 RED |
+| 9 低 | 每次 Range 都重算整檔 hash | 未修：契約要求每次讀取都驗 hash |
+| 10 低 | 檔案無法讀取時 import 直接 traceback | 已修：記為 unreadable，有 unit RED |
+| 11 低 | FLAKY 判定依使用者可見的歷史，不同人看到的可能不同 | 未修：權限隔離的取捨，待 owner 決定 |
+
 ## 6. 已揭露的測試修改（沒有移除或放寬斷言）
 - `3a3a10ba`：integration 測試在首次執行前改成凍結契約的形狀。
 - `dcdb8b3a`：fixture 只取通過現行 verifier 的 run；E5-005 改用 C1-007；integration 的 PLANNED 範例改 G4-001（E5-001 已登錄）；E5-009 quota 以不重複的 blob 計算。
