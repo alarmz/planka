@@ -4,7 +4,7 @@
 // Then 產生新 run ID；拒絕任意命令；舊歷史保留
 import { test, expect, checkpoint } from '../support/fixtures';
 import { engineLogin, engineUrl, pollUntil, seedBoard, webLogin } from '../support/s1';
-import { importCatalog, importRun, runAt, rerunWorkerOnce, stackHead } from '../support/s5';
+import { importCatalog, importRun, runAt, rerunWorkerFor, stackHead } from '../support/s5';
 
 const CASE = 'C1-007'; // short registered terminal case (its run at the stack's commit exists before the e2e suite)
 
@@ -37,7 +37,7 @@ test('E5-005 | 測試重跑白名單', {
   await checkpoint(page, info, '02-queued');
 
   // The verification worker executes it at the same commit; the new run has the new id; the old run stays.
-  const w = rerunWorkerOnce();
+  const w = rerunWorkerFor(newId);
   expect(w.state, `worker: ${JSON.stringify(w)}`).toBe('done');
   const run = await pollUntil(() => op.get(`/test-runs/${newId}`), (r) => r.status === 200, { timeoutMs: 60_000, message: 'rerun imported' });
   expect(run.body.commit_sha, 'same commit').toBe(head);

@@ -82,3 +82,12 @@ export const runAt = (sha: string, caseId?: string) => officialRuns().filter((r)
   && (!caseId || r.manifest.results.some((x) => x.case_id === caseId))).reverse().find(verifiesClean) ?? null;
 /** One pass of the host verification worker (scripts/rerun-worker.sh once). */
 export const rerunWorkerOnce = () => JSON.parse(runScript('rerun-worker.sh', ['once'], 600_000).trim().split('\n').pop()!);
+/** Run the worker (oldest job first, as in production) until it has handled job `id`; other queued jobs are handled too. */
+export function rerunWorkerFor(id: string, maxJobs = 20): { job: string; state: string; detail?: string } {
+  for (let i = 0; i < maxJobs; i++) {
+    const w = rerunWorkerOnce();
+    if (w.job === id) return w;
+    if (!w.job) break;
+  }
+  throw new Error(`rerun job ${id} was not handled by the worker`);
+}

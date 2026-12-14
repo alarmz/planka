@@ -30,7 +30,10 @@ test('E5-003 | 缺證據與偽造阻擋', {
   const withVideo = s0.filter((r) => r.manifest.results.some((x) => x.status === 'PASS'
     && r.manifest.artifacts.some((a) => a.case_id === x.case_id && a.type === 'video')));
   expect(withVideo.length >= 3, 'precondition: S0 UI runs with video on this host (BLOCKED otherwise)').toBe(true);
-  const [incompleteSrc, forgedSrc] = [withVideo[withVideo.length - 1], withVideo[withVideo.length - 2]];
+  const incompleteSrc = withVideo[withVideo.length - 1];
+  // the forgery needs something to forge: a signed run with a non-PASS result (S1-S7; S0 stays with E5-010)
+  const forgedSrc = officialRuns().filter((r) => r.manifest.results.some((x) => x.status !== 'PASS')).pop();
+  expect(forgedSrc, 'precondition: a signed run with a non-PASS result exists (BLOCKED otherwise)').toBeTruthy();
   const seeded = await seedBoard(request, `E5-003-${Date.now()}`);
   importCatalog();
 
@@ -60,10 +63,11 @@ test('E5-003 | 缺證據與偽造阻擋', {
   await checkpoint(page, info, '02-case-not-pass');
 
   // 2) PASS metadata filled in by hand (no verifier key): refused, never indexed.
-  const forged = copyRun(forgedSrc, 'forged');
+  const forged = copyRun(forgedSrc!, 'forged');
   const mf = JSON.parse(fs.readFileSync(path.join(forged, 'manifest.json'), 'utf8'));
   for (const r of mf.results) r.status = 'PASS';
   mf.verdict = 'PASS';
+  expect(JSON.stringify(mf.results), 'the forgery really changes a result').not.toBe(JSON.stringify(forgedSrc!.manifest.results));
   fs.writeFileSync(path.join(forged, 'manifest.json'), JSON.stringify(mf, null, 2));
   expect(() => engineAdmin('import-run', '--run-dir', forged, '--project-id', seeded.projectId), 'forged PASS refused').toThrow(/signature/);
   expect(verifierErrors(forged).some((e) => e.includes('signature')), 'the gate sees the forgery').toBe(true);
