@@ -18,7 +18,7 @@ def cleanup_plan(rows: list[dict[str, Any]], now: datetime, *, pending_candidate
     """Evidence ids the retention job may delete: expired, still stored, no legal hold, not evidence of a pending candidate."""
     return [str(r["id"]) for r in rows
             if r["state"] == "stored" and r["retention_until"] is not None and r["retention_until"] <= now
-            and not r.get("legal_hold") and r.get("candidate_sha") not in pending_candidates]
+            and not r.get("legal_hold") and not r.get("pending") and r.get("candidate_sha") not in pending_candidates]
 
 
 def flaky_state(history: list[dict[str, Any]]) -> str | None:

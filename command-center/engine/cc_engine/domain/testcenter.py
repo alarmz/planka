@@ -233,13 +233,19 @@ def pending_reruns(conn: Conn, user: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 # ------------------------------------------------------------------ retention (§8)
-def retention_cleanup(conn: Conn, store_root: Path, now: datetime, actor: str) -> dict[str, Any]:
+PENDING_STATES = ("WAIT_APPROVAL", "REVIEW_QUEUED", "REVIEWING", "VALIDATION_QUEUED", "VALIDATING", "MERGE_PENDING")
+
+
+def retention_cleanup(conn: Conn, store_root: Path, now: datetime, actor: str, project_id: str | None = None) -> dict[str, Any]:
     """Delete only expired, unheld evidence of no pending candidate; keep the metadata as `expired`; audit every deletion."""
     pending = {r["candidate_sha"] for r in conn.execute(
-        "select candidate_sha from engine.tasks where state in ('REVIEW_QUEUED','REVIEWING','VALIDATION_QUEUED','VALIDATING','MERGE_PENDING') "
-        "and candidate_sha is not null").fetchall()}
-    rows = conn.execute("""select e.*, t.candidate_sha from engine.evidence e join engine.test_runs t on t.run_id = e.run_id
-                           where e.state = 'stored' and e.retention_until <= %s for update of e""", [now]).fetchall()
+        "select candidate_sha from engine.tasks where state = any(%s) and candidate_sha is not null", [list(PENDING_STATES)]).fetchall()}
+    rows = conn.execute("""select e.*, t.candidate_sha, exists (select 1 from engine.test_run_links l join engine.tasks k on k.id = l.task_id
+                              where l.run_id = e.run_id and k.state = any(%s)) as pending
+                           from engine.evidence e join engine.test_runs t on t.run_id = e.run_id
+                           where e.state = 'stored' and e.retention_until <= %s
+                             and (%s::uuid is null or e.run_id in (select run_id from engine.test_run_links where project_id = %s::uuid))
+                           for update of e""", [list(PENDING_STATES), now, project_id, project_id]).fetchall()
     ids = policy.cleanup_plan([dict(r) for r in rows], now, pending_candidates=pending)
     by = {str(r["id"]): r for r in rows}
     for i in ids:

@@ -346,7 +346,15 @@ def cmd_retention_cleanup(a: argparse.Namespace) -> int:
 
     now = datetime.fromisoformat(a.now.replace("Z", "+00:00")) if a.now else datetime.now(UTC)
     with tx(dsn()) as conn:
-        return out(testcenter.retention_cleanup(conn, store_root(), now, "admin:retention-cleanup"))
+        return out(testcenter.retention_cleanup(conn, store_root(), now, "admin:retention-cleanup", a.project_id))
+
+
+def cmd_set_evidence_quota(a: argparse.Namespace) -> int:
+    with tx(dsn()) as conn:
+        n = conn.execute("update engine.projects set evidence_quota_bytes = %s where id = %s", [a.bytes, a.project_id]).rowcount
+        conn.execute("insert into engine.audit (actor, action, object, result) values (%s,%s,%s,%s)",
+                     ["admin:set-evidence-quota", "evidence.quota", f"project:{a.project_id}", str(a.bytes)])
+    return out({"project_id": a.project_id, "updated": n, "evidence_quota_bytes": a.bytes})
 
 
 def cmd_evidence_hold(a: argparse.Namespace) -> int:
@@ -447,6 +455,7 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_import_catalog)
     s = sub.add_parser("retention-cleanup")  # ADR-0016 §8
     s.add_argument("--now", help="ISO time (test clock); default: now")
+    s.add_argument("--project-id", help="only evidence of runs linked to this project")
     s.set_defaults(fn=cmd_retention_cleanup)
     s = sub.add_parser("rerun-claim")
     s.set_defaults(fn=cmd_rerun_claim)
@@ -456,6 +465,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--run-id")
     s.add_argument("--detail")
     s.set_defaults(fn=cmd_rerun_finish)
+    s = sub.add_parser("set-evidence-quota")  # ADR-0016 §7
+    s.add_argument("--project-id", required=True)
+    s.add_argument("--bytes", required=True, type=int)
+    s.set_defaults(fn=cmd_set_evidence_quota)
     s = sub.add_parser("evidence-hold")  # legal/release hold: never deleted by retention
     s.add_argument("--run-id", required=True)
     s.add_argument("--release", action="store_true")
