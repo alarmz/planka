@@ -285,3 +285,30 @@ def test_bundle_b64_round_trip_helper():
         gl().b64decode_bounded(base64.b64encode(raw).decode(), 2)
     with pytest.raises(gl().Rejected):
         gl().b64decode_bounded("***", 100)
+
+
+# ------------------------------------------------------------------ E7 (internal review): git merged, DB commit lost
+def test_contains_reports_whether_main_already_holds_a_commit(tmp_path: Path, repo: Path):
+    base = gl().head(repo)
+    head, data = work(tmp_path, repo, base, {"a.txt": "1\n"})
+    imp(repo, data, base, head)
+    c = gl().make_candidate(repo, "T", head)
+    assert gl().contains(repo, c["candidate_sha"]) is False
+    gl().merge(repo, c["candidate_sha"], c["target_sha"], c["tree"])
+    assert gl().contains(repo, c["candidate_sha"]) is True
+
+
+def test_merge_replay_after_another_merge_landed_on_top_is_already_merged_not_target_moved(tmp_path: Path, repo: Path):
+    """Task 1 merged in git but its DB commit was lost; task 2 then merged on top. Replaying task 1 must not rebuild it."""
+    base = gl().head(repo)
+    h1, d1 = work(tmp_path, repo, base, {"a.txt": "1\n"}, "w1")
+    h2, d2 = work(tmp_path, repo, base, {"b.txt": "2\n"}, "w2")
+    imp(repo, d1, base, h1, task_id="T1", attempt_id="A1")
+    imp(repo, d2, base, h2, task_id="T2", attempt_id="A2")
+    c1 = gl().make_candidate(repo, "T1", h1)
+    gl().merge(repo, c1["candidate_sha"], c1["target_sha"], c1["tree"])
+    c2 = gl().make_candidate(repo, "T2", h2)
+    gl().merge(repo, c2["candidate_sha"], c2["target_sha"], c2["tree"])
+    m = gl().merge(repo, c1["candidate_sha"], c1["target_sha"], c1["tree"])
+    assert m["already_merged"] is True and m["merged_sha"] == c1["candidate_sha"] and m["target_before"] == base
+    assert gl().head(repo) == c2["candidate_sha"], "a replay never moves main"
