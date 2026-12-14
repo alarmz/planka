@@ -79,3 +79,11 @@ h3.first { margin-top: 0; }
 .chip.secret { background: #fde2e1; color: #8a1c13; }
 .composer { display: flex; flex-direction: column; gap: 8px; }
 .rev-approved { background: #e3f4ea; color: var(--ok); } .rev-superseded { background: #eceff3; color: #555; }
+/* Test & Evidence Center (S5) */
+.run-FLAKY, .run-EVIDENCE_INCOMPLETE, .run-INFRA_ERROR { background: #fbe9e7; color: var(--bad); }
+.run-NOT_RUN, .run-SKIPPED { background: #eef1f6; color: var(--muted); }
+.filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.uncovered { columns: 3; font-size: 13px; }
+.evidence-case video { max-width: 100%; background: #000; }
+.shots { display: flex; flex-wrap: wrap; gap: 6px; }
+.shots img { border: 1px solid #dde2ea; }
