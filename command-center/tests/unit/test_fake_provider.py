@@ -129,3 +129,56 @@ def test_stage_scenarios_emit_a_structured_verdict_message(scenario, verdict, di
             texts.append(o["item"]["text"])
     verdicts = [json.loads(t)["cc_verdict"] for t in texts if t.startswith("{")]
     assert verdicts == [verdict]
+
+
+# ------------------------------------------------------------------ ADR-0013 §1: work in a real git workspace
+def _git(*args: str, cwd: Path) -> str:
+    env = {"PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "HOME": "/nonexistent",
+           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x.invalid", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@x.invalid"}
+    return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _ws(tmp_path: Path) -> Path:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    _git("init", "-q", "-b", "main", cwd=ws)
+    (ws / "README.md").write_text("seed\n")
+    _git("add", "-A", cwd=ws)
+    _git("commit", "-q", "-m", "seed", cwd=ws)
+    return ws
+
+
+def run_in(ws: Path, scenario: str, dialect: str = "claude") -> subprocess.CompletedProcess[str]:
+    return subprocess.run([sys.executable, str(FAKE), "--scenario", scenario, "--dialect", dialect], capture_output=True, text=True,
+                          timeout=20, check=False, cwd=ws, env={"PATH": os.environ["PATH"]})
+
+
+@pytest.mark.parametrize("scenario", ["success", "malformed_then_success", "long_task"])
+def test_dev_scenarios_change_a_git_workspace(tmp_path, scenario):
+    ws = _ws(tmp_path)
+    assert run_in(ws, scenario).returncode == 0
+    changed = _git("status", "--porcelain", cwd=ws).splitlines()
+    assert changed and all(".cc/" not in c and "README.md" not in c for c in changed), changed
+
+
+def test_dev_scenarios_leave_a_non_git_directory_alone(tmp_path):
+    assert run_in(tmp_path, "success").returncode == 0
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(("scenario", "path"), [("smoke_break", "README.md"), ("protected_change", ".cc/smoke.json")])
+def test_fault_scenarios_touch_the_named_path(tmp_path, scenario, path):
+    ws = _ws(tmp_path)
+    assert run_in(ws, scenario).returncode == 0
+    assert path in _git("status", "--porcelain", cwd=ws)
+
+
+@pytest.mark.parametrize("scenario", ["review_accept", "validate_pass"])
+def test_stage_verdict_names_the_checked_out_candidate(tmp_path, scenario):
+    ws = _ws(tmp_path)
+    head = _git("rev-parse", "HEAD", cwd=ws)
+    p = run_in(ws, scenario)
+    texts = [json.loads(ln)["message"]["content"][0]["text"] for ln in p.stdout.splitlines() if json.loads(ln).get("type") == "assistant"]
+    v = [json.loads(t) for t in texts if t.startswith("{")]
+    assert v and v[0]["candidate_sha"] == head
+    assert _git("status", "--porcelain", cwd=ws) == ""  # a stage never changes the workspace

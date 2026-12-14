@@ -6,7 +6,9 @@ import { request as pwRequest } from '@playwright/test';
 import { test, expect, checkpoint } from '../support/fixtures';
 import { dbq, engineLogin, engineUrl, pollUntil, seedBoard, webLogin } from '../support/s1';
 import { command, heldTask, readyTask, tmpDir } from '../support/s2';
-import { approveMerge, approvedDag, dashboard, dbStateCounts, grant, startPipeline, stopPipeline, type Pipeline, type Proposal } from '../support/s3';
+import {
+  approveMerge, approvedDag, dashboard, dbStateCounts, grant, repoBind, startPipeline, stopPipeline, type Pipeline, type Proposal,
+} from '../support/s3';
 
 const FAMILY: Proposal = { tasks: [
   { key: 'P', title: '里程碑（父）', capability: 'dev', priority: 2, requirement_ids: ['REQ-M'], depends_on: [] },
@@ -34,6 +36,7 @@ test('P3-006 | 跨專案 Global View', {
   const p2 = await seedBoard(request, `${label}-2`);
   const p3 = await seedBoard(request, `${label}-empty`);
   for (const p of [p1, p2, p3]) grant('owner', p.projectId);
+  repoBind(p1.projectId); // A goes to DONE: a real merge needs the project's repository (ADR-0013 §1)
   const op = await engineLogin(request, 'operator');
   const ownerCtx = await pwRequest.newContext();
   const owner = await engineLogin(ownerCtx, 'owner');

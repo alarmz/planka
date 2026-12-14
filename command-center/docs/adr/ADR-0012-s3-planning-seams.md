@@ -60,6 +60,8 @@
 - UI：`/projects/{id}/graph` 以 SVG 分層繪製，並提供鍵盤可用的表格替代；節點可點入任務頁。
 
 ## 5. DONE 的 fake profile 管線（P3-004 的「驗收 A」）— Q-S3-01
+> **已被 ADR-0013 取代（2026-12-14）**：下面第 5 點的 no-repo adapter 與文末「不能取消」的已知限制偏離 SPEC §5，
+> 改為 local Git broker 的真 merge + post-merge smoke，並開放審查/驗證/MERGE_PENDING 的取消。第 1–4 點的 review/validation 流程仍有效。
 SPEC §5：DONE 需要 review → validation → MERGE_PENDING → protected merge。S3 沒有 GitLab（D-02 未決，屬 S4），所以 fake profile 的路徑定為：
 1. dev attempt 成功（runner finish exit 0 + 有 result）→ REVIEW_QUEUED。
 2. **review stage**：scheduler 把 REVIEW_QUEUED 派給 capability `review` 的 agent，且必須 ≠ 該 task 任何 dev attempt 的 agent（不可自審）→ REVIEWING。

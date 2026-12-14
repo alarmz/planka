@@ -1,7 +1,7 @@
 """RED: cc_engine.domain.state_machine (W1, ADR-0010 §6). Pins the full allowed transition set of SPEC §5.
 
 The set below is the reviewed draft: SPEC §5 diagram + its table (cancel/recovery/attention/failed paths) + ADR-0010 §3
-(WAIT_APPROVAL -> HOLD). Changing it requires an ADR update, never an edit to make an implementation pass."""
+(WAIT_APPROVAL -> HOLD) + ADR-0013 §2 (stage cancel). Changing it requires an ADR update, never an edit to make an implementation pass."""
 from __future__ import annotations
 
 import itertools
@@ -37,7 +37,13 @@ TABLE = {
     *((s, "CANCELED") for s in ("DRAFT", "WAIT_APPROVAL", "BLOCKED", "READY", "HOLD")),  # cancel before any execution
 }
 ADR_0010 = {("WAIT_APPROVAL", "HOLD")}
-EXPECTED = DIAGRAM | TABLE | ADR_0010
+# ADR-0013 §2: SPEC §1/§4/§5 require stopping work in every execution stage (the diagram is only the main path)
+ADR_0013 = {
+    ("REVIEWING", "CANCEL_REQUESTED"), ("VALIDATING", "CANCEL_REQUESTED"),       # a review/validation process is running
+    ("REVIEW_QUEUED", "CANCELED"), ("VALIDATION_QUEUED", "CANCELED"),           # nothing runs: cancel at once
+    ("MERGE_PENDING", "CANCELED"),                                              # not merged yet; the merge approval is canceled
+}
+EXPECTED = DIAGRAM | TABLE | ADR_0010 | ADR_0013
 
 
 def sm():  # imported lazily so every test fails individually (RED) with ModuleNotFoundError until W1 lands

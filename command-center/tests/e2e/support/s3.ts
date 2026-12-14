@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
-import { brief, dbq, EngineApi, engineAdmin, engineUrl, pollUntil, ROOT, s1Env, Task } from './s1';
+import { brief, dbq, EngineApi, engineAdmin, engineUrl, pollUntil, ROOT, runScript, s1Env, Task } from './s1';
 import { registerFleetAgent, startFleetRunner, stopFleetRunner, type FleetAgent } from './s2';
 
 export type ProjectRole = 'owner' | 'operator' | 'viewer';
@@ -92,7 +92,13 @@ export async function setDeps(api: EngineApi, taskId: string, prerequisiteIds: s
 export type Graph = { nodes: Task[]; edges: { task_id: string; prerequisite_id: string }[]; critical_path: string[] };
 export const graph = (api: EngineApi, projectId: string) => api.ok<Graph>(`/projects/${projectId}/graph`);
 
-// ---------------------------------------------------------------- fake-profile DONE pipeline (ADR-0012 §5, Q-S3-01)
+// ---------------------------------------------------------------- DONE pipeline with a real merge (ADR-0012 §5, ADR-0013 §1)
+/** Bind the project to its local bare repo (the Engine is the broker and only writer; SPEC §7). */
+export const repoBind = (projectId: string) => engineAdmin('repo-bind', '--project-id', projectId);
+/** Read-only git inside the Engine container, independent of the Engine API (scripts/git-inspect.sh). */
+export const gitInspect = (projectId: string, ...args: string[]) => runScript('git-inspect.sh', [projectId, ...args], 60_000).trim();
+export const mainSha = (projectId: string) => gitInspect(projectId, 'rev-parse', 'refs/heads/main');
+
 export type Pipeline = { dev: FleetAgent; reviewer: FleetAgent; validator: FleetAgent };
 export function startPipeline(dir: string, projectIds: string[]): Pipeline {
   const p = {
@@ -110,17 +116,39 @@ export function stopPipeline(p: Pipeline | undefined) {
   for (const a of [p.dev, p.reviewer, p.validator]) stopFleetRunner(a);
 }
 
-/** Wait for MERGE_PENDING, then the owner approves the merge approval bound to that exact review/validation result. */
+export type MergeResult = { repo: string; merged: boolean; target_before: string; merged_sha: string; tree: string;
+  smoke: { status: string; checks: { name: string; ok: boolean }[] } };
+
+/** Wait for MERGE_PENDING, the owner approves the merge bound to that exact candidate, and DONE must be a REAL merge:
+ *  main (read from the repo itself) is the validated candidate, its tree is the validated tree, post-merge smoke passed. */
 export async function approveMerge(owner: EngineApi, taskId: string, timeoutMs = 120_000) {
   const t = await pollUntil(() => owner.task(taskId), (x) => x.state === 'MERGE_PENDING' || x.state === 'NEEDS_ATTENTION',
     { timeoutMs, message: `task ${taskId} reached MERGE_PENDING through review + validation` });
   expect(t.state, `task ${taskId} state before merge`).toBe('MERGE_PENDING');
+  const cand = t as unknown as { candidate_sha: string; target_sha: string; candidate_tree: string; project_id: string };
+  expect(cand.candidate_sha, 'MERGE_PENDING carries the validated candidate').toMatch(/^[0-9a-f]{40}$/);
+  expect(mainSha(cand.project_id), 'nothing merged before the owner approves').toBe(cand.target_sha);
   const apprId = String(t.merge_approval_id ?? '');
   expect(apprId, 'merge approval exists').toMatch(/^[0-9a-f-]{36}$/);
   const appr = await owner.ok<{ digest: string; version: number }>(`/approvals/${apprId}`);
   const r = await owner.post(`/approvals/${apprId}/decision`, { decision: 'approve', digest: appr.digest, expected_version: appr.version });
   expect(r.status, `merge approval HTTP ${r.status} ${brief(r.body)}`).toBe(200);
-  return pollUntil(() => owner.task(taskId), (x) => x.state === 'DONE', { timeoutMs: 30_000, message: `task ${taskId} DONE` });
+  const done = await pollUntil(() => owner.task(taskId), (x) => x.state === 'DONE', { timeoutMs: 30_000, message: `task ${taskId} DONE` });
+  expectRealMerge(cand.project_id, done.merge_result as MergeResult, cand);
+  return done;
+}
+
+export function expectRealMerge(projectId: string, m: MergeResult, cand: { candidate_sha: string; target_sha: string; candidate_tree: string }) {
+  expect(m.repo, 'merged into the bound repository').toBe('local');
+  expect(m.merged, 'merge_result says merged').toBe(true);
+  expect(m.merged_sha, 'merged commit is the validated candidate').toBe(cand.candidate_sha);
+  expect(m.target_before, 'merged onto the validated target').toBe(cand.target_sha);
+  expect(m.smoke.status, `post-merge smoke ${JSON.stringify(m.smoke)}`).toBe('pass');
+  const main = mainSha(projectId);
+  expect(main, 'repo main (read from git, not the API) is the merged candidate').toBe(cand.candidate_sha);
+  expect(gitInspect(projectId, 'rev-parse', 'refs/heads/main^{tree}'), 'main tree == validated tree').toBe(cand.candidate_tree);
+  expect(gitInspect(projectId, 'rev-list', '--first-parent', 'refs/heads/main').split('\n'), 'history kept: target still in main')
+    .toContain(cand.target_sha);
 }
 
 // ---------------------------------------------------------------- events / dashboard (ADR-0012 §6, §7)

@@ -2,11 +2,15 @@
 // Given A→B→C，B/C ready request
 // When 驗收 A、觀察 B，再驗收 B
 // Then 前置未 Done 不派工；有效 Done 後正確解除
+// ADR-0013 §1: 「有效 Done」= SPEC §5 DONE: protected merge of the validated candidate, read back from git, post-merge smoke PASS.
 import { request as pwRequest } from '@playwright/test';
 import { test, expect, checkpoint } from '../support/fixtures';
 import { brief, dbq, engineLogin, engineUrl, observeFor, pollUntil, seedBoard, taskPageUrl, webLogin } from '../support/s1';
 import { attemptsOf, command, tmpDir } from '../support/s2';
-import { approveMerge, approvedDag, graph, grant, proposalFixture, startPipeline, stopPipeline, type Pipeline } from '../support/s3';
+import {
+  approveMerge, approvedDag, expectRealMerge, graph, grant, mainSha, proposalFixture, repoBind, startPipeline, stopPipeline,
+  type MergeResult, type Pipeline,
+} from '../support/s3';
 
 test('P3-004 | 依賴阻塞與解除', {
   annotation: [{ type: 'case_id', description: 'P3-004' }, { type: 'requirement_id', description: 'FR-P3-004' }],
@@ -15,6 +19,7 @@ test('P3-004 | 依賴阻塞與解除', {
   const label = `P3-004-${Date.now()}`;
   const seeded = await seedBoard(request, label);
   grant('owner', seeded.projectId);
+  repoBind(seeded.projectId);
   const op = await engineLogin(request, 'operator');
   const ownerCtx = await pwRequest.newContext();
   const owner = await engineLogin(ownerCtx, 'owner');
@@ -46,7 +51,10 @@ test('P3-004 | 依賴阻塞與解除', {
     const held = await observeFor(() => op.task(B.id), (t) => t.state === 'BLOCKED',
       { durationMs: 20_000, intervalMs: 2_000, message: 'B stays BLOCKED while A is in progress' });
     expect(held.state).toBe('BLOCKED');
-    await pollUntil(() => op.task(A.id), (t) => t.state === 'MERGE_PENDING', { timeoutMs: 150_000, message: 'A reached MERGE_PENDING' });
+    const aPending = await pollUntil(() => op.task(A.id), (t) => t.state === 'MERGE_PENDING', { timeoutMs: 150_000, message: 'A reached MERGE_PENDING' });
+    const aCand = aPending as unknown as { candidate_sha: string; target_sha: string; candidate_tree: string };
+    expect(aCand.candidate_sha, 'A has a validated candidate').toMatch(/^[0-9a-f]{40}$/);
+    expect(mainSha(seeded.projectId), 'A not merged before the owner approves').toBe(aCand.target_sha);
     expect(attemptsOf(B.id), 'B never dispatched before A is DONE').toHaveLength(0);
     const aAtt = dbq<{ stage_kind: string; agent_id: string }>(
       'select stage_kind, agent_id::text from engine.attempts where task_id = $1 order by seq', [A.id]);
@@ -59,13 +67,20 @@ test('P3-004 | 依賴阻塞與解除', {
     await ownerPage.goto(taskPageUrl(seeded.projectId, A.id));
     await ownerPage.getByTestId('merge-approve').click();
     await expect(ownerPage.getByTestId('task-state')).toHaveAttribute('data-state', 'DONE', { timeout: 30_000 });
-    await expect(ownerPage.getByTestId('merge-result')).toHaveAttribute('data-repo', 'none');
-    await checkpoint(ownerPage, info, '02-a-done-no-repo-merge');
+    await expect(ownerPage.getByTestId('merge-result')).toHaveAttribute('data-repo', 'local');
+    await expect(ownerPage.getByTestId('merge-result')).toHaveAttribute('data-merged-sha', aCand.candidate_sha);
+    await expect(ownerPage.getByTestId('merge-result')).toHaveAttribute('data-smoke', 'pass');
+    expectRealMerge(seeded.projectId, (await op.task(A.id)).merge_result as MergeResult, aCand);
+    await checkpoint(ownerPage, info, '02-a-done-merged');
     await ownerPage.close();
     const bRel = await pollUntil(() => op.task(B.id), (t) => !['BLOCKED'].includes(t.state),
       { timeoutMs: 30_000, message: 'B unblocked after A DONE' });
     expect(['READY', 'LEASED', 'RUNNING', 'REVIEW_QUEUED', 'REVIEWING']).toContain(bRel.state);
     expect((await op.task(C.id)).state, 'C still waits for B').toBe('BLOCKED');
+    const bDev = await pollUntil(async () => dbq<{ base_sha: string | null }>(
+      "select base_sha from engine.attempts where task_id = $1 and stage_kind = 'dev' order by seq limit 1", [B.id]),
+    (r) => r.length === 1, { timeoutMs: 30_000, message: 'B dev attempt created' });
+    expect(bDev[0].base_sha, 'B is built on main after A was merged').toBe(aCand.candidate_sha);
     await page.goto(`${engineUrl()}/projects/${seeded.projectId}/graph`);
     await expect(page.locator(`[data-testid=graph-node][data-task-id="${A.id}"]`)).toHaveAttribute('data-state', 'DONE');
     await expect(page.locator(`[data-testid=graph-node][data-task-id="${C.id}"]`)).toHaveAttribute('data-blocked-by', B.id);
