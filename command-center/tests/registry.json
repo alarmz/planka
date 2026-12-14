@@ -639,6 +639,20 @@
       "test_nodes": [
         "test_E5_009_quota_warns_at_80_and_95_keeps_required_evidence"
       ]
+    },
+    {
+      "case_id": "E5-006",
+      "requirement_id": "FR-E5-006",
+      "executable_path": "tests/e2e/s5/E5-006.spec.ts",
+      "title": "E5-006 | RED/GREEN/fix 追溯",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "E5-006 | RED/GREEN/fix 追溯"
+      ]
     }
   ]
 }
