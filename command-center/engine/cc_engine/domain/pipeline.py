@@ -55,6 +55,11 @@ def stage_finished(conn: Conn, t: dict[str, Any], att: dict[str, Any], state: st
     if verdict == "fail":
         _back_to_dev(conn, t, "test_failure", actor, cid)
         return
+    if gitflow.is_gitlab(conn, t["project_id"]):   # ADR-0018 §4 (G4-004): a failed candidate pipeline is a test failure too
+        from cc_engine.domain import gitlab_flow
+        if gitlab_flow.ci_failed(conn, t):
+            _back_to_dev(conn, t, "ci_failure", actor, cid)
+            return
     new = service.transition(conn, t, "MERGE_PENDING", actor, cid, "validation passed")
     a = must(conn.execute("""insert into engine.approvals (project_id, task_id, subject, digest, policy_version)
                              values (%s,%s,%s,%s,%s) returning id""",
@@ -81,10 +86,11 @@ def decide_merge(conn: Conn, user: dict[str, Any], a: dict[str, Any], key: str, 
     if body["digest"] != a["digest"] or a["digest"] != merge_digest(conn, t):
         raise conflict("digest_mismatch", "the approval no longer matches the reviewed and validated candidate")
     actor = f"user:{user['username']} (role {role})"
+    status = 200
     if body["decision"] != "approve":
         gitflow.refuse_if_merged(conn, t, "reject")
     if body["decision"] == "approve":
-        status, err = gitflow.merge(conn, t, a, actor, cid)  # 409 no_repository is raised (nothing changes)
+        status, err = gitflow.merge(conn, t, a, actor, cid)  # 409 no_repository raised; 202 = GitLab merge queued (ADR-0018)
         if err is not None:  # target moved: approval superseded, new candidate queued for validation (committed)
             service.remember(conn, f"approval:{a['id']}", key, digest, status, err)
             service.audit(conn, actor, "merge.approve", f"task:{t['id']}", err["code"], cid)
@@ -94,6 +100,6 @@ def decide_merge(conn: Conn, user: dict[str, Any], a: dict[str, Any], key: str, 
     if body["decision"] != "approve":
         service.transition(conn, t, "NEEDS_ATTENTION", actor, cid, "merge rejected")
     resp = service.approval_json(new)
-    service.remember(conn, f"approval:{a['id']}", key, digest, 200, resp)
-    service.audit(conn, actor, f"merge.{body['decision']}", f"task:{t['id']}", "local", cid)
-    return 200, resp
+    service.remember(conn, f"approval:{a['id']}", key, digest, status, resp)
+    service.audit(conn, actor, f"merge.{body['decision']}", f"task:{t['id']}", "queued" if status == 202 else "local", cid)
+    return status, resp

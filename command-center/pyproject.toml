@@ -24,6 +24,7 @@ engine = [  # Engine runtime (SPEC §2: FastAPI + Engine PostgreSQL + Alembic); 
     "psycopg[binary]==3.2.13",
     "sqlalchemy==2.0.59",
     "uvicorn==0.37.0",
+    "httpx==0.29.0",   # ADR-0018: GitLab API client of the Git broker
 ]
 
 [tool.uv]

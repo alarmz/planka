@@ -1,0 +1,25 @@
+# ADR-0018 §1/§4: overlay for the S1 compose. The Engine joins the sandbox GitLab network and gets the broker's
+# credentials (the Engine is the only holder; runners never see them) and the test CA. scripts/lib.sh adds this file only
+# while the ccs4-sandbox network exists, so the ccs1 stack keeps starting without the sandbox GitLab.
+services:
+  engine:
+    networks:
+      default: {}
+      sandbox:
+        aliases: [cc-engine-ccs1]
+    environment:
+      - CC_GITLAB_INTERNAL_URL=${CC_GITLAB_INTERNAL_URL:?run scripts/gitlab-up.sh}
+      - CC_GITLAB_PUBLIC_URL=https://127.0.0.1:${CC_GITLAB_PORT:-47343}
+      - CC_GITLAB_PROJECT_ID=${CC_GITLAB_PROJECT_ID:?run scripts/gitlab-up.sh}
+      - CC_GITLAB_PROJECT_PATH=cc-sandbox/app
+      - CC_GITLAB_BROKER_TOKEN=${CC_GITLAB_BROKER_TOKEN:?run scripts/gitlab-up.sh}
+      - CC_GITLAB_WEBHOOK_TOKEN=${CC_GITLAB_WEBHOOK_TOKEN:?run scripts/gitlab-up.sh}
+      - CC_GITLAB_CA_FILE=/run/cc/gitlab-ca.crt
+      - CC_GITLAB_ALLOWED_HOSTS=gitlab.ccs4.test
+    volumes:
+      - ${CC_GITLAB_CA_FILE:?run scripts/gitlab-up.sh}:/run/cc/gitlab-ca.crt:ro
+
+networks:
+  sandbox:
+    external: true
+    name: ${CC_GITLAB_STACK:-ccs4}-sandbox

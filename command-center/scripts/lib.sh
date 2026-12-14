@@ -34,7 +34,17 @@ guard_not_production() {
   case "$CC_PLANKA_PORT" in 47[0-9][0-9][0-9]) ;; *) echo "port $CC_PLANKA_PORT outside reserved test range 47000-47999" >&2; exit 3;; esac
 }
 load_env() { [ -f "$ENV_FILE" ] || { echo "missing $ENV_FILE; run scripts/env-up.sh" >&2; exit 2; }; set -a; . "$ENV_FILE"; set +a; }
-dc() { docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"; }
+# ADR-0018: the ccs1 Engine joins the sandbox GitLab (overlay + its env) only while that sandbox's network exists.
+gitlab_overlay() {
+  [ "$_deploy" = s1 ] && [ "$_lc" != trial ] && [ -f "$STATE_DIR/gitlab.env" ] && docker network inspect ccs4-sandbox >/dev/null 2>&1
+}
+dc() {
+  if gitlab_overlay; then
+    docker compose -f "$COMPOSE_FILE" -f "$CC_ROOT/deploy/s4/engine-gitlab.yml" --env-file "$ENV_FILE" --env-file "$STATE_DIR/gitlab.env" "$@"
+  else
+    docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"
+  fi
+}
 wait_healthy() {
   local deadline=$(( $(date +%s) + ${1:-180} ))
   until curl -fsS -o /dev/null "http://127.0.0.1:$CC_PLANKA_PORT/" ; do

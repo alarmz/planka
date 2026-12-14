@@ -140,7 +140,7 @@ class Attempt:
         self.raw.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         env = claim["envelope"]
         self.stage = env.get("stage_kind", "dev")
-        self.repo = str(env.get("allowed_repo", "")).startswith("local/")
+        self.repo = str(env.get("allowed_repo", "")).startswith(("local/", "gitlab/"))  # ADR-0013 §1, ADR-0018 §4
         self.base_sha = env.get("base_sha")
         self.candidate_sha = env.get("candidate_sha")
         self.ws = Path(args.raw_dir) / "ws" / self.id

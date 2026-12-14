@@ -10,7 +10,7 @@ from collections.abc import Callable
 from cc_engine.adapters.planka.sync import PlankaSync
 from cc_engine.config import Settings
 from cc_engine.db.conn import tx
-from cc_engine.domain import events, gitflow, runner_gateway
+from cc_engine.domain import events, gitflow, gitlab_flow, runner_gateway
 from cc_engine.scheduler import claim
 
 log = logging.getLogger("cc_engine.workers")
@@ -55,7 +55,10 @@ def start(settings: Settings, sync: PlankaSync) -> threading.Event:
         with tx(settings.db_dsn) as conn:
             events.sequence(conn)
 
-    loops = [("event-sequencer", 0.2, sequencer, None),
+    def gitlab() -> None:  # ADR-0018 §4: network to GitLab only here, never under a DB lock
+        gitlab_flow.work(settings.db_dsn, gitflow.git_root())
+
+    loops = [("event-sequencer", 0.2, sequencer, None), ("gitlab", 2.0, gitlab, None),
              ("planka-drain", 0.5, drain, None), ("reconcile", settings.reconcile_every_s, sync.reconcile, sync.mark_error),
              ("lease-sweeper", 2.0, sweep, None)]
     for name, every, fn, on_err in loops:

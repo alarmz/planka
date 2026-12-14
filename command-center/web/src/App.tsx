@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from
 import { api, ApiError, post, put, type Agent, type Approval, type Attempt, type Attention, type Dashboard, type Project, type Sync, type Task,
   type TestRun } from './api';
 import { canWrite, Denied, fmt, STATE_LABEL, usePoll } from './common';
+import { GitPanel } from './git';
 import { GraphPage } from './graph';
 import { AttentionTable, Overview } from './overview';
 import { SpecsPage, SpecStudio } from './specs';
@@ -212,6 +213,7 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
             <span data-testid="retry-at" data-at={t.not_before}>{fmt(t.not_before)}</span></div>}
         </div>
       </div>
+      <GitPanel taskId={taskId} role={role} />
       <h3>執行紀錄</h3>
       <table className="card table">
         <thead><tr><th>#</th><th>階段</th><th>狀態</th><th>Agent</th><th>Epoch</th><th>結束碼</th><th>失敗分類</th><th>開始</th><th>結束</th></tr></thead>

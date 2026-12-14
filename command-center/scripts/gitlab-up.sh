@@ -38,6 +38,7 @@ if [ ! -f "$ENV_FILE" ]; then
     echo "CC_GITLAB_CA_FILE=$TLS/ca.crt"
     echo "CC_GITLAB_ROOT_PASSWORD=$(openssl rand -hex 16)Aa1!"; } > "$ENV_FILE"
 fi
+grep -q '^CC_GITLAB_WEBHOOK_TOKEN=' "$ENV_FILE" || echo "CC_GITLAB_WEBHOOK_TOKEN=$(openssl rand -hex 24)" >> "$ENV_FILE"
 set -a; . "$ENV_FILE"; set +a
 
 # 3. GitLab first (first boot takes minutes), then bootstrap, then the runner
@@ -61,11 +62,20 @@ done
 set -a; . "$ENV_FILE"; set +a
 P="$CC_GITLAB_PROJECT_ID"
 
-# 4. Seed main once (root, via the commits API: no git client config involved), then protect it
-if ! api GET "/projects/$P/repository/branches/main" >/dev/null 2>&1; then
-  actions="$(cd "$CC_ROOT/deploy/s4/seed" && find . -type f | sort | sed 's|^\./||' | while read -r f; do
-    jq -n --arg p "$f" --rawfile c "$f" '{action:"create", file_path:$p, content:$c}'; done | jq -s .)"
-  jq -n --argjson a "$actions" '{branch:"main", commit_message:"seed: sandbox repository (ADR-0018)", actions:$a}' |
+# 4. Seed main (root, via the commits API: no git client config involved): create it, or bring seed files that differ up to
+#    date with one new commit (never a rewrite), then protect it
+has_main=0; api GET "/projects/$P/repository/branches/main" >/dev/null 2>&1 && has_main=1
+actions="$(cd "$CC_ROOT/deploy/s4/seed" && find . -type f | sort | sed 's|^\./||' | while read -r f; do
+  if [ "$has_main" = 1 ]; then
+    enc="$(jq -rn --arg p "$f" '$p|@uri')"
+    if cur="$(api GET "/projects/$P/repository/files/$enc/raw?ref=main" 2>/dev/null)"; then
+      [ "$cur" = "$(cat "$f")" ] && continue; act=update
+    else act=create; fi
+  else act=create; fi
+  jq -n --arg p "$f" --arg a "$act" --rawfile c "$f" '{action:$a, file_path:$p, content:$c}'; done | jq -s .)"
+if [ "$(jq length <<<"$actions")" != 0 ]; then
+  msg="seed: sandbox repository (ADR-0018)"; [ "$has_main" = 1 ] && msg="seed: update sandbox seed files (ADR-0018)"
+  jq -n --argjson a "$actions" --arg m "$msg" '{branch:"main", commit_message:$m, actions:$a}' |
     api POST "/projects/$P/repository/commits" -H 'Content-Type: application/json' -d @- >/dev/null
 fi
 api DELETE "/projects/$P/protected_branches/main" >/dev/null 2>&1 || true
@@ -80,4 +90,9 @@ if ! "${COMPOSE[@]}" exec -T runner sh -c 'grep -q "^\[\[runners\]\]" /etc/gitla
     --token "$rtoken" --executor shell --tls-ca-file /etc/gitlab-runner/certs/ca.crt --name ccs4-shell >/dev/null 2>&1
   unset rtoken
 fi
+# 6. Project webhook to the ccs1 Engine (pipeline events only; secret token; the Engine joins ccs4-sandbox as cc-engine-ccs1)
+hook_url="http://cc-engine-ccs1:8000/api/v1/integrations/gitlab/webhook"
+for id in $(api GET "/projects/$P/hooks" | jq -r --arg u "$hook_url" '.[] | select(.url == $u) | .id'); do api DELETE "/projects/$P/hooks/$id" >/dev/null; done
+api POST "/projects/$P/hooks" -d url="$hook_url" -d token="$CC_GITLAB_WEBHOOK_TOKEN" -d pipeline_events=true -d push_events=false \
+  -d merge_requests_events=false -d enable_ssl_verification=true >/dev/null
 echo "gitlab ready on $CC_GITLAB_URL (stack $CC_GITLAB_STACK, project id $P; env $ENV_FILE)"

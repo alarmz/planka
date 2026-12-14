@@ -23,9 +23,9 @@ h2 { margin: 4px 0 8px; font-size: 20px; } h3 { margin: 28px 0 8px; font-size: 1
 .pill.big { font-size: 14px; padding: 3px 12px; font-weight: 600; }
 .st-RUNNING, .st-LEASED, .at-running, .at-leased { background: #e6eefc; color: var(--accent); }
 .st-REVIEW_QUEUED, .st-REVIEWING, .st-HOLD, .st-WAIT_APPROVAL { background: #fdf3e1; color: var(--warn); }
-.st-DONE, .at-succeeded, .run-PASS { background: #e3f4ea; color: var(--ok); }
-.st-NEEDS_ATTENTION, .st-FAILED, .at-failed, .run-FAIL, .run-NO-GO { background: #fbe9e7; color: var(--bad); }
-.run-BLOCKED { background: #fdf3e1; color: var(--warn); }
+.st-DONE, .at-succeeded, .run-PASS, .ci-success { background: #e3f4ea; color: var(--ok); }
+.st-NEEDS_ATTENTION, .st-FAILED, .at-failed, .run-FAIL, .run-NO-GO, .ci-failed { background: #fbe9e7; color: var(--bad); }
+.run-BLOCKED, .ci-running, .ci-pending, .ci-created { background: #fdf3e1; color: var(--warn); }
 .sync { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; padding: 3px 10px; border-radius: 999px; background: #eef1f6; }
 .sync .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .sync-live .dot { background: var(--ok); } .sync-stale .dot { background: var(--warn); } .sync-offline .dot { background: var(--bad); }

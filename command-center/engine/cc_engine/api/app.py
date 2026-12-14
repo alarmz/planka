@@ -32,7 +32,7 @@ from cc_engine.adapters.planka.client import Planka
 from cc_engine.adapters.planka.sync import PlankaSync
 from cc_engine.config import Settings, from_env
 from cc_engine.db.conn import Conn, must, tx
-from cc_engine.domain import access, attachments, deps, events, fleet, overview, pipeline, runner_gateway, service, specs, testcenter
+from cc_engine.domain import access, attachments, deps, events, fleet, gitflow, gitlab_flow, overview, pipeline, runner_gateway, service, specs, testcenter
 from cc_engine.domain.canonical import sha256_hex
 from cc_engine.domain.errors import ApiError, conflict, not_found
 from cc_engine.evidence import store as evstore
@@ -324,6 +324,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.status_code = status
         return resp
 
+    # ------------------------------------------------------------ Git broker view / controlled revert (ADR-0018 §4)
+    @app.get(f"{api}/tasks/{{task_id}}/git")
+    def task_git(task_id: str, request: Request) -> JSON_T:
+        with tx(cfg.db_dsn) as conn:
+            t = _task_for(conn, _user(conn, request), task_id)
+            kind = gitflow.binding(conn, t["project_id"])
+            ci = gitlab_flow.ci_status(conn, t) if kind == "gitlab" else None
+            ops = conn.execute("""select op_key, kind, state, tries, last_error, result, created_at, updated_at from engine.git_ops
+                                  where task_id = %s order by seq""", [t["id"]]).fetchall() if kind == "gitlab" else []
+        public = os.environ.get("CC_GITLAB_PUBLIC_URL", "").rstrip("/")
+        path = os.environ.get("CC_GITLAB_PROJECT_PATH", "cc-sandbox/app")
+        mr = t.get("mr_iid")
+        return {"binding": kind, "candidate_sha": t.get("candidate_sha"), "target_sha": t.get("target_sha"),
+                "candidate_ref": t.get("candidate_ref"), "mr_iid": mr,
+                "mr_url": f"{public}/{path}/-/merge_requests/{mr}" if (public and mr) else None,
+                "ci": ({"pipeline_id": ci["pipeline_id"], "status": ci["status"], "source": ci["source"], "candidate_sha": ci["candidate_sha"],
+                        "updated_at": ci["updated_at"].isoformat()} if ci else None),
+                "ops": [{"op_key": o["op_key"], "kind": o["kind"], "state": o["state"], "tries": o["tries"], "last_error": o["last_error"],
+                         "result": o["result"], "created_at": o["created_at"].isoformat(), "updated_at": o["updated_at"].isoformat()} for o in ops],
+                "merge_result": t.get("merge_result")}
+
+    @app.post(f"{api}/tasks/{{task_id}}/git/revert", status_code=202)
+    def task_git_revert(task_id: str, request: Request) -> JSON_T:
+        with tx(cfg.db_dsn) as conn:
+            u = _user(conn, request)
+            t = _task_for(conn, u, task_id, "owner")   # a release decision (SPEC §6.2): owner only
+            t = service.lock_task(conn, t["id"])
+            return gitlab_flow.request_revert(conn, t, f"user:{u['username']} (role owner)", request.state.cid)
+
     @app.get(f"{api}/tasks/{{task_id}}/test-runs")
     def task_runs(task_id: str, request: Request) -> JSON_T:
         with tx(cfg.db_dsn) as conn:
@@ -365,8 +394,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 _grant(conn, u, a["project_id"], "owner")  # SPEC §3.1: the Project Owner approves; never the author (review S2)
                 status, resp = service.decide_approval(conn, a["id"], key, b, f"user:{u['username']}", request.state.cid,
                                                        approver_id=u["id"], approver_role="owner")
-        if status != 200:  # committed state change (merge: target moved → re-validation), reported as an error
+        if status >= 400:  # committed state change (merge: target moved → re-validation), reported as an error
             return err(request, status, resp["code"], resp["message"], resp.get("details"))
+        if status == 202:  # ADR-0018 §4: approve recorded, the GitLab merge is queued for the broker
+            return JSONResponse(resp, status_code=202)
         return resp
 
     # ------------------------------------------------------------ runner gateway
@@ -703,6 +734,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
     # ------------------------------------------------------------ Planka webhook / sync
+    @app.post(f"{api}/integrations/gitlab/webhook", status_code=202)
+    async def gitlab_webhook(request: Request, x_gitlab_token: str | None = Header(None),
+                             x_gitlab_event_uuid: str | None = Header(None)) -> JSON_T:
+        """ADR-0018 §4 (G4-009): secret token compared in constant time; duplicates by event UUID; pipeline status monotonic."""
+        secret = os.environ.get("CC_GITLAB_WEBHOOK_TOKEN", "")
+        if not secret or not hmac.compare_digest((x_gitlab_token or "").encode(), secret.encode()):
+            raise ApiError(401, "unauthenticated", "invalid webhook credentials")
+        raw = await request.body()
+        if len(raw) > 2_000_000:
+            raise _bad("payload too large")
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            raise _bad("payload is not JSON") from None
+        if not isinstance(body, dict):
+            raise _bad("payload must be an object")
+
+        def store() -> JSON_T:
+            with tx(cfg.db_dsn) as conn:
+                return gitlab_flow.webhook(conn, x_gitlab_event_uuid, body)
+
+        return await run_in_threadpool(store)
+
     @app.post(f"{api}/integrations/planka/webhook", status_code=202)
     async def planka_webhook(request: Request, authorization: str | None = Header(None)) -> JSON_T:
         tok = _bearer(authorization) or ""

@@ -1,0 +1,207 @@
+"""ADR-0018 §4: the Engine's GitLab flow end to end against ccs1 (Engine + real runners + fake providers) and ccs4 (GitLab CE
+with a real runner). Needs both stacks; ccs1 must have been started while ccs4 was up (scripts/lib.sh adds the overlay).
+
+G4-001 unique MR/branch by the broker; G4-004 CI fail -> fix -> pass, merge refused until the exact candidate passed;
+G4-006 target race -> new candidate re-validated and re-run through CI; G4-008 approve -> merge read back -> DONE;
+G4-009 duplicate/old webhook never regresses CI state; G4-010 smoke failure -> no DONE, controlled revert."""
+from __future__ import annotations
+
+import subprocess
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+import pytest
+from cc_engine.adapters import git_gitlab
+from cc_testkit.fleet import command, held_task, register, runner_ctl
+from cc_testkit.http import Client
+from cc_testkit.stack import Stack, admin, idem
+
+
+def wait(fn, pred, timeout: float, what: str):  # type: ignore[no-untyped-def]
+    end, last = time.time() + timeout, None
+    while time.time() < end:
+        last = fn()
+        if pred(last):
+            return last
+        time.sleep(2)
+    raise AssertionError(f"timeout: {what}; last={last}")
+
+
+def task_of(c: Client, tid: str) -> dict[str, Any]:
+    out: dict[str, Any] = c.get(f"/api/v1/tasks/{tid}").body
+    return out
+
+
+def git_of(c: Client, tid: str) -> dict[str, Any]:
+    r = c.get(f"/api/v1/tasks/{tid}/git")
+    assert r.status == 200, (r.status, r.body)
+    out: dict[str, Any] = r.body
+    return out
+
+
+def approve(owner: Client, approval_id: str) -> Any:
+    a = owner.get(f"/api/v1/approvals/{approval_id}").body
+    return owner.post(f"/api/v1/approvals/{approval_id}/decision", {"decision": "approve", "digest": a["digest"], "expected_version": a["version"]},
+                      headers={"Idempotency-Key": idem()})
+
+
+def sandbox_runner(action: str) -> None:
+    """Stop/start the sandbox's CI runner: pipelines stay pending while it is stopped (deterministic 'CI not passed yet')."""
+    p = subprocess.run(["docker", action, "ccs4-runner-1"], capture_output=True, text=True, timeout=120, check=False)
+    assert p.returncode == 0, p.stderr[-500:]
+
+
+@pytest.fixture(scope="module")
+def st() -> Stack:
+    return Stack()
+
+
+@pytest.fixture()
+def project(st: Stack) -> str:
+    pid: str = st.seed_board(f"IT-G4-{uuid.uuid4().hex[:6]}")["project_id"]
+    admin("repo-bind", "--project-id", pid, "--kind", "gitlab")
+    admin("grant", "--username", st.env["CC_OWNER_USERNAME"], "--project-id", pid, "--role", "owner")
+    return pid
+
+
+class Fleet:
+    def __init__(self, tmp: Path, project: str, dev_scenario: str) -> None:
+        self.agents = [(register(tmp, "claude-ai01", [project]), dev_scenario, "claude"),
+                       (register(tmp, "codex-ai01", [project], capabilities=("review",)), "review_accept", "codex"),
+                       (register(tmp, "claude-ai02", [project], capabilities=("validation",)), "validate_pass", "claude")]
+
+    def __enter__(self) -> Fleet:
+        for a, scenario, dialect in self.agents:
+            runner_ctl("start", "--agent-id", a["agent_id"], "--token-file", str(a["token_file"]), "--scenario", scenario, "--dialect", dialect)
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        for a, _, _ in self.agents:
+            runner_ctl("stop", "--agent-id", a["agent_id"])
+
+
+def test_g4_ci_fail_fix_pass_then_merge_read_back(tmp_path: Path, st: Stack, project: str, glcfg) -> None:  # type: ignore[no-untyped-def]
+    op, owner = st.engine_as("operator"), st.engine_as("owner")
+    gl = git_gitlab.GitLabClient(glcfg)
+    tid = held_task(op, project, "G4 CI 失敗→修正→通過")["id"]
+    with Fleet(tmp_path, project, "ci_break_once"):
+        assert command(op, tid, "ready").status == 200
+        # first candidate breaks CI: either validation sees the failed pipeline (back to dev) or MERGE_PENDING does (attention)
+        first = wait(lambda: git_of(op, tid), lambda g: g["ci"] is not None and g["ci"]["status"] == "failed", 420, "first pipeline failed")
+        bad_candidate = first["candidate_sha"]
+        t = wait(lambda: task_of(op, tid), lambda x: x["state"] in ("NEEDS_ATTENTION", "READY", "RUNNING", "REVIEW_QUEUED", "REVIEWING",
+                                                                      "VALIDATION_QUEUED", "VALIDATING") and x["candidate_sha"] != bad_candidate
+                 or x["state"] == "NEEDS_ATTENTION", 300, "fix path")
+        if t["state"] == "NEEDS_ATTENTION":
+            assert command(op, tid, "retry").status == 200
+        t = wait(lambda: task_of(op, tid), lambda x: x["state"] == "MERGE_PENDING" and x["candidate_sha"] != bad_candidate, 600, "fixed MERGE_PENDING")
+    g = wait(lambda: git_of(op, tid), lambda x: x["ci"] is not None and x["ci"]["status"] in git_gitlab.FINAL_PIPELINE_STATES, 420, "fixed pipeline")
+    assert g["ci"]["status"] == "success" and g["ci"]["candidate_sha"] == t["candidate_sha"], g["ci"]
+    assert g["mr_iid"] and g["candidate_ref"].startswith(f"cc/candidate/{tid}/")
+    assert all(o["state"] == "done" for o in g["ops"]), g["ops"]
+    # G4-001: one MR per dev attempt, each with its own agent branch; nothing of the agent's ever lands on main by itself
+    assert gl.branch_sha(g["candidate_ref"]) == t["candidate_sha"]
+    main_before = gl.branch_sha("main")
+    r = approve(owner, t["merge_approval_id"])
+    assert r.status == 202, (r.status, r.body)
+    done = wait(lambda: task_of(op, tid), lambda x: x["state"] in ("DONE", "NEEDS_ATTENTION"), 180, "DONE")
+    assert done["state"] == "DONE", done
+    mr = done["merge_result"]
+    assert mr["repo"] == "gitlab" and mr["merged_sha"] == t["candidate_sha"] and mr["target_before"] == main_before
+    assert mr["smoke"]["status"] == "pass"
+    assert gl.branch_sha("main") == t["candidate_sha"], "GitLab main is the validated candidate (read back)"
+
+
+def test_g4_merge_refused_until_the_exact_candidate_passed_ci(tmp_path: Path, st: Stack, project: str) -> None:
+    op, owner = st.engine_as("operator"), st.engine_as("owner")
+    tid = held_task(op, project, "G4 CI 未通過不可合併")["id"]
+    sandbox_runner("stop")
+    try:
+        with Fleet(tmp_path, project, "success"):
+            assert command(op, tid, "ready").status == 200
+            t = wait(lambda: task_of(op, tid), lambda x: x["state"] == "MERGE_PENDING", 420, "MERGE_PENDING")
+        g = wait(lambda: git_of(op, tid), lambda x: x["ci"] is not None, 120, "pipeline known")
+        assert g["ci"]["status"] not in ("success",)
+        r = approve(owner, t["merge_approval_id"])
+        assert r.status == 409 and r.body.get("code") == "ci_not_passed", (r.status, r.body)
+        assert task_of(op, tid)["state"] == "MERGE_PENDING"
+    finally:
+        sandbox_runner("start")
+    wait(lambda: git_of(op, tid), lambda x: x["ci"]["status"] == "success", 420, "pipeline success")
+    r = approve(owner, t["merge_approval_id"])
+    assert r.status == 202, (r.status, r.body)
+    assert wait(lambda: task_of(op, tid), lambda x: x["state"] in ("DONE", "NEEDS_ATTENTION"), 180, "DONE")["state"] == "DONE"
+
+
+def test_g4_target_race_rebuilds_and_revalidates_the_candidate(tmp_path: Path, st: Stack, project: str) -> None:
+    op, owner = st.engine_as("operator"), st.engine_as("owner")
+    a = held_task(op, project, "G4 race A")["id"]
+    b = held_task(op, project, "G4 race B")["id"]
+    with Fleet(tmp_path, project, "success"):
+        assert command(op, a, "ready").status == 200 and command(op, b, "ready").status == 200
+        for tid in (a, b):
+            wait(lambda tid=tid: task_of(op, tid), lambda x: x["state"] == "MERGE_PENDING", 600, f"{tid} MERGE_PENDING")
+            wait(lambda tid=tid: git_of(op, tid), lambda x: x["ci"] is not None and x["ci"]["status"] == "success", 420, f"{tid} CI")
+        ta, tb = task_of(op, a), task_of(op, b)
+        assert tb["target_sha"] == ta["target_sha"]
+        assert approve(owner, ta["merge_approval_id"]).status == 202
+        assert wait(lambda: task_of(op, a), lambda x: x["state"] in ("DONE", "NEEDS_ATTENTION"), 180, "A DONE")["state"] == "DONE"
+        old = tb["candidate_sha"]
+        assert approve(owner, tb["merge_approval_id"]).status == 202   # queued; the broker finds main moved
+        nb = wait(lambda: task_of(op, b), lambda x: x["candidate_sha"] != old, 180, "B retargeted")
+        g = git_of(op, b)
+        assert g["candidate_ref"].endswith("/2"), g["candidate_ref"]
+        nb = wait(lambda: task_of(op, b), lambda x: x["state"] == "MERGE_PENDING" and x["candidate_sha"] != old, 600, "B re-validated")
+    wait(lambda: git_of(op, b), lambda x: x["ci"] is not None and x["ci"]["candidate_sha"] == nb["candidate_sha"] and x["ci"]["status"] == "success",
+         420, "B new candidate CI")
+    assert approve(owner, nb["merge_approval_id"]).status == 202
+    done = wait(lambda: task_of(op, b), lambda x: x["state"] in ("DONE", "NEEDS_ATTENTION"), 180, "B DONE")
+    assert done["state"] == "DONE" and done["merge_result"]["merged_sha"] == nb["candidate_sha"] != old
+
+
+def test_g4_webhook_duplicates_and_old_events_never_regress(tmp_path: Path, st: Stack, project: str, glenv) -> None:  # type: ignore[no-untyped-def]
+    op = st.engine_as("operator")
+    tid = held_task(op, project, "G4 webhook")["id"]
+    with Fleet(tmp_path, project, "success"):
+        assert command(op, tid, "ready").status == 200
+        g = wait(lambda: git_of(op, tid), lambda x: x["ci"] is not None and x["ci"]["status"] == "success", 600, "CI success")
+    hook = Client(st.env["CC_ENGINE_URL"])
+    body = {"object_kind": "pipeline", "project": {"id": int(glenv["CC_GITLAB_PROJECT_ID"])},
+            "object_attributes": {"id": g["ci"]["pipeline_id"], "ref": g["candidate_ref"], "sha": g["candidate_sha"], "status": "running"}}
+    bad = hook.post("/api/v1/integrations/gitlab/webhook", body, headers={"X-Gitlab-Token": "wrong", "X-Gitlab-Event-UUID": str(uuid.uuid4())})
+    assert bad.status == 401
+    ev = str(uuid.uuid4())
+    r1 = hook.post("/api/v1/integrations/gitlab/webhook", body, headers={"X-Gitlab-Token": glenv["CC_GITLAB_WEBHOOK_TOKEN"], "X-Gitlab-Event-UUID": ev})
+    r2 = hook.post("/api/v1/integrations/gitlab/webhook", body, headers={"X-Gitlab-Token": glenv["CC_GITLAB_WEBHOOK_TOKEN"], "X-Gitlab-Event-UUID": ev})
+    assert r1.status == 202 and r1.body["accepted"] is False and r1.body["reason"] == "stale"   # final success never goes back to running
+    assert r2.status == 202 and r2.body["reason"] == "duplicate"
+    older = {**body, "object_attributes": {**body["object_attributes"], "id": g["ci"]["pipeline_id"] - 1, "status": "failed"}}
+    r3 = hook.post("/api/v1/integrations/gitlab/webhook", older, headers={"X-Gitlab-Token": glenv["CC_GITLAB_WEBHOOK_TOKEN"],
+                                                                          "X-Gitlab-Event-UUID": str(uuid.uuid4())})
+    assert r3.status == 202 and r3.body["accepted"] is False
+    assert git_of(op, tid)["ci"]["status"] == "success"
+
+
+def test_g4_post_merge_smoke_failure_blocks_done_and_offers_a_controlled_revert(tmp_path: Path, st: Stack, project: str, glcfg) -> None:  # type: ignore[no-untyped-def]
+    op, owner = st.engine_as("operator"), st.engine_as("owner")
+    gl = git_gitlab.GitLabClient(glcfg)
+    tid = held_task(op, project, "G4 合併後 smoke 失敗")["id"]
+    with Fleet(tmp_path, project, "smoke_break_release"):
+        assert command(op, tid, "ready").status == 200
+        t = wait(lambda: task_of(op, tid), lambda x: x["state"] == "MERGE_PENDING", 600, "MERGE_PENDING")
+    wait(lambda: git_of(op, tid), lambda x: x["ci"] is not None and x["ci"]["status"] == "success", 420, "CI success (CI does not cover docs/)")
+    assert op.post(f"/api/v1/tasks/{tid}/git/revert", {}).status in (403, 404), "only the owner may revert"
+    assert approve(owner, t["merge_approval_id"]).status == 202
+    bad = wait(lambda: task_of(op, tid), lambda x: x["state"] in ("DONE", "NEEDS_ATTENTION"), 180, "after merge")
+    assert bad["state"] == "NEEDS_ATTENTION" and bad["merge_result"]["smoke"]["status"] == "fail"
+    merged = bad["merge_result"]["merged_sha"]
+    r = owner.post(f"/api/v1/tasks/{tid}/git/revert", {})
+    assert r.status == 202, (r.status, r.body)
+    rv = wait(lambda: task_of(op, tid), lambda x: (x["merge_result"] or {}).get("revert"), 180, "revert recorded")["merge_result"]["revert"]
+    assert gl.branch_sha("main") == rv["sha"]
+    c = gl.commit(rv["sha"])
+    assert c is not None and c["parent_ids"][0] == rv["main_before"], "the revert is a new commit on top: history is not rewritten"
+    assert merged in [x for x in [rv["main_before"]]] or gl.commit(merged) is not None
+    assert task_of(op, tid)["state"] == "NEEDS_ATTENTION", "a revert never declares DONE"
