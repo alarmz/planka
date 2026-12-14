@@ -47,7 +47,11 @@
 - 同一 identity 若還有 `recovery_pending`、且尚未收到 recovery report 的 attempt，就不派新工作（審查 E5）。
   F2-006 原本就要求收到 recovery report 之後才重新派工，兩者一致。
 
+## 8. 規格版本在派工時再檢查一次（ADR-0012 §2）
+- 派工查詢只挑「spec revision 已核准，且仍是該 spec 最新版」的 READY 任務。
+- 前置任務 DONE 後，自動放行 BLOCKED 任務之前也會跑 spec gate；若規格已改版，任務維持 BLOCKED，原因記為 `spec_revision_changed`，等 replan（審查 E8）。
+
 ## 尚未處理（記錄在 REVIEW-S3-internal.md）
 - cookie `Secure`：隔離 stack 是 http://127.0.0.1，等有 TLS 的部署（S6）再開。
-- 其他項目：E4、E7–E10、E12–E15、R2、R4、R6–R8、R10–R13、S8、S11–S15，依批次繼續處理。
+- 其他項目：E4、E7、E9、E10、E12–E15、R2、R4、R6–R8、R10–R13、S8、S11–S15，依批次繼續處理。
 - R6/R7/R8（證據與 gate 工具）：SPEC §6.2 規定 evidence verifier 的變更要經 owner + independent reviewer 特別核准，所以只提出方案，不擅自修改。

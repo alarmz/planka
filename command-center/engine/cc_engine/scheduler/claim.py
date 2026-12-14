@@ -61,7 +61,11 @@ def _pick_task(conn: Conn, agent: dict[str, Any]) -> dict[str, Any] | None:
                (t.state = 'READY' and t.capability = any(%(caps)s) and (t.pinned_agent is null or t.pinned_agent = %(a)s)
                 and (t.not_before is null or t.not_before <= engine.now())
                 and not exists (select 1 from engine.dependencies d join engine.tasks pt on pt.id = d.prerequisite_id
-                                where d.task_id = t.id and pt.state <> 'DONE'))
+                                where d.task_id = t.id and pt.state <> 'DONE')
+                -- ADR-0012 §2 at dispatch too (internal review E8): its revision approved and still the latest one
+                and (t.spec_revision_id is null or exists (
+                      select 1 from engine.spec_revisions r where r.id = t.spec_revision_id and r.status = 'approved'
+                        and not exists (select 1 from engine.spec_revisions r2 where r2.spec_id = r.spec_id and r2.revision > r.revision))))
                or (t.state = 'REVIEW_QUEUED' and 'review' = any(%(caps)s) and t.candidate_sha is not null
                    and not exists (select 1 from engine.attempts x where x.task_id = t.id and x.stage_kind = 'dev' and x.agent_id = %(a)s))
                or (t.state = 'VALIDATION_QUEUED' and 'validation' = any(%(caps)s) and t.candidate_sha is not null

@@ -72,6 +72,11 @@ def after_terminal(conn: Conn, done: dict[str, Any], actor: str, cid: str | None
     for t in deps:
         open_ = unmet(conn, t["id"])
         if not open_ and t["ready_requested"]:
+            try:  # ADR-0012 §2: a newer specification revision keeps it blocked until replan (internal review E8)
+                spec_gate(conn, t)
+            except ApiError as e:
+                conn.execute("update engine.tasks set block_reasons = %s where id = %s", [[e.code], t["id"]])
+                continue
             new = service.transition(conn, t, "READY", actor, cid, f"prerequisite {done['id']} DONE")
             conn.execute("update engine.tasks set block_reasons = '{}', ready_requested = false where id = %s", [new["id"]])
         else:
