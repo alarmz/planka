@@ -150,3 +150,26 @@ def test_untouched_allows_outputs_the_candidate_itself_ignores(tmp_path: Path):
     (ws / "build").mkdir()
     (ws / "build" / "out.txt").write_text("artifact\n")
     assert wsm().untouched(ws, sha, fp) is True
+
+
+def test_prepare_checks_out_a_candidate_bundled_under_a_non_branch_ref(tmp_path: Path):
+    """What the broker sends a review/validation stage: refs/cc/candidates/<task> only (official e2e 351a7c7c: 'unable to read
+    tree' — a plain clone fetches refs/heads/* only)."""
+    r = tmp_path / "origin"
+    r.mkdir()
+    git("init", "-q", "-b", "main", cwd=r)
+    (r / "README.md").write_text("seed\n")
+    git("add", "-A", cwd=r)
+    git("commit", "-q", "-m", "seed", cwd=r)
+    git("checkout", "-q", "-b", "work", cwd=r)
+    (r / "feature.md").write_text("candidate\n")
+    git("add", "-A", cwd=r)
+    git("commit", "-q", "-m", "candidate", cwd=r)
+    cand = git("rev-parse", "HEAD", cwd=r)
+    git("update-ref", "refs/cc/candidates/t1", cand, cwd=r)
+    b = tmp_path / "cand.bundle"
+    git("bundle", "create", "-q", str(b), "refs/cc/candidates/t1", cwd=r)
+    ws = tmp_path / "rv"
+    wsm().prepare(b.read_bytes(), cand, ws, readonly=True)
+    assert (ws / "feature.md").read_text() == "candidate\n"
+    assert wsm().untouched(ws, cand, None) is True
