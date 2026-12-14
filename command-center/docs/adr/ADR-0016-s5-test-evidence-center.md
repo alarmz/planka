@@ -61,11 +61,15 @@ artifact 留在主機的 `artifacts/`，Engine 容器讀不到，所以 UI 不�
 ## 案例狀態（本版）
 | 案例 | 狀態 |
 |---|---|
-| E5-001、E5-002、E5-005、E5-006、E5-008、E5-010 | 已寫測試與實作，待正式驗收 |
+| E5-001、E5-002、E5-003、E5-005、E5-006、E5-008、E5-010 | 已寫測試與實作；candidate 20440b72 e2e run `dcf7ede5` PASS（S1/S2 gate 未解除，不宣告 GO） |
 | E5-004 | 現有 gate 已具備此行為（ADR-0005），測試不需改 gate；沒有 RED |
 | E5-009 | 80%/95% 告警、required 證據照存、audit 已做；「95% 阻擋 gate」要改 gate，依 §6.2 記為 BLOCKED |
-| E5-003 | 未做：要讓缺件的 run 以 EVIDENCE_INCOMPLETE 進入 Test Center，必須先決定 importer 如何區分「缺件」與「偽造」 |
 | E5-007 | 未做：主機沒有同一 candidate 與 env 先 FAIL 後 PASS 的真實資料，需要一個會交替成敗的 fixture 測試；FLAKY 判定本身已有 unit test |
+
+## 9. Run intake：缺件與偽造（E5-003）
+- 簽章不對或不符 schema：整個 run 拒收，不進 Test Center。
+- 簽章對、但檔案缺失、被改、不是一般檔案、讀不到，或 verifier 有該 case 的發現：run 匯入，標 EVIDENCE_INCOMPLETE；受影響 case 的 PASS 降為 EVIDENCE_INCOMPLETE，缺件明細存在 `test_runs.evidence_problems`（migration 0009）。只有完整的檔案會存進 store。
+- 同一 run 內同 case 先 FAIL 後 PASS 記為 FLAKY。
 
 ## 驗證
 - 先寫 RED：unit、contract 與 E5 的 e2e/terminal 測試，再實作。Test Center UI（7821f17b）比它的 e2e spec 早寫，已在 commit 訊息揭露。
