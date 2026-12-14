@@ -5,14 +5,15 @@
 import { test, expect, checkpoint } from '../support/fixtures';
 import { dbq, engineLogin, engineUrl, seedBoard, webLogin } from '../support/s1';
 import { grant } from '../support/s3';
-import { importCatalog, importRun, officialRuns } from '../support/s5';
+import { importCatalog, importRun, officialRuns, verifiesClean } from '../support/s5';
 
 test('E5-008 | artifact ACL 與 XSS', {
   annotation: [{ type: 'case_id', description: 'E5-008' }, { type: 'requirement_id', description: 'FR-E5-008' }],
 }, async ({ page, request, consoleGuard }, info) => {
   test.setTimeout(240_000);
   consoleGuard.allow(/Failed to load resource: the server responded with a status of 404/, 'cross-project / path probes answered 404 (the case under test)');
-  const run = officialRuns().filter((r) => r.manifest.artifacts.some((a) => a.type === 'html_report') && r.manifest.artifacts.some((a) => a.type === 'trace')).pop();
+  const run = officialRuns().filter((r) => r.manifest.artifacts.some((a) => a.type === 'html_report') && r.manifest.artifacts.some((a) => a.type === 'trace'))
+    .reverse().find(verifiesClean);
   expect(run, 'precondition: a signed run with an HTML report (untrusted HTML with scripts) and a trace zip (BLOCKED otherwise)').toBeTruthy();
   const a = await seedBoard(request, `E5-008a-${Date.now()}`);
   const b = await seedBoard(request, `E5-008b-${Date.now()}`);

@@ -11,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { test, expect, checkpoint } from '../support/fixtures';
 import { engineAdmin, engineUrl, ROOT, seedBoard, webLogin } from '../support/s1';
 import { registerFleetAgent } from '../support/s2';
-import { importCatalog, officialRuns, type FoundRun } from '../support/s5';
+import { importCatalog, officialRuns, verifiesClean, type FoundRun } from '../support/s5';
 
 function copyRun(r: FoundRun, label: string): string {
   const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), `e5-003-${label}-`)), r.manifest.run_id);
@@ -26,7 +26,7 @@ test('E5-003 | 缺證據與偽造阻擋', {
   annotation: [{ type: 'case_id', description: 'E5-003' }, { type: 'requirement_id', description: 'FR-E5-003' }],
 }, async ({ page, request }, info) => {
   test.setTimeout(240_000);
-  const s0 = officialRuns(/^S0$/);
+  const s0 = officialRuns(/^S0$/).slice(-12).filter(verifiesClean);
   const withVideo = s0.filter((r) => r.manifest.results.some((x) => x.status === 'PASS'
     && r.manifest.artifacts.some((a) => a.case_id === x.case_id && a.type === 'video')));
   expect(withVideo.length >= 3, 'precondition: S0 UI runs with video on this host (BLOCKED otherwise)').toBe(true);

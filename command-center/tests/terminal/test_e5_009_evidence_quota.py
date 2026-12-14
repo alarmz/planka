@@ -29,8 +29,9 @@ def runs_with_required_cases() -> list[tuple[Path, dict]]:
     return sorted(out, key=lambda x: x[1]["finished_at"])
 
 
-def bytes_of(m: dict) -> int:
-    return sum(int(a["bytes"]) for a in m["artifacts"])
+def bytes_of(*ms: dict) -> int:
+    """The quota counts each stored blob once (content-addressed by sha256)."""
+    return sum({a["sha256"]: int(a["bytes"]) for m in ms for a in m["artifacts"]}.values())
 
 
 def test_E5_009_quota_warns_at_80_and_95_keeps_required_evidence(record):
@@ -49,7 +50,7 @@ def test_E5_009_quota_warns_at_80_and_95_keeps_required_evidence(record):
     warn = query("select severity, state from engine.attentions where dedup_key = %s", [f"project:{project}:evidence_quota_warning"])
     record("E5-009", "80%: a warning attention is raised", bool(warn) and warn[0]["severity"] == "warning", warn)
     # >= 95% with the second (required) run: critical attention, and the required evidence is still stored in full
-    admin("set-evidence-quota", "--project-id", project, "--bytes", str(int((bytes_of(a) + bytes_of(b)) / 0.97)))
+    admin("set-evidence-quota", "--project-id", project, "--bytes", str(int(bytes_of(a, b) / 0.97)))
     admin("import-run", "--run-dir", str(b_dir), "--project-id", project)
     crit = query("select severity from engine.attentions where dedup_key = %s", [f"project:{project}:evidence_quota_critical"])
     record("E5-009", "95%: a critical attention is raised", bool(crit) and crit[0]["severity"] == "critical", crit)

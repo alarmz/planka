@@ -42,6 +42,18 @@ export function officialRuns(buckets: RegExp = /^S[1-7]$/): FoundRun[] {
   return out.sort((a, b) => a.manifest.finished_at.localeCompare(b.manifest.finished_at));
 }
 
+const cleanCache = new Map<string, boolean>();
+/** The run passes TODAY's verifier (older runs predate later evidence rules and would be EVIDENCE_INCOMPLETE): fixtures only. */
+export function verifiesClean(r: FoundRun): boolean {
+  if (!cleanCache.has(r.dir)) {
+    const out = execFileSync(path.join(ROOT, '.venv', 'bin', 'python'), ['-c',
+      'import json,sys;from pathlib import Path;sys.path.insert(0,"tools");from cc_evidence import cli,verify;'
+      + 'print(json.dumps(verify.verify_run(Path(sys.argv[1]),cli.verifier_key())))', r.dir], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 26 });
+    cleanCache.set(r.dir, (JSON.parse(out) as string[]).length === 0);
+  }
+  return cleanCache.get(r.dir)!;
+}
+
 export const resultOf = (r: FoundRun, caseId: string) => r.manifest.results.find((x) => x.case_id === caseId)?.status;
 const hasVideo = (r: FoundRun, caseId: string) => r.manifest.artifacts.some((a) => a.case_id === caseId && a.type === 'video');
 
@@ -52,8 +64,8 @@ export function failThenPass(): { caseId: string; fail: FoundRun; pass: FoundRun
     for (const c of fail.manifest.results.filter((x) => x.status === 'FAIL').map((x) => x.case_id)) {
       if (!hasVideo(fail, c)) continue;
       const pass = runs.find((r) => r.manifest.finished_at > fail.manifest.finished_at && resultOf(r, c) === 'PASS' && hasVideo(r, c)
-        && r.manifest.commit_sha !== fail.manifest.commit_sha);
-      if (pass) return { caseId: c, fail, pass };
+        && r.manifest.commit_sha !== fail.manifest.commit_sha && verifiesClean(r));
+      if (pass && verifiesClean(fail)) return { caseId: c, fail, pass };
     }
   }
   return null;
@@ -67,6 +79,6 @@ export function stackHead(): string {
 }
 /** A signed official run of this exact commit that contains `caseId` (any result). */
 export const runAt = (sha: string, caseId?: string) => officialRuns().filter((r) => r.manifest.commit_sha === sha
-  && (!caseId || r.manifest.results.some((x) => x.case_id === caseId))).pop() ?? null;
+  && (!caseId || r.manifest.results.some((x) => x.case_id === caseId))).reverse().find(verifiesClean) ?? null;
 /** One pass of the host verification worker (scripts/rerun-worker.sh once). */
 export const rerunWorkerOnce = () => JSON.parse(runScript('rerun-worker.sh', ['once'], 600_000).trim().split('\n').pop()!);

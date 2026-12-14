@@ -46,8 +46,8 @@ def test_catalog_lists_every_case_with_planned_ones_and_uncovered_requirements(s
     by = {c["case_id"]: c for c in r.body["items"]}
     spec = json.loads(SPEC_CASES.read_text())["cases"]
     assert set(by) == {c["case_id"] for c in spec}
-    assert by["B0-001"]["status"] == "REGISTERED" and by["E5-001"]["status"] == "PLANNED"
-    assert "FR-E5-001" in r.body["uncovered_requirements"]
+    assert by["B0-001"]["status"] == "REGISTERED" and by["G4-001"]["status"] == "PLANNED"
+    assert "FR-G4-001" in r.body["uncovered_requirements"]
     for path in ("/api/v1/test-cases/B0-001", "/api/v1/test-catalog/B0-001"):
         assert op.post(path, {"required": False}).status in (404, 405), "mandatory status has no write API"
     h = op.get("/api/v1/test-catalog/B0-001")
@@ -105,7 +105,7 @@ def test_rerun_accepts_only_registered_cases_known_commits_and_listed_envs(setup
     for body in ({"case_ids": ["B0-001"], "commit_sha": run["commit_sha"], "env": "fake", "command": "rm -rf /"},
                  {"case_ids": ["B0-001; rm -rf /"], "commit_sha": run["commit_sha"], "env": "fake"},
                  {"case_ids": ["X9-999"], "commit_sha": run["commit_sha"], "env": "fake"},
-                 {"case_ids": ["E5-001"], "commit_sha": run["commit_sha"], "env": "fake"},
+                 {"case_ids": ["G4-001"], "commit_sha": run["commit_sha"], "env": "fake"},
                  {"case_ids": ["B0-001"], "commit_sha": "0" * 40, "env": "fake"},
                  {"case_ids": ["B0-001"], "commit_sha": run["commit_sha"], "env": "production"},
                  {"case_ids": ["B0-001"], "commit_sha": run["commit_sha"], "env": "live"}):

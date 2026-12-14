@@ -8,14 +8,14 @@ import path from 'node:path';
 import { test, expect, checkpoint } from '../support/fixtures';
 import { dbq, draftTask, engineAdmin, engineLogin, engineUrl, ROOT, seedBoard, webLogin } from '../support/s1';
 import { command } from '../support/s2';
-import { importCatalog, importRun, officialRuns } from '../support/s5';
+import { importCatalog, importRun, officialRuns, verifiesClean } from '../support/s5';
 
 test('E5-010 | 保留期及清理', {
   annotation: [{ type: 'case_id', description: 'E5-010' }, { type: 'requirement_id', description: 'FR-E5-010' }],
 }, async ({ page, request, consoleGuard }, info) => {
   test.setTimeout(240_000);
   consoleGuard.allow(/Failed to load resource: the server responded with a status of 410/, 'expired evidence answers 410 Gone (the case under test)');
-  const s0 = officialRuns(/^S0$/);
+  const s0 = officialRuns(/^S0$/).slice(0, 12).filter(verifiesClean);
   const expiring = s0.find((r) => r.manifest.artifacts.some((a) => a.type === 'video'));
   const others = s0.filter((r) => r !== expiring);
   expect(expiring && others.length >= 2, 'precondition: reserved S0 runs on this host (BLOCKED otherwise)').toBeTruthy();

@@ -6,7 +6,7 @@ import { test, expect, checkpoint } from '../support/fixtures';
 import { engineLogin, engineUrl, pollUntil, seedBoard, webLogin } from '../support/s1';
 import { importCatalog, importRun, runAt, rerunWorkerOnce, stackHead } from '../support/s5';
 
-const CASE = 'B0-001'; // short registered UI case
+const CASE = 'C1-007'; // short registered terminal case (its run at the stack's commit exists before the e2e suite)
 
 test('E5-005 | 測試重跑白名單', {
   annotation: [{ type: 'case_id', description: 'E5-005' }, { type: 'requirement_id', description: 'FR-E5-005' }],
@@ -14,7 +14,7 @@ test('E5-005 | 測試重跑白名單', {
   test.setTimeout(600_000);
   consoleGuard.allow(/Failed to load resource: the server responded with a status of 422/, 'step 3: the refused free-form rerun (the case under test)');
   const head = stackHead();
-  const prior = runAt(head);
+  const prior = runAt(head, CASE);
   expect(prior, `precondition: a signed official run of the stack's commit ${head.slice(0, 12)} exists (BLOCKED otherwise)`).not.toBeNull();
   const seeded = await seedBoard(request, `E5-005-${Date.now()}`);
   importCatalog();
@@ -57,7 +57,7 @@ test('E5-005 | 測試重跑白名單', {
   const before = (await op.ok<{ items: unknown[] }>('/test-runs')).items.length;
   await page.evaluate(async () => {
     await fetch('/api/v1/test-runs', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
-      body: JSON.stringify({ case_ids: ['B0-001'], commit_sha: 'x', env: 'fake', shell: 'id' }) });
+      body: JSON.stringify({ case_ids: ['C1-007'], commit_sha: 'x', env: 'fake', shell: 'id' }) });
   });
   expect((await op.ok<{ items: unknown[] }>('/test-runs')).items.length, 'a refused request queues nothing').toBe(before);
 });
