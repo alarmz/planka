@@ -42,8 +42,9 @@ def merge_digest(conn: Conn, t: dict[str, Any]) -> str:
 
 def stage_finished(conn: Conn, t: dict[str, Any], att: dict[str, Any], state: str, fclass: str | None, verdict: str | None,
                    actor: str, cid: str | None) -> None:
-    if state != "succeeded":
-        service.transition(conn, t, "NEEDS_ATTENTION", actor, cid, f"{att['stage_kind']} stage failed: {fclass}")
+    if state != "succeeded":  # infra: retry in this stage's queue (max 2); otherwise a human decides (ADR-0015 §9)
+        from cc_engine.domain import fleet
+        fleet.after_stage_failure(conn, t, att, fclass, actor, cid)
         return
     if att["stage_kind"] == "review":
         if verdict == "accept":

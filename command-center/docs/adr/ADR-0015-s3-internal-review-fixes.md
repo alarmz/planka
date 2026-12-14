@@ -51,7 +51,17 @@
 - 派工查詢只挑「spec revision 已核准，且仍是該 spec 最新版」的 READY 任務。
 - 前置任務 DONE 後，自動放行 BLOCKED 任務之前也會跑 spec gate；若規格已改版，任務維持 BLOCKED，原因記為 `spec_revision_changed`，等 replan（審查 E8）。
 
+## 9. 審查/驗證 stage 的 infra retry（SPEC §5.2，狀態機變更）
+- 新增四條邊：REVIEWING→REVIEW_QUEUED、VALIDATING→VALIDATION_QUEUED、RECOVERY_PENDING→REVIEW_QUEUED、RECOVERY_PENDING→VALIDATION_QUEUED。
+- 審查/驗證 attempt 失敗時：
+  - infra 類（transient_network、provider_429、provider_5xx、lease_lost、no_progress）回到同一個 stage 的佇列；
+    同一個 candidate 每個 stage 最多 retry 2 次，超過就進 NEEDS_ATTENTION，並發出 `stage_retry_exhausted` attention。
+  - 身份類（auth_required、permission_denied、quota_exhausted）：隔離該 identity，並回到佇列，由別的 identity 接手。
+  - 其他失敗一律交給人處理。
+- 審查/驗證的 lease 遺失後，即使已確認停止，也不再回 dev 佇列，也不消耗 dev 的 retry 預算（審查 E4）。
+- stage retry 不做 backoff，直接重新排隊；backoff 目前只用在 dev。
+
 ## 尚未處理（記錄在 REVIEW-S3-internal.md）
 - cookie `Secure`：隔離 stack 是 http://127.0.0.1，等有 TLS 的部署（S6）再開。
-- 其他項目：E4、E7、E9、E10、E12–E15、R2、R4、R6–R8、R10–R13、S8、S11–S15，依批次繼續處理。
+- 其他項目：E7、E9、E10、E12–E15、R2、R4、R6–R8、R10–R13、S8、S11–S15，依批次繼續處理。
 - R6/R7/R8（證據與 gate 工具）：SPEC §6.2 規定 evidence verifier 的變更要經 owner + independent reviewer 特別核准，所以只提出方案，不擅自修改。

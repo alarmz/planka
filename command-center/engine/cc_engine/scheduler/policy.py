@@ -39,6 +39,27 @@ class Decision:
     attention: str | None       # attention kind to raise, if any
 
 
+STAGE_INFRA_RETRIES: Final = 2   # SPEC §5.2: review/validation stage at most 2 infra retries each
+_STAGE_QUEUE: Final = {"review": "REVIEW_QUEUED", "validation": "VALIDATION_QUEUED"}
+
+
+def stage_retry_decision(failure_class: str | None, stage_kind: str, infra_failures_before: int) -> Decision:
+    """What happens after a failed review/validation attempt (process confirmed stopped). Infra failures go back to the same
+    stage's queue (another identity may take it), at most STAGE_INFRA_RETRIES times; an identity problem also isolates the
+    identity; anything else is for a human. Never back to dev: the candidate itself was not judged (internal review E4)."""
+    fc = failure_class or "unknown_side_effect"
+    queue = _STAGE_QUEUE[stage_kind]
+    if fc in _ISOLATE:
+        if infra_failures_before >= STAGE_INFRA_RETRIES:
+            return Decision("NEEDS_ATTENTION", "auth_required", False, "auth_required")
+        return Decision(queue, "auth_required", False, "auth_required")
+    if fc in _BACKOFF or fc in _RERUN:
+        if infra_failures_before >= STAGE_INFRA_RETRIES:
+            return Decision("NEEDS_ATTENTION", None, False, "stage_retry_exhausted")
+        return Decision(queue, None, False, None)
+    return Decision("NEEDS_ATTENTION", None, False, None)
+
+
 def retry_decision(failure_class: str | None, attempts_used: int, budget: int) -> Decision:
     """What happens to a task after a failed dev attempt. Unknown classes fail closed (human decides)."""
     fc = failure_class or "unknown_side_effect"

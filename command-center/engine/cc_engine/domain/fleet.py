@@ -200,6 +200,29 @@ def resolve_attention(conn: Conn, user: dict[str, Any], attention_id: Any, reaso
 
 
 # ---------------------------------------------------------------- after a failed attempt (ADR-0011 §7)
+_STAGE_INFRA = tuple(sorted(policy._BACKOFF | policy._RERUN | policy._ISOLATE))  # noqa: SLF001 - same policy, one place
+
+
+def after_stage_failure(conn: Conn, t: dict[str, Any], att: dict[str, Any], fclass: str | None, actor: str, cid: str | None) -> dict[str, Any]:
+    """A review/validation attempt failed and its process is confirmed stopped (ADR-0015 §9, internal review E4): infra failures
+    retry in the same stage queue, at most twice per candidate; never back to dev."""
+    used = must(conn.execute("""select count(*) n from engine.attempts where task_id = %s and stage_kind = %s and id <> %s
+                                and candidate_sha is not distinct from %s and failure_class = any(%s)""",
+                             [t["id"], att["stage_kind"], att["id"], t.get("candidate_sha"), list(_STAGE_INFRA)]).fetchone())["n"]
+    d = policy.stage_retry_decision(fclass, att["stage_kind"], int(used))
+    if d.agent_state and att["agent_id"]:
+        set_agent_state(conn, att["agent_id"], d.agent_state, actor, f"attempt {att['id']}: {fclass}", cid)
+    if d.attention == "auth_required" and att["agent_id"]:
+        raise_attention(conn, f"agent:{att['agent_id']}:auth_required", "critical",
+                        f"agent needs re-authentication by an administrator ({fclass}); it receives no work until enabled",
+                        agent_id=att["agent_id"], task_id=t["id"], attempt_id=att["id"])
+    if d.attention == "stage_retry_exhausted":
+        raise_attention(conn, f"task:{t['id']}:stage_retry_exhausted", "warning",
+                        f"{att['stage_kind']} stage failed {int(used) + 1} times on infrastructure ({fclass})",
+                        project_id=t["project_id"], task_id=t["id"], attempt_id=att["id"])
+    return service.transition(conn, t, d.task_state, actor, cid, f"{att['stage_kind']} stage: {fclass}")
+
+
 def after_failure(conn: Conn, t: dict[str, Any], att: dict[str, Any], fclass: str | None, actor: str, cid: str | None) -> dict[str, Any]:
     """Apply the retry policy to a locked task whose attempt failed and whose process is confirmed stopped."""
     used = must(conn.execute("select count(*) n from engine.attempts where task_id = %s and stage_kind = 'dev'", [t["id"]]).fetchone())["n"]

@@ -43,7 +43,13 @@ _ADR_0013: Final = {
     ("REVIEW_QUEUED", "CANCELED"), ("VALIDATION_QUEUED", "CANCELED"), ("MERGE_PENDING", "CANCELED"),
 }
 
-ALLOWED: Final[frozenset[tuple[str, str]]] = frozenset(_DIAGRAM | _TABLE | _ADR_0010 | _ADR_0013)
+# ADR-0015 §9: a review/validation infra failure or lost lease goes back to that stage's queue (SPEC §5.2), never to dev
+_ADR_0015: Final = {
+    ("REVIEWING", "REVIEW_QUEUED"), ("VALIDATING", "VALIDATION_QUEUED"),
+    ("RECOVERY_PENDING", "REVIEW_QUEUED"), ("RECOVERY_PENDING", "VALIDATION_QUEUED"),
+}
+
+ALLOWED: Final[frozenset[tuple[str, str]]] = frozenset(_DIAGRAM | _TABLE | _ADR_0010 | _ADR_0013 | _ADR_0015)
 TERMINAL: Final = frozenset({"DONE", "CANCELED", "FAILED"})
 
 

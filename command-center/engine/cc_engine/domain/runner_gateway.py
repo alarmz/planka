@@ -276,7 +276,10 @@ def recovery_report(conn: Conn, agent: dict[str, Any], attempt_id: Any, key: str
         if t["state"] == "RECOVERY_PENDING":
             service.transition(conn, t, "NEEDS_ATTENTION", actor, cid, "stop not confirmed")
     elif t["state"] == "RECOVERY_PENDING":  # safe recovery confirmed (fake profile: no workspace/Git side effects)
-        fleet.after_failure(conn, t, {**att, "failure_class": "lease_lost"}, "lease_lost", actor, cid)
+        if att["stage_kind"] in ("review", "validation"):  # back to the same stage, not to dev (ADR-0015 §9)
+            fleet.after_stage_failure(conn, t, {**att, "failure_class": "lease_lost"}, "lease_lost", actor, cid)
+        else:
+            fleet.after_failure(conn, t, {**att, "failure_class": "lease_lost"}, "lease_lost", actor, cid)
 
     # a canceled-but-lost attempt (task NEEDS_ATTENTION, agent quarantined) stays with a human: nothing else changes
     resp = {"attempt_id": str(attempt_id), "attempt_state": new_state, "tree_clear": clear}
