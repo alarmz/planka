@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect } from '@playwright/test';
-import { brief, dbq, EngineApi, engineAdmin, pollUntil, runScript, s1Env, Task } from './s1';
+import { approveAsOwner, brief, dbq, EngineApi, engineAdmin, pollUntil, runScript, s1Env, Task } from './s1';
 
 export const AGENT_USERS = ['claude-ai01', 'claude-ai02', 'claude-mis', 'claude-alarmchang',
   'codex-ai01', 'codex-ai02', 'codex-mis', 'codex-alarmchang'] as const;
@@ -29,9 +29,7 @@ export async function heldTask(op: EngineApi, projectId: string, title: string, 
   r = await op.post(`/tasks/${t0.id}/commands`, { command: 'submit', expected_version: t0.version });
   expect(r.status, `submit HTTP ${r.status} ${brief(r.body)}`).toBe(200);
   const t1 = await op.task(t0.id);
-  const appr = await op.ok<{ digest: string; version: number }>(`/approvals/${t1.approval_id}`);
-  r = await op.post(`/approvals/${t1.approval_id}/decision`, { decision: 'approve', digest: appr.digest, expected_version: appr.version });
-  expect(r.status, `approve HTTP ${r.status} ${brief(r.body)}`).toBe(200);
+  await approveAsOwner(projectId, t1.approval_id!);
   return pollUntil(() => op.task(t0.id), (t) => t.state === 'HOLD', { timeoutMs: 30_000, message: `task ${t0.id} approved → HOLD` });
 }
 

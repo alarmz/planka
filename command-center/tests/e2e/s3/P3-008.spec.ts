@@ -15,7 +15,6 @@ test('P3-008 | 跨專案 ACL/RBAC', {
   const label = `P3-008-${Date.now()}`;
   const mine = await seedBoard(request, `${label}-mine`);      // operator granted by seedBoard
   const other = await seedBoard(request, `${label}-other`);
-  revoke('operator', other.projectId);                           // the "other" project belongs to the owner only
   grant('owner', mine.projectId);
   grant('owner', other.projectId);
   grant('viewer', mine.projectId);
@@ -26,7 +25,10 @@ test('P3-008 | 跨專案 ACL/RBAC', {
   const viewer = await engineLogin(viewerCtx, 'viewer');
 
   const myTask = await heldTask(op, mine.projectId, `${label} 我的`);
-  const otherTask = await heldTask(owner, other.projectId, `${label} 別人的`);
+  // SPEC §3.1 four-eyes: the owner cannot approve a task they wrote, so the other project's task is written while the
+  // operator still has access and approved by the owner; then the project becomes the owner's only (setup change, internal review S2)
+  const otherTask = await heldTask(op, other.projectId, `${label} 別人的`);
+  revoke('operator', other.projectId);                           // the "other" project belongs to the owner only
   const myAtt = await upload(request, mine.projectId, 'mine.png', 'image/png', PNG_1PX);
   const otherAtt = await upload(ownerCtx, other.projectId, 'other.png', 'image/png', PNG_1PX);
   expect([myAtt.status, otherAtt.status]).toEqual([201, 201]);

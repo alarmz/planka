@@ -29,13 +29,22 @@ def held_task(op: Client, project_id: str, title: str, **opts: Any) -> dict[str,
     r = op.post(f"/api/v1/tasks/{t['id']}/commands", {"command": "submit", "expected_version": t["version"]}, headers={"Idempotency-Key": idem()})
     assert r.status == 200, f"submit HTTP {r.status} {r.body}"
     t = op.get(f"/api/v1/tasks/{t['id']}").body
-    appr = op.get(f"/api/v1/approvals/{t['approval_id']}").body
-    r = op.post(f"/api/v1/approvals/{t['approval_id']}/decision", {"decision": "approve", "digest": appr["digest"], "expected_version": appr["version"]},
-                headers={"Idempotency-Key": idem()})
-    assert r.status == 200, f"approve HTTP {r.status} {r.body}"
+    approve_as_owner(project_id, t["approval_id"])
     out: dict[str, Any] = op.get(f"/api/v1/tasks/{t['id']}").body
     assert out["state"] == "HOLD", out
     return out
+
+
+def approve_as_owner(project_id: str, approval_id: str) -> None:
+    """SPEC §3.1 four-eyes (internal review S2): the Project Owner approves, never the task's author."""
+    from cc_testkit.stack import Stack, admin
+    st = Stack()
+    admin("grant", "--username", st.env["CC_OWNER_USERNAME"], "--project-id", project_id, "--role", "owner")
+    owner = st.engine_as("owner")
+    appr = owner.get(f"/api/v1/approvals/{approval_id}").body
+    r = owner.post(f"/api/v1/approvals/{approval_id}/decision", {"decision": "approve", "digest": appr["digest"], "expected_version": appr["version"]},
+                   headers={"Idempotency-Key": idem()})
+    assert r.status == 200, f"owner approve HTTP {r.status} {r.body}"
 
 
 def command(op: Client, task_id: str, cmd: str, **extra: Any) -> Any:

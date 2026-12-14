@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, request, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { plankaAdminToken, type ConsoleGuard } from './fixtures';
 
 export const ROOT = path.resolve(__dirname, '../../..');
@@ -222,6 +222,18 @@ export async function webLogin(page: Page, role: Role) {
 }
 export const taskPageUrl = (projectId: string, taskId: string) => `${engineUrl()}/projects/${projectId}/tasks/${taskId}`;
 
+/** SPEC §3.1 four-eyes (internal review S2): a task is approved by the Project Owner, never by its author. The owner gets an
+ *  owner grant on the project and its own request context (its own cc_session), so the caller's session is untouched. */
+let ownerCtx: Promise<EngineApi> | undefined;
+export async function approveAsOwner(projectId: string, approvalId: string) {
+  engineAdmin('grant', '--username', s1Env().CC_OWNER_USERNAME, '--project-id', projectId, '--role', 'owner');
+  ownerCtx ??= request.newContext().then((ctx) => engineLogin(ctx, 'owner'));
+  const owner = await ownerCtx;
+  const appr = await owner.ok<{ digest: string; version: number }>(`/approvals/${approvalId}`);
+  const r = await owner.post(`/approvals/${approvalId}/decision`, { decision: 'approve', digest: appr.digest, expected_version: appr.version });
+  expect(r.status, `owner approve HTTP ${r.status} ${brief(r.body)}`).toBe(200);
+}
+
 /** ADR-0010 §3 steps 1-3: create (DRAFT) → submit (WAIT_APPROVAL) → approve (HOLD); waits for the projection card id. */
 export async function approvedTask(op: EngineApi, projectId: string, title: string, capability = 'dev'): Promise<Task> {
   const t0 = await draftTask(op, projectId, title, capability);
@@ -233,8 +245,7 @@ export async function approvedTask(op: EngineApi, projectId: string, title: stri
   const appr = await op.ok<{ digest: string; version: number; decision: string; subject: string }>(`/approvals/${t1.approval_id}`);
   expect(appr.subject).toBe(`task:${t0.id}`);
   expect(appr.decision).toBe('pending');
-  r = await op.post(`/approvals/${t1.approval_id}/decision`, { decision: 'approve', digest: appr.digest, expected_version: appr.version });
-  expect(r.status, `approve HTTP ${r.status} ${brief(r.body)}`).toBe(200);
+  await approveAsOwner(projectId, t1.approval_id!);
   return pollUntil(() => op.task(t0.id), (t) => t.state === 'HOLD' && !!t.planka_card_id,
     { timeoutMs: 30_000, message: `approved task ${t0.id} should be HOLD with planka_card_id (ADR-0010 §3)` });
 }

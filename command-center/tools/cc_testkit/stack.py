@@ -112,10 +112,8 @@ class Stack:
         r = op.post(f"/api/v1/tasks/{t['id']}/commands", {"command": "submit", "expected_version": t["version"]}, headers={"Idempotency-Key": idem()})
         assert r.status == 200, f"submit HTTP {r.status} {r.body}"
         t = op.get(f"/api/v1/tasks/{t['id']}").body
-        appr = op.get(f"/api/v1/approvals/{t['approval_id']}").body
-        r = op.post(f"/api/v1/approvals/{t['approval_id']}/decision",
-                    {"decision": "approve", "digest": appr["digest"], "expected_version": appr["version"]}, headers={"Idempotency-Key": idem()})
-        assert r.status == 200, f"approve HTTP {r.status} {r.body}"
+        from cc_testkit.fleet import approve_as_owner
+        approve_as_owner(project_id, t["approval_id"])
         t = op.get(f"/api/v1/tasks/{t['id']}").body
         assert t["state"] == "HOLD", f"approved task should be HOLD (ADR-0010 §3), got {t['state']}"
         return dict(t)
