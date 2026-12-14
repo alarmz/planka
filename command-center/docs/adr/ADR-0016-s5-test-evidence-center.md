@@ -46,6 +46,27 @@ artifact 留在主機的 `artifacts/`，Engine 容器讀不到，所以 UI 不�
 - evidence verifier 與 gate 演算法不改。E5-003、E5-004 用現有 verifier 驗證；若測試發現 verifier 缺陷（例如 R7），
   修正要 owner + independent reviewer 核准。
 
+## 和凍結契約的對齊（OpenAPI draft.8，新增、不破壞）
+- `GET /test-cases` 照契約回 registry（test-registry.schema.json），只列已登錄的可執行測試。
+- 重跑就是契約的 `POST /test-runs`（TestRunRequest：`case_ids`、`commit_sha`、`env`，不接受其他欄位）。
+  回應是預先配好 run_id 的 TestRun（`NOT_RUN`），worker 會用同一個 id 產生 run。`env` 只開放 `fake`；sandbox、live 回 409 `env_unavailable`。
+- 新增 `/test-catalog`（目錄、覆蓋、FLAKY）、`/test-catalog/{caseId}`（完整歷史）、`/test-runs/{runId}/evidence-items`。
+- `/evidence/{id}/content` 每次讀取都核對 sha256。
+
+## Fixture 的取得方式（照實記錄）
+- E5 的 run 都取自本機官方 suite 產生、已簽章的真實 run，不手寫 PASS metadata。主機沒有所需的 run 時，案例會因前置條件失敗，不會當成 PASS。
+- 過期刪除是永久的，所以 S0 bucket 的 run 保留給 E5-010；其他 E5 案例只讀 S1–S7。
+- E5-004 在暫存目錄複製一份真實 run 做變異，再交給現有 gate 評估；這些副本不會匯入 Engine。
+
+## 案例狀態（本版）
+| 案例 | 狀態 |
+|---|---|
+| E5-001、E5-002、E5-005、E5-006、E5-008、E5-010 | 已寫測試與實作，待正式驗收 |
+| E5-004 | 現有 gate 已具備此行為（ADR-0005），測試不需改 gate；沒有 RED |
+| E5-009 | 80%/95% 告警、required 證據照存、audit 已做；「95% 阻擋 gate」要改 gate，依 §6.2 記為 BLOCKED |
+| E5-003 | 未做：要讓缺件的 run 以 EVIDENCE_INCOMPLETE 進入 Test Center，必須先決定 importer 如何區分「缺件」與「偽造」 |
+| E5-007 | 未做：主機沒有同一 candidate 與 env 先 FAIL 後 PASS 的真實資料，需要一個會交替成敗的 fixture 測試；FLAKY 判定本身已有 unit test |
+
 ## 驗證
-- 先寫 RED：unit、contract 與 E5 的 e2e/terminal 測試，再實作。
+- 先寫 RED：unit、contract 與 E5 的 e2e/terminal 測試，再實作。Test Center UI（7821f17b）比它的 e2e spec 早寫，已在 commit 訊息揭露。
 - S1–S4 gate 未通過前，S5 只記錄證據，不宣告 GO。
