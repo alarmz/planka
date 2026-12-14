@@ -207,6 +207,132 @@
       ]
     },
     {
+      "case_id": "E5-001",
+      "requirement_id": "FR-E5-001",
+      "executable_path": "tests/e2e/s5/E5-001.spec.ts",
+      "title": "E5-001 | 測試目錄及追溯",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "E5-001 | 測試目錄及追溯"
+      ]
+    },
+    {
+      "case_id": "E5-002",
+      "requirement_id": "FR-E5-002",
+      "executable_path": "tests/e2e/s5/E5-002.spec.ts",
+      "title": "E5-002 | 成功失敗影片及 trace",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "E5-002 | 成功失敗影片及 trace"
+      ]
+    },
+    {
+      "case_id": "E5-003",
+      "requirement_id": "FR-E5-003",
+      "executable_path": "tests/e2e/s5/E5-003.spec.ts",
+      "title": "E5-003 | 缺證據與偽造阻擋",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "E5-003 | 缺證據與偽造阻擋"
+      ]
+    },
+    {
+      "case_id": "E5-004",
+      "requirement_id": "FR-E5-004",
+      "executable_path": "tests/terminal/test_e5_004_gate_mutations.py",
+      "title": "E5-004 | 錯 SHA/缺測試/skip",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "terminal",
+      "runner": "pytest",
+      "test_nodes": [
+        "test_E5_004_gate_rejects_wrong_sha_missing_case_skip_and_forged_signature"
+      ]
+    },
+    {
+      "case_id": "E5-005",
+      "requirement_id": "FR-E5-005",
+      "executable_path": "tests/e2e/s5/E5-005.spec.ts",
+      "title": "E5-005 | 測試重跑白名單",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "E5-005 | 測試重跑白名單"
+      ]
+    },
+    {
+      "case_id": "E5-006",
+      "requirement_id": "FR-E5-006",
+      "executable_path": "tests/e2e/s5/E5-006.spec.ts",
+      "title": "E5-006 | RED/GREEN/fix 追溯",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "E5-006 | RED/GREEN/fix 追溯"
+      ]
+    },
+    {
+      "case_id": "E5-008",
+      "requirement_id": "FR-E5-008",
+      "executable_path": "tests/e2e/s5/E5-008.spec.ts",
+      "title": "E5-008 | artifact ACL 與 XSS",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "E5-008 | artifact ACL 與 XSS"
+      ]
+    },
+    {
+      "case_id": "E5-009",
+      "requirement_id": "FR-E5-009",
+      "executable_path": "tests/terminal/test_e5_009_evidence_quota.py",
+      "title": "E5-009 | 證據容量不足",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "terminal",
+      "runner": "pytest",
+      "test_nodes": [
+        "test_E5_009_quota_warns_at_80_and_95_keeps_required_evidence"
+      ]
+    },
+    {
+      "case_id": "E5-010",
+      "requirement_id": "FR-E5-010",
+      "executable_path": "tests/e2e/s5/E5-010.spec.ts",
+      "title": "E5-010 | 保留期及清理",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "E5-010 | 保留期及清理"
+      ]
+    },
+    {
       "case_id": "F2-001",
       "requirement_id": "FR-F2-001",
       "executable_path": "tests/e2e/s2/F2-001.spec.ts",
@@ -540,118 +666,6 @@
       "runner": "playwright",
       "test_nodes": [
         "P3-011 | 刪除 managed card"
-      ]
-    },
-    {
-      "case_id": "E5-001",
-      "requirement_id": "FR-E5-001",
-      "executable_path": "tests/e2e/s5/E5-001.spec.ts",
-      "title": "E5-001 | 測試目錄及追溯",
-      "required": true,
-      "profile": "fake",
-      "revision": 1,
-      "mode": "ui",
-      "runner": "playwright",
-      "test_nodes": [
-        "E5-001 | 測試目錄及追溯"
-      ]
-    },
-    {
-      "case_id": "E5-002",
-      "requirement_id": "FR-E5-002",
-      "executable_path": "tests/e2e/s5/E5-002.spec.ts",
-      "title": "E5-002 | 成功失敗影片及 trace",
-      "required": true,
-      "profile": "fake",
-      "revision": 1,
-      "mode": "ui",
-      "runner": "playwright",
-      "test_nodes": [
-        "E5-002 | 成功失敗影片及 trace"
-      ]
-    },
-    {
-      "case_id": "E5-005",
-      "requirement_id": "FR-E5-005",
-      "executable_path": "tests/e2e/s5/E5-005.spec.ts",
-      "title": "E5-005 | 測試重跑白名單",
-      "required": true,
-      "profile": "fake",
-      "revision": 1,
-      "mode": "ui",
-      "runner": "playwright",
-      "test_nodes": [
-        "E5-005 | 測試重跑白名單"
-      ]
-    },
-    {
-      "case_id": "E5-008",
-      "requirement_id": "FR-E5-008",
-      "executable_path": "tests/e2e/s5/E5-008.spec.ts",
-      "title": "E5-008 | artifact ACL 與 XSS",
-      "required": true,
-      "profile": "fake",
-      "revision": 1,
-      "mode": "ui",
-      "runner": "playwright",
-      "test_nodes": [
-        "E5-008 | artifact ACL 與 XSS"
-      ]
-    },
-    {
-      "case_id": "E5-004",
-      "requirement_id": "FR-E5-004",
-      "executable_path": "tests/terminal/test_e5_004_gate_mutations.py",
-      "title": "E5-004 | 錯 SHA/缺測試/skip",
-      "required": true,
-      "profile": "fake",
-      "revision": 1,
-      "mode": "terminal",
-      "runner": "pytest",
-      "test_nodes": [
-        "test_E5_004_gate_rejects_wrong_sha_missing_case_skip_and_forged_signature"
-      ]
-    },
-    {
-      "case_id": "E5-010",
-      "requirement_id": "FR-E5-010",
-      "executable_path": "tests/e2e/s5/E5-010.spec.ts",
-      "title": "E5-010 | 保留期及清理",
-      "required": true,
-      "profile": "fake",
-      "revision": 1,
-      "mode": "ui",
-      "runner": "playwright",
-      "test_nodes": [
-        "E5-010 | 保留期及清理"
-      ]
-    },
-    {
-      "case_id": "E5-009",
-      "requirement_id": "FR-E5-009",
-      "executable_path": "tests/terminal/test_e5_009_evidence_quota.py",
-      "title": "E5-009 | 證據容量不足",
-      "required": true,
-      "profile": "fake",
-      "revision": 1,
-      "mode": "terminal",
-      "runner": "pytest",
-      "test_nodes": [
-        "test_E5_009_quota_warns_at_80_and_95_keeps_required_evidence"
-      ]
-    },
-    {
-      "case_id": "E5-006",
-      "requirement_id": "FR-E5-006",
-      "executable_path": "tests/e2e/s5/E5-006.spec.ts",
-      "title": "E5-006 | RED/GREEN/fix 追溯",
-      "required": true,
-      "profile": "fake",
-      "revision": 1,
-      "mode": "ui",
-      "runner": "playwright",
-      "test_nodes": [
-        "E5-006 | RED/GREEN/fix 追溯"
       ]
     }
   ]
