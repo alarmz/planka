@@ -293,12 +293,21 @@ class Attempt:
         start = {"attempt_id": self.id, "epoch": self.epoch, "seq": 0, "kind": "started", "at": now(),
                  "data": {"stage_kind": self.c["envelope"]["stage_kind"]}}
         self.send(start)  # ACK: LEASED -> RUNNING
+        # heartbeats from the ACK on, so a slow workspace preparation keeps the lease (internal review R12)
+        threading.Thread(target=self.heartbeat_loop, daemon=True).start()
         try:
             if self.repo and not self.prepare_workspace():
                 body = {"epoch": self.epoch, "fencing_token": self.token, "exit_code": 1, "head_sha": None, "tree_clear": True,
                         "failure_class": "workspace_error"}
                 st, _ = self.call(f"/attempts/{self.id}/finish", body, key=f"runner-finish-{self.id}")
                 log.warning("attempt %s: no workspace -> finished as workspace_error (HTTP %s)", self.id, st)
+                return
+            if self.lost.is_set() or self.fenced.is_set():
+                raise LeaseLost("lease lost while preparing the workspace")
+            if self.stop_reason:  # stopped before anything ran: confirm at once, nothing to stop
+                body = {"epoch": self.epoch, "fencing_token": self.token, "exit_code": 143, "head_sha": None, "tree_clear": True,
+                        "failure_class": "canceled" if self.stop_reason == "cancel" else self.stop_reason}
+                self.call(f"/attempts/{self.id}/finish", body, key=f"runner-finish-{self.id}")
                 return
             self.run_provider()
         except (LeaseLost, Fenced) as e:  # lost before the provider started: nothing to stop
@@ -314,7 +323,6 @@ class Attempt:
                                 text=True, env=self.provider_env(), start_new_session=True, cwd=str(cwd))
         self.proc = proc
         CURRENT[:] = [proc]
-        threading.Thread(target=self.heartbeat_loop, daemon=True).start()
         try:
             with self.raw.open("a", encoding="utf-8") as rawf:
                 for line in proc.stdout or ():
