@@ -87,6 +87,22 @@ def cmd_ensure_user(a: argparse.Namespace) -> int:
     return out({"user_id": str(r["id"])})
 
 
+def cmd_link_planka_user(a: argparse.Namespace) -> int:
+    """Bind a Command Center user to the Planka user who acts for them on boards (ADR-0010 §3 step 4)."""
+    pk = planka_admin()
+    users = pk.req("GET", "/api/users")["items"]
+    pu = next((u for u in users if a.planka_identifier in (u.get("email"), u.get("username"))), None)
+    if pu is None:
+        print("no such Planka user", file=sys.stderr)
+        return 2
+    with tx(dsn()) as conn:
+        r = conn.execute("update engine.users set planka_user_id = %s where username = %s returning id", [str(pu["id"]), a.username]).fetchone()
+    if r is None:
+        print("no such Command Center user", file=sys.stderr)
+        return 2
+    return out({"user_id": str(r["id"]), "planka_user_id": str(pu["id"])})
+
+
 def cmd_bootstrap_planka(a: argparse.Namespace) -> int:
     """Service user (boardUser) + its API key (into the env file) + the webhook pointing at the Engine."""
     pk = planka_admin()
@@ -306,6 +322,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--webhook-url", required=True)
     s.add_argument("--rotate", action="store_true")
     s.set_defaults(fn=cmd_bootstrap_planka)
+    s = sub.add_parser("link-planka-user")
+    s.add_argument("--username", required=True)
+    s.add_argument("--planka-identifier", required=True, help="Planka email or username")
+    s.set_defaults(fn=cmd_link_planka_user)
     s = sub.add_parser("bind-board")
     s.add_argument("--planka-board-id", required=True)
     s.add_argument("--list-mapping", required=True)

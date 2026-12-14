@@ -60,7 +60,8 @@ def task_json(t: dict[str, Any]) -> dict[str, Any]:
 
 def approval_json(a: dict[str, Any]) -> dict[str, Any]:
     return {"id": str(a["id"]), "subject": a["subject"], "digest": a["digest"], "policy_version": a["policy_version"],
-            **({"approver": a["approver"]} if a["approver"] else {}), "decision": a["decision"], "version": a["version"],
+            **({"approver": a["approver"]} if a["approver"] else {}),
+            **({"approver_role": a["approver_role"]} if a.get("approver_role") else {}), "decision": a["decision"], "version": a["version"],
             "reason": a["reason"], "created_at": iso(a["created_at"]), "superseded_at": iso(a["superseded_at"])}
 
 
@@ -222,7 +223,8 @@ def remember(conn: Conn, scope: str, key: str, digest: str, status: int, resp: d
                  [scope, key, digest, status, Jsonb(resp)])
 
 
-def decide_approval(conn: Conn, approval_id: Any, key: str, body: dict[str, Any], actor: str, cid: str) -> tuple[int, dict[str, Any]]:
+def decide_approval(conn: Conn, approval_id: Any, key: str, body: dict[str, Any], actor: str, cid: str,
+                    approver_id: Any = None, approver_role: str | None = None) -> tuple[int, dict[str, Any]]:
     a = conn.execute("select * from engine.approvals where id = %s for update", [approval_id]).fetchone()
     if not a:
         raise not_found("approval")
@@ -234,11 +236,13 @@ def decide_approval(conn: Conn, approval_id: Any, key: str, body: dict[str, Any]
     if a["decision"] != "pending":
         raise conflict("version_conflict", "approval already decided", decision=a["decision"])
     t = lock_task(conn, a["task_id"])
+    if approver_id is not None and str(t["created_by"]) == str(approver_id):  # SPEC §3.1: nobody approves their own change
+        raise ApiError(403, "self_approval", "the author of a task cannot approve it")
     if body["digest"] != a["digest"] or body["digest"] != task_digest(t):
         raise conflict("version_conflict", "digest does not match the approved subject")
     decision = body["decision"]
-    new = conn.execute("""update engine.approvals set decision = %s, approver = %s, reason = %s, version = version + 1, decided_at = now()
-                          where id = %s returning *""", [decision, actor, body.get("reason"), approval_id]).fetchone()
+    new = conn.execute("""update engine.approvals set decision = %s, approver = %s, approver_role = %s, reason = %s, version = version + 1,
+                          decided_at = now() where id = %s returning *""", [decision, actor, approver_role, body.get("reason"), approval_id]).fetchone()
     new = must(new)
     emit(conn, a["project_id"], a["id"], new["version"], "approval.decided", {"decision": decision, "task_id": str(t["id"])}, cid)
     if decision == "approve":  # ADR-0010 §3: approved -> HOLD until released (release_policy manual), READY when auto

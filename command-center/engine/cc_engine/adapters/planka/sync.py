@@ -16,7 +16,7 @@ from typing import Any
 from cc_engine.adapters.planka import cardnotes
 from cc_engine.adapters.planka.client import Planka, PlankaError
 from cc_engine.db.conn import must, tx
-from cc_engine.domain import deps, service
+from cc_engine.domain import access, deps, service
 from cc_engine.domain.errors import ApiError
 
 log = logging.getLogger("cc_engine.planka")
@@ -189,10 +189,23 @@ class PlankaSync:
         card = self.pk.card(item_id)  # authoritative state, never the payload
         lists = dict(t["list_mapping"])
         if card["listId"] == lists["ready"] and t["state"] == "HOLD":
+            # ADR-0010 §3 step 4 / SPEC §3.2: the drag is a request of the Command Center user bound to that Planka user, who
+            # needs at least operator on the project; anybody else's drag is undone (internal review S1)
+            with tx(self.dsn) as conn:
+                who = conn.execute("select id, username from engine.users where planka_user_id = %s and not disabled",
+                                   [user_id]).fetchone() if user_id else None
+                role = access.role_in(conn, who, t["project_id"]) if who else None
+                if role is None or access.RANK[role] < access.RANK["operator"]:
+                    service.audit(conn, f"planka:{user_id}", "task.ready", f"task:{t['id']}", "refused: no operator grant",
+                                  f"planka-{dedup_key[:16]}")
+            if who is None or role is None or access.RANK[role] < access.RANK["operator"]:
+                log.info("ready intent for task %s refused: Planka user %s has no operator grant", t["id"], user_id)
+                self.project_task(t["id"])
+                return "ready_rejected:forbidden"
             try:
                 with tx(self.dsn) as conn:
                     service.run_command(conn, t["id"], f"planka:{dedup_key}", {"command": "ready", "expected_version": t["version"]},
-                                        f"planka:{user_id}", f"planka-{dedup_key[:16]}")
+                                        f"user:{who['username']}", f"planka-{dedup_key[:16]}")
             except ApiError as e:  # raced with another change: restore the projection instead
                 log.info("ready intent for task %s rejected: %s", t["id"], e.code)
                 self.project_task(t["id"])

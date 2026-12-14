@@ -38,13 +38,28 @@ def agent_json(a: dict[str, Any]) -> dict[str, Any]:
             "remaining_budget": None, "current_attempt_id": str(a["current_attempt_id"]) if a["current_attempt_id"] else None}
 
 
+def _granted_projects(conn: Conn, user: dict[str, Any]) -> set[str]:
+    return {str(r["project_id"]) for r in conn.execute("select project_id from engine.project_grants where user_id = %s", [user["id"]]).fetchall()}
+
+
+def _project_of_attempt(conn: Conn, attempt_id: Any) -> str | None:
+    r = conn.execute("select t.project_id from engine.attempts a join engine.tasks t on t.id = a.task_id where a.id = %s", [attempt_id]).fetchone()
+    return str(r["project_id"]) if r else None
+
+
 def visible_agents(conn: Conn, user: dict[str, Any]) -> list[dict[str, Any]]:
-    """fleet_admin sees every agent; others only agents allowed on a project they hold a grant for."""
+    """fleet_admin sees every agent; others only agents allowed on a project they hold a grant for, and an agent's current
+    attempt only when it belongs to one of those projects (SPEC §3.1 cross-project isolation, internal review S4)."""
     if is_fleet_admin(conn, user):
         return conn.execute(AGENT_VIEW + " order by a.unix_user, a.created_at desc").fetchall()  # noqa: S608 - constant SQL
-    return conn.execute(AGENT_VIEW + """ where exists (select 1 from engine.agent_projects ap join engine.project_grants g on g.project_id = ap.project_id
+    rows = conn.execute(AGENT_VIEW + """ where exists (select 1 from engine.agent_projects ap join engine.project_grants g on g.project_id = ap.project_id
                                                     where ap.agent_id = a.id and g.user_id = %s)
                                      order by a.unix_user, a.created_at desc""", [user["id"]]).fetchall()  # noqa: S608 - constant SQL
+    mine = _granted_projects(conn, user)
+    for a in rows:
+        if a["current_attempt_id"] and _project_of_attempt(conn, a["current_attempt_id"]) not in mine:
+            a["current_attempt_id"] = None
+    return rows
 
 
 def unconfirmed_stop(conn: Conn, *, agent_id: Any = None, task_id: Any = None) -> bool:
@@ -122,20 +137,43 @@ def attention_json(a: dict[str, Any]) -> dict[str, Any]:
 
 
 def visible_attentions(conn: Conn, user: dict[str, Any], state: str | None) -> list[dict[str, Any]]:
+    """A project attention is visible by a grant on that project only. An agent-level one (no project) is visible to users of
+    the agent's projects, with links into projects they hold no grant for removed (SPEC §3.1, internal review S4)."""
     admin = is_fleet_admin(conn, user)
-    return conn.execute("""select * from engine.attentions x
+    rows = conn.execute("""select * from engine.attentions x
                            where (%s::text is null or x.state = %s::text)
                              and (%s or exists (select 1 from engine.project_grants g where g.user_id = %s and (g.project_id = x.project_id
-                                  or g.project_id in (select ap.project_id from engine.agent_projects ap where ap.agent_id = x.agent_id))))
+                                  or (x.project_id is null and g.project_id in (select ap.project_id from engine.agent_projects ap
+                                                                                 where ap.agent_id = x.agent_id)))))
                            order by x.created_at desc limit 500""", [state, state, admin, user["id"]]).fetchall()
+    if admin:
+        return rows
+    mine = _granted_projects(conn, user)
+    for x in rows:
+        if x["project_id"] is None and x["task_id"]:
+            r = conn.execute("select project_id from engine.tasks where id = %s", [x["task_id"]]).fetchone()
+            if not r or str(r["project_id"]) not in mine:
+                x["task_id"] = x["attempt_id"] = None
+    return rows
+
+
+def _visible(conn: Conn, user: dict[str, Any], x: dict[str, Any] | None) -> bool:
+    return bool(x) and any(v["id"] == x["id"] for v in visible_attentions(conn, user, None))  # type: ignore[index]
+
+
+def _project_role(conn: Conn, user: dict[str, Any], project_id: Any) -> str | None:
+    g = conn.execute("select role from engine.project_grants where user_id = %s and project_id = %s", [user["id"], project_id]).fetchone()
+    return str(g["role"]) if g else None
 
 
 def ack_attention(conn: Conn, user: dict[str, Any], attention_id: Any, cid: str) -> dict[str, Any]:
     x = conn.execute("select * from engine.attentions where id = %s for update", [attention_id]).fetchone()
-    if not x or x not in visible_attentions(conn, user, None):
+    if not x or not _visible(conn, user, x):
         raise not_found("attention")
     if x["agent_id"] and not is_fleet_admin(conn, user):
         raise ApiError(403, "forbidden", "fleet_admin role required")
+    if not x["agent_id"] and not is_fleet_admin(conn, user) and _project_role(conn, user, x["project_id"]) in (None, "viewer"):
+        raise ApiError(403, "forbidden", "operator role required")  # a viewer only reads (review S3)
     if x["state"] == "open":
         x = must(conn.execute("""update engine.attentions set state = 'acked', acked_by = %s, acked_at = clock_timestamp()
                                  where id = %s returning *""", [user["username"], attention_id]).fetchone())
@@ -145,14 +183,12 @@ def ack_attention(conn: Conn, user: dict[str, Any], attention_id: Any, cid: str)
 
 def resolve_attention(conn: Conn, user: dict[str, Any], attention_id: Any, reason: str | None, cid: str) -> dict[str, Any]:
     x = conn.execute("select * from engine.attentions where id = %s for update", [attention_id]).fetchone()
-    if not x or x not in visible_attentions(conn, user, None):
+    if not x or not _visible(conn, user, x):
         raise not_found("attention")
     if x["agent_id"] and not is_fleet_admin(conn, user):
         raise ApiError(403, "forbidden", "fleet_admin role required")
-    if not x["agent_id"]:
-        g = conn.execute("select role from engine.project_grants where user_id = %s and project_id = %s", [user["id"], x["project_id"]]).fetchone()
-        if not g or g["role"] == "viewer":
-            raise ApiError(403, "forbidden", "operator role required")
+    if not x["agent_id"] and not is_fleet_admin(conn, user) and _project_role(conn, user, x["project_id"]) != "owner":
+        raise ApiError(403, "forbidden", "owner role required")  # ADR-0012 §9: resolve is owner/fleet_admin only (review S3)
     if x["state"] == "resolved":
         return attention_json(x)
     if condition_active(conn, x):

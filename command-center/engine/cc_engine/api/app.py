@@ -347,7 +347,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             else:
                 if a["subject"].startswith("spec_revision:"):
                     raise conflict("version_conflict", "specification revisions are approved through /spec-revisions/{id}/approve")
-                status, resp = service.decide_approval(conn, a["id"], key, b, f"user:{u['username']}", request.state.cid)
+                _grant(conn, u, a["project_id"], "owner")  # SPEC §3.1: the Project Owner approves; never the author (review S2)
+                status, resp = service.decide_approval(conn, a["id"], key, b, f"user:{u['username']}", request.state.cid,
+                                                       approver_id=u["id"], approver_role="owner")
         if status != 200:  # committed state change (merge: target moved → re-validation), reported as an error
             return err(request, status, resp["code"], resp["message"], resp.get("details"))
         return resp

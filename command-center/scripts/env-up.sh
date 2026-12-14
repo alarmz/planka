@@ -36,7 +36,9 @@ if [ "$CC_STAGE" = S1 ] || [ "$CC_STAGE" = S2 ] || [ "$CC_STAGE" = S3 ]; then
     bash "$CC_ROOT/scripts/engine-admin.sh" ensure-user --username "$CC_OUTSIDER_USERNAME" --password-env CC_OUTSIDER_PASSWORD >/dev/null
     bash "$CC_ROOT/scripts/engine-admin.sh" ensure-user --username "$CC_OWNER_USERNAME" --password-env CC_OWNER_PASSWORD >/dev/null
     bash "$CC_ROOT/scripts/engine-admin.sh" ensure-user --username "$CC_VIEWER_USERNAME" --password-env CC_VIEWER_PASSWORD >/dev/null
-    bash "$CC_ROOT/scripts/engine-admin.sh" bootstrap-planka --webhook-url "http://engine:8000/api/v1/integrations/planka/webhook" >/dev/null )
+    bash "$CC_ROOT/scripts/engine-admin.sh" bootstrap-planka --webhook-url "http://engine:8000/api/v1/integrations/planka/webhook" >/dev/null
+    # the human who drags cards in the Planka UI acts as the CC operator (ADR-0010 §3 step 4; internal review S1)
+    bash "$CC_ROOT/scripts/engine-admin.sh" link-planka-user --username "$CC_OPERATOR_USERNAME" --planka-identifier "$CC_ADMIN_EMAIL" >/dev/null )
   # web assets must be world-readable in the image (the Engine runs as uid 10001), whatever umask the caller has
   ( umask 022; cd "$CC_ROOT" && npm run -s build:web >/dev/null )
   # Label the image with the commit it was built from; run-suite refuses evidence runs on any other image.

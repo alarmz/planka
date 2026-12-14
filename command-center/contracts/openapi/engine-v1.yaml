@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Planka AI Command Center Engine API
-  version: 1.0.0-draft.6
+  version: 1.0.0-draft.7
   description: |
     Engine API v1 (SPEC §4.1). DRAFT pending owner freeze (ADR-0007). This is the Engine API, not Planka's.
     draft.4 (ADR-0011, S2): /attentions, /attentions/{id}/ack, /attempts/{id}/recovery-report; heartbeat/events answer
@@ -11,6 +11,8 @@ info:
     draft.6 (ADR-0013, S3): /attempts/{id}/source (fenced source bundle); Finish bundle_b64/bundle_sha256/candidate_sha/
     workspace_untouched; Task candidate_sha/target_sha/candidate_tree, merge_result = real merge + post-merge smoke;
     Approval decision canceled/superseded; merge approval 409 target_moved (committed re-validation) / no_repository.
+    draft.7 (ADR-0015, S3): task approval decision is owner-only and 403 self_approval for the task's author; Approval
+    approver_role; task command `ready` 409 approval_required without an approve decision; `hold` refused on WAIT_APPROVAL.
     All state changes go through the domain transition service. Errors use error.schema.json.
 servers:
   - url: /api/v1
@@ -248,7 +250,7 @@ components:
     Attachment: { type: object, required: [id, filename, content_type, bytes, sha256, sensitivity], properties: { id: { $ref: '#/components/schemas/Uuid' }, project_id: { $ref: '#/components/schemas/Uuid' }, filename: { type: string }, content_type: { type: string }, bytes: { type: integer }, sha256: { $ref: '#/components/schemas/Digest' }, sensitivity: { enum: [normal, secret] }, created_at: { type: string } } }
     SpecRevision: { type: object, required: [id, spec_id, revision, content_digest, status], properties: { id: { $ref: '#/components/schemas/Uuid' }, spec_id: { $ref: '#/components/schemas/Uuid' }, revision: { type: integer }, content_digest: { $ref: '#/components/schemas/Digest' }, status: { enum: [draft, approved, superseded] }, approval_id: { type: ['string', 'null'] }, content_markdown: { type: string }, attachment_ids: { type: array, items: { type: string } }, proposal: { $ref: '#/components/schemas/Proposal' }, proposal_digest: { $ref: '#/components/schemas/Digest' }, version: { type: integer } } }
     DigestBoundDecision: { type: object, required: [decision, digest, expected_version], additionalProperties: false, properties: { decision: { enum: [approve, reject] }, digest: { $ref: '#/components/schemas/Digest' }, expected_version: { type: integer }, reason: { type: string, maxLength: 2000 } } }
-    Approval: { type: object, required: [id, subject, digest, policy_version, decision, version, created_at], properties: { id: { $ref: '#/components/schemas/Uuid' }, subject: { type: string }, digest: { $ref: '#/components/schemas/Digest' }, policy_version: { type: string }, approver: { type: string }, decision: { enum: [pending, approve, reject, canceled, superseded] }, version: { type: integer, minimum: 1 }, reason: { type: ['string', 'null'] }, created_at: { type: string, format: date-time }, superseded_at: { type: ['string', 'null'] } } }
+    Approval: { type: object, required: [id, subject, digest, policy_version, decision, version, created_at], properties: { id: { $ref: '#/components/schemas/Uuid' }, subject: { type: string }, digest: { $ref: '#/components/schemas/Digest' }, policy_version: { type: string }, approver: { type: string }, approver_role: { enum: [owner, operator, fleet_admin] }, decision: { enum: [pending, approve, reject, canceled, superseded] }, version: { type: integer, minimum: 1 }, reason: { type: ['string', 'null'] }, created_at: { type: string, format: date-time }, superseded_at: { type: ['string', 'null'] } } }
     MaterializeRequest: { type: object, required: [proposal_digest, expected_version], additionalProperties: false, properties: { proposal_digest: { $ref: '#/components/schemas/Digest' }, expected_version: { type: integer } } }
     TaskCreate: { type: object, required: [title, capability, acceptance_policy], additionalProperties: false, properties: { title: { type: string, minLength: 1, maxLength: 300 }, priority: { type: integer, minimum: 0, maximum: 4, default: 2 }, capability: { type: string }, pinned_agent: { type: ['string', 'null'] }, requirement_ids: { type: array, items: { type: string } }, retry_budget: { type: integer, minimum: 1, maximum: 3, default: 3 }, acceptance_policy: { type: string }, deadlines: { $ref: '#/components/schemas/Deadlines' } } }
     Task:
