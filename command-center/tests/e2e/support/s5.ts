@@ -4,7 +4,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { engineAdmin, ROOT } from './s1';
+import { execFileSync } from 'node:child_process';
+import { engineAdmin, ROOT, runScript } from './s1';
 
 export const SPEC_CATALOG = path.resolve(ROOT, '..', 'docs', 'Planka_AI_Command_Center_Spec_v1.0', 'acceptance-cases.json');
 export const REGISTRY = path.join(ROOT, 'tests', 'registry.json');
@@ -54,3 +55,13 @@ export function failThenPass(): { caseId: string; fail: FoundRun; pass: FoundRun
 }
 
 export const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+
+/** The stack's own source commit (the only commit a rerun can execute at; ADR-0016 §5). */
+export function stackHead(): string {
+  return execFileSync('git', ['-C', ROOT, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+}
+/** A signed official run of this exact commit that contains `caseId` (any result). */
+export const runAt = (sha: string, caseId?: string) => officialRuns().filter((r) => r.manifest.commit_sha === sha
+  && (!caseId || r.manifest.results.some((x) => x.case_id === caseId))).pop() ?? null;
+/** One pass of the host verification worker (scripts/rerun-worker.sh once). */
+export const rerunWorkerOnce = () => JSON.parse(runScript('rerun-worker.sh', ['once'], 600_000).trim().split('\n').pop()!);

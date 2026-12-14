@@ -569,6 +569,34 @@
       "test_nodes": [
         "E5-002 | 成功失敗影片及 trace"
       ]
+    },
+    {
+      "case_id": "E5-005",
+      "requirement_id": "FR-E5-005",
+      "executable_path": "tests/e2e/s5/E5-005.spec.ts",
+      "title": "E5-005 | 測試重跑白名單",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "E5-005 | 測試重跑白名單"
+      ]
+    },
+    {
+      "case_id": "E5-008",
+      "requirement_id": "FR-E5-008",
+      "executable_path": "tests/e2e/s5/E5-008.spec.ts",
+      "title": "E5-008 | artifact ACL 與 XSS",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "E5-008 | artifact ACL 與 XSS"
+      ]
     }
   ]
 }
