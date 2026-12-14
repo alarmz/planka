@@ -40,6 +40,23 @@
 
 - integration 19/19 PASS；unit + contract 897 PASS。
 
+### 2.2 試用版改動後的回歸 candidate `fcc18d9992205d394af1c7b0c38e5c3884e6abfe`（2026-12-14）
+- 目的：確認 ADR-0017 試用版對 env-up / compose / lib.sh 的改動沒有影響驗收環境 ccs1。
+- Gate `artifacts/command-center/S5/fcc18d99…/gate-20261214T072408Z.json` → **NO-GO**，`failed_case_ids` 為空。
+  **唯一原因**：e2e run `4480d69e-8cf2-4798-9aad-eebcb77a6194` 執行到一半時主機重開機，留下沒有 manifest 的 run 目錄，
+  gate 判定為 crashed/incomplete run（`evidence_errors`）。照 SPEC §10，當掉的 run 照實保留、不刪除，所以此 candidate 的 S5 gate 會一直是 NO-GO。
+  重開機後在同一 commit 重建 ccs1 並重跑 e2e，結果與 8c766112 相同。
+
+| Run | Suite | 結果 |
+|---|---|---|
+| `4480d69e-8cf2-4798-9aad-eebcb77a6194` | S5 e2e | 主機重開機中斷（沒有 manifest，保留） |
+| `064f47f2-be28-4476-8cf1-02d1b69a143c` | S5 e2e | 35/35 PASS（重開機後重跑） |
+| `29b27314-b20d-4d1b-8fe0-9ef05c71b89c` | S5 terminal | 9 PASS；B0-004、F2-012、E5-009 BLOCKED |
+| `094df8aa-f8a1-4ce3-acb2-e801db0315ef` | S5 contract | PASS |
+| `ae8402fa-9175-48af-b739-0901b3dc3301` | S5 negative-control | B0-003 FAIL（預期） |
+
+- integration 19/19 PASS。結論：試用版的改動沒有改變任何驗收結果；下一個 S5 gate 要在新的 candidate 上重跑。
+
 ## 3. 案例狀態
 | 案例 | 狀態 | 說明 |
 |---|---|---|
