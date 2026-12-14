@@ -36,7 +36,9 @@ guard_not_production() {
 load_env() { [ -f "$ENV_FILE" ] || { echo "missing $ENV_FILE; run scripts/env-up.sh" >&2; exit 2; }; set -a; . "$ENV_FILE"; set +a; }
 # ADR-0018: the ccs1 Engine joins the sandbox GitLab (overlay + its env) only while that sandbox's network exists.
 gitlab_overlay() {
-  [ "$_deploy" = s1 ] && [ "$_lc" != trial ] && [ -f "$STATE_DIR/gitlab.env" ] && docker network inspect ccs4-sandbox >/dev/null 2>&1
+  # only the S1 Engine stack itself (ccs1 on deploy/s1): never a stack a script points elsewhere (restore.sh -> deploy/s0, B0-005)
+  [ "$COMPOSE_FILE" = "$CC_ROOT/deploy/s1/compose.yml" ] && [ "$CC_STACK_NAME" = ccs1 ] && [ "$_lc" != trial ] \
+    && [ -f "$STATE_DIR/gitlab.env" ] && docker network inspect ccs4-sandbox >/dev/null 2>&1
 }
 dc() {
   if gitlab_overlay; then
