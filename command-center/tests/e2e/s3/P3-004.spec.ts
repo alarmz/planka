@@ -6,7 +6,7 @@
 // ADR-0013 §1: 「有效 Done」= SPEC §5 DONE: protected merge of the validated candidate, read back from git, post-merge smoke PASS.
 import { request as pwRequest } from '@playwright/test';
 import { test, expect, checkpoint } from '../support/fixtures';
-import { brief, dbq, engineLogin, engineUrl, observeFor, PlankaS1, pollUntil, s1Env, seedBoard, taskPageUrl, webLogin } from '../support/s1';
+import { brief, dbq, engineLogin, engineUrl, guardPage, observeFor, PlankaS1, pollUntil, s1Env, seedBoard, taskPageUrl, webLogin } from '../support/s1';
 import { attemptsOf, command, tmpDir } from '../support/s2';
 import {
   approveMerge, approvedDag, expectRealMerge, graph, grant, mainSha, proposalFixture, repoBind, startPipeline, stopPipeline,
@@ -15,7 +15,7 @@ import {
 
 test('P3-004 | 依賴阻塞與解除', {
   annotation: [{ type: 'case_id', description: 'P3-004' }, { type: 'requirement_id', description: 'FR-P3-004' }],
-}, async ({ page, request }, info) => {
+}, async ({ page, request, consoleGuard }, info) => {
   test.setTimeout(420_000);
   const label = `P3-004-${Date.now()}`;
   const seeded = await seedBoard(request, label);
@@ -64,6 +64,7 @@ test('P3-004 | 依賴阻塞與解除', {
 
     // The owner approves A's merge in the UI → A DONE → B released and dispatched.
     const ownerPage = await page.context().browser()!.newPage();
+    guardPage(ownerPage, consoleGuard, 'owner');  // SPEC §9.3: every page (internal review R9)
     await webLogin(ownerPage, 'owner');
     await ownerPage.goto(taskPageUrl(seeded.projectId, A.id));
     await ownerPage.getByTestId('merge-approve').click();

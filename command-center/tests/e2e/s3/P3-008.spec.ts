@@ -4,13 +4,13 @@
 // Then API/畫面/計數皆隔離；撤權後連線及下載失效
 import { request as pwRequest } from '@playwright/test';
 import { test, expect, checkpoint } from '../support/fixtures';
-import { engineLogin, engineUrl, seedBoard, taskPageUrl, webLogin } from '../support/s1';
+import { engineLogin, engineUrl, guardPage, seedBoard, taskPageUrl, webLogin } from '../support/s1';
 import { command, heldTask } from '../support/s2';
 import { createSpec, dashboard, grant, PNG_1PX, revoke, setDeps, sseCollect, upload } from '../support/s3';
 
 test('P3-008 | 跨專案 ACL/RBAC', {
   annotation: [{ type: 'case_id', description: 'P3-008' }, { type: 'requirement_id', description: 'FR-P3-008' }],
-}, async ({ page, request, browser }, info) => {
+}, async ({ page, request, browser, consoleGuard }, info) => {
   test.setTimeout(240_000);
   const label = `P3-008-${Date.now()}`;
   const mine = await seedBoard(request, `${label}-mine`);      // operator granted by seedBoard
@@ -55,6 +55,7 @@ test('P3-008 | 跨專案 ACL/RBAC', {
   expect((await upload(viewerCtx, mine.projectId, 'v.png', 'image/png', PNG_1PX)).status, 'viewer cannot upload').toBe(403);
   expect((await viewer.get(`/tasks/${otherTask.id}`)).status).toBe(404);
   const vPage = await browser.newPage();
+  guardPage(vPage, consoleGuard, 'viewer');  // SPEC §9.3: every page (internal review R9)
   await webLogin(vPage, 'viewer');
   await vPage.goto(taskPageUrl(mine.projectId, myTask.id));
   await expect(vPage.getByTestId('task-state')).toBeVisible();

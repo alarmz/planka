@@ -4,7 +4,7 @@
 // Then 未核准拒絕；核准綁 digest；修改後需重新核准
 import { request as pwRequest } from '@playwright/test';
 import { test, expect, checkpoint } from '../support/fixtures';
-import { brief, dbq, engineLogin, engineUrl, seedBoard, webLogin } from '../support/s1';
+import { brief, dbq, engineLogin, engineUrl, guardPage, seedBoard, webLogin } from '../support/s1';
 import { command } from '../support/s2';
 import { approveRevision, createSpec, grant, proposalFixture, revision, saveRevision, userOf } from '../support/s3';
 
@@ -43,6 +43,7 @@ test('P3-002 | 核准版本及修改失效', {
   const wrong = await approveRevision(owner, rev1.id, { digest: 'f'.repeat(64) });
   expect([wrong.status, (wrong.body as { code?: string }).code]).toEqual([409, 'digest_mismatch']);
   const ownerPage = await page.context().browser()!.newPage();
+  guardPage(ownerPage, consoleGuard, 'owner');  // SPEC §9.3: every page (internal review R9)
   await webLogin(ownerPage, 'owner');
   await ownerPage.goto(`${engineUrl()}/specs/${spec.id}`);
   await ownerPage.getByTestId('approve-reason').fill('內容確認無誤');

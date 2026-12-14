@@ -4,14 +4,14 @@
 // Then 訊息/附件與 session 正確保留，未產生開發副作用
 import crypto from 'node:crypto';
 import { test, expect, checkpoint } from '../support/fixtures';
-import { dbq, engineLogin, engineUrl, seedBoard, webLogin } from '../support/s1';
+import { dbq, engineLogin, engineUrl, guardPage, seedBoard, webLogin } from '../support/s1';
 import { conversationFixture, PNG_1PX } from '../support/s3';
 
 const count = (sql: string, params: unknown[] = []) => Number(dbq<{ n: number }>(sql, params)[0].n);
 
 test('P3-001 | 規格討論及圖片', {
   annotation: [{ type: 'case_id', description: 'P3-001' }, { type: 'requirement_id', description: 'FR-P3-001' }],
-}, async ({ page, request, browser }, info) => {
+}, async ({ page, request, browser, consoleGuard }, info) => {
   test.setTimeout(180_000);
   const label = `P3-001-${Date.now()}`;
   const seeded = await seedBoard(request, label);
@@ -60,6 +60,7 @@ test('P3-001 | 規格討論及圖片', {
   // The session survives a brand-new browser session (re-login), with the image and the draft intact.
   const ctx2 = await browser.newContext();
   const p2 = await ctx2.newPage();
+  guardPage(p2, consoleGuard, 'operator-relogin');  // SPEC §9.3: every page (internal review R9)
   await webLogin(p2, 'operator');
   await p2.goto(`${engineUrl()}/specs/${specId}`);
   await expect(p2.getByTestId('msg-row'), 'whole conversation restored').toHaveCount(4);
