@@ -69,6 +69,18 @@ def project_bytes(conn: Conn, project_id: Any) -> int:
     return int(r["used"]) if r else 0
 
 
+class QuotaRefused(ValueError):  # noqa: N818 - a refusal, raised to roll back the import
+    def __init__(self, project_id: Any, level: str) -> None:
+        super().__init__("evidence quota >= 95%: optional evidence is not stored (required evidence still is)")
+        self.project_id, self.level = project_id, level
+
+
+def quota_attention(conn: Conn, project_id: Any, level: str) -> None:
+    fleet.raise_attention(conn, f"project:{project_id}:evidence_quota_{level}", "critical" if level == "critical" else "warning",
+                          f"evidence storage at {level} level ({'>= 95%' if level == 'critical' else '>= 80%'} of the project quota)",
+                          project_id=project_id)
+
+
 def index_run(conn: Conn, run_dir: Path, m: dict[str, Any], project_id: Any, store_root: Path,
               verify_errors: list[str] | None = None) -> dict[str, Any]:
     """After the signature verified (importer): per-case results, intact evidence copied by hash, retention, project quota.
@@ -84,7 +96,7 @@ def index_run(conn: Conn, run_dir: Path, m: dict[str, Any], project_id: Any, sto
     for a in good:
         if a.get("case_id"):
             have.setdefault(a["case_id"], set()).add(a["type"])
-    statuses = intake.case_statuses(m["results"], have, need)
+    statuses = intake.case_statuses(m["results"], have, need, findings=verify_errors)
     for r in m["results"]:
         conn.execute("""insert into engine.test_results (run_id, case_id, status, attempt, candidate_sha, commit_sha, env_digest, finished_at)
                         values (%s,%s,%s,%s,%s,%s,%s,%s) on conflict do nothing""",
@@ -101,15 +113,18 @@ def index_run(conn: Conn, run_dir: Path, m: dict[str, Any], project_id: Any, sto
     level = policy.quota_level(used, limit)
     required = bool(conn.execute("select 1 from engine.test_cases where case_id = any(%s) and required", [[r["case_id"] for r in m["results"]]]).fetchone())
     if level != "ok":
-        fleet.raise_attention(conn, f"project:{project_id}:evidence_quota_{level}", "critical" if level == "critical" else "warning",
-                              f"evidence storage at {level} level ({'>= 95%' if level == 'critical' else '>= 80%'} of the project quota)",
-                              project_id=project_id)
+        quota_attention(conn, project_id, level)
     if not policy.quota_allows(level, required=required):
-        raise ValueError("evidence quota >= 95%: optional evidence is not stored (required evidence still is)")
+        raise QuotaRefused(project_id, level)
     if indexed:
         return {"evidence": "already indexed", "quota": level}
+    if level == "critical":  # >= 95%: only the evidence of required cases (and run-level files) is stored
+        req = {r["case_id"] for r in conn.execute("select case_id from engine.test_cases where case_id = any(%s) and required",
+                                                  [[x["case_id"] for x in m["results"]]]).fetchall()}
+        good = [a for a in good if not a.get("case_id") or a["case_id"] in req]
     status = statuses
-    gate_run = m.get("stage", "").startswith("S") and not m.get("task_id")
+    rerun = bool(conn.execute("select 1 from engine.rerun_jobs where id = %s", [run_id]).fetchone())
+    gate_run = m.get("stage", "").startswith("S") and not m.get("task_id") and not rerun  # a rerun is never gate evidence
     for a in good:
         src = (run_dir / a["relpath"]).resolve()
         store.put(store_root, src, a["sha256"], int(a["bytes"]))
@@ -264,7 +279,12 @@ def retention_cleanup(conn: Conn, store_root: Path, now: datetime, actor: str, p
                            where e.state = 'stored' and e.retention_until <= %s
                              and (%s::uuid is null or e.run_id in (select run_id from engine.test_run_links where project_id = %s::uuid))
                            for update of e""", [list(PENDING_STATES), now, project_id, project_id]).fetchall()
-    ids = policy.cleanup_plan([dict(r) for r in rows], now, pending_candidates=pending)
+    hist: dict[str, list[dict[str, Any]]] = {}
+    for r in conn.execute("select case_id, status, candidate_sha, env_digest, finished_at from engine.test_results").fetchall():
+        hist.setdefault(r["case_id"], []).append({"status": r["status"], "candidate_sha": r["candidate_sha"] or "",
+                                                  "env_digest": r["env_digest"] or "", "at": r["finished_at"] or datetime.min.replace(tzinfo=UTC)})
+    flaky = {c for c, h in hist.items() if policy.flaky_state(h) == "FLAKY"}  # every project: the failing evidence stays (SPEC §9)
+    ids = policy.cleanup_plan([dict(r) for r in rows], now, pending_candidates=pending, flaky_cases=flaky)
     by = {str(r["id"]): r for r in rows}
     for i in ids:
         e = by[i]

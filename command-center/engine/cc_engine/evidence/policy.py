@@ -14,11 +14,14 @@ def retention_until(finalized_at: datetime, status: str, *, stage_gate: bool) ->
     return finalized_at + timedelta(days=days)
 
 
-def cleanup_plan(rows: list[dict[str, Any]], now: datetime, *, pending_candidates: set[str]) -> list[str]:
-    """Evidence ids the retention job may delete: expired, still stored, no legal hold, not evidence of a pending candidate."""
+def cleanup_plan(rows: list[dict[str, Any]], now: datetime, *, pending_candidates: set[str],
+                 flaky_cases: set[str] | frozenset[str] = frozenset()) -> list[str]:
+    """Evidence ids the retention job may delete: expired, still stored, no legal hold, not evidence of a pending candidate,
+    and not evidence of a case that is still FLAKY (SPEC §9: the original failing evidence stays until it is cleared)."""
     return [str(r["id"]) for r in rows
             if r["state"] == "stored" and r["retention_until"] is not None and r["retention_until"] <= now
-            and not r.get("legal_hold") and not r.get("pending") and r.get("candidate_sha") not in pending_candidates]
+            and not r.get("legal_hold") and not r.get("pending") and r.get("candidate_sha") not in pending_candidates
+            and r.get("case_id") not in flaky_cases]
 
 
 def flaky_state(history: list[dict[str, Any]]) -> str | None:
@@ -27,6 +30,9 @@ def flaky_state(history: list[dict[str, Any]]) -> str | None:
     runs = sorted(history, key=lambda r: r["at"])
     flaky_at: Any = None
     for i, r in enumerate(runs):
+        if r["status"] == "FLAKY":  # FAIL then PASS within one run (intake.case_statuses)
+            flaky_at = i
+            continue
         if r["status"] != "PASS":
             continue
         if any(p["status"] == "FAIL" and p["candidate_sha"] == r["candidate_sha"] and p["env_digest"] == r["env_digest"] for p in runs[:i]):
