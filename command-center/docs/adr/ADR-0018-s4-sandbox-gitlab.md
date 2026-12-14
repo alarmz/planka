@@ -65,3 +65,22 @@ D-02（公司 sandbox 專案、公司 CA、token scope、tier、branch protectio
 - **MR 留言**：每個 review verdict 以 `note` outbox 操作貼到該 dev attempt 的 MR，內容含 candidate SHA、reviewer agent 與
   provider、findings 表格。每個 dev attempt 有自己的分支與 MR；被退回的舊 MR 與留言保留為歷史，merge digest 只綁最新 review。
 - 留言目前以 broker 身份發出（`cc-reviewer` 專用 token 待 D-05 定案 independent reviewer 身份後啟用）。
+
+## 6. 正式驗收前補的三項（G4 UI 案例試跑發現）
+- **target race 後重審重驗（G4-006）**：ACCEPTANCE 寫「新 candidate 重審重驗」，SPEC §5 表格要求 MERGE_PENDING 時
+  「approvals、review、test、CI、evidence 對準同一 candidate」。舊 review 綁的是舊 candidate，所以 GitLab 專案 retarget 後改走
+  `MERGE_PENDING → REVIEW_QUEUED`（狀態機新增這一條邊，`_ADR_0018`），再經 validation 才回 MERGE_PENDING。
+  - **S3 local 專案維持 ADR-0013 的 `MERGE_PENDING → VALIDATION_QUEUED`**，不動已收集的 S3 證據。依 SPEC 字面，local 也應重審；
+    是否一併改成重審，**待 owner 決定**（Q-S4-01）。
+- **merge 進行中不算 unrecorded**：worker 推上 main、還沒記錄的那幾秒，sweeper（每 2 秒）會看到「main 已含 candidate、task 仍
+  MERGE_PENDING」，誤發 `merge_unrecorded`（這個 attention 原本是給 DB commit 遺失用的，E7）。現在 merge op 還在 pending
+  時 sweeper 跳過。
+- **共用 sandbox 的自我修復**：G4-010 會故意讓 main 缺 `docs/RELEASE.md`。案例若在 revert 前失敗，main 會一直壞，後面的合併全都
+  smoke 失敗（試跑時真的發生）。現在 G4-010 失敗時也會在 `finally` 做受控 revert。所有 S4 案例與 integration 測試開始前，先
+  檢查 main 是否含 smoke 必要路徑；缺的話用 `scripts/gitlab-up.sh` 重新同步 seed（在 main 上加一個新 commit，不 force push）。
+- **證據一個 run 只有一種 profile**：gate 會逐案檢查 run 的 profile（`sandbox` 案例不能用 `fake` run 證明）。`run-suite.sh`
+  新增 `PROFILE=sandbox`：只選 sandbox profile 的案例（`cc_evidence select --profile`），存到 `<stage>-sandbox` bucket，
+  manifest 記 `profile: sandbox`；gate 同時讀 `<stage>` 與 `<stage>-sandbox`。預設 `PROFILE=fake` 的選案結果不變。
+- **一個 GitLab 專案一個 mirror**：原本每個綁定的 CC 專案各有一個 mirror，worker 每輪逐一 fetch；試跑時 47 個專案讓每輪
+  變成 40–90 秒，broker 動作（例如 review 留言）都在排隊。所有綁定都指向同一個設定的 GitLab 專案，mirror 裡的 ref 也都以
+  task id 區分，所以改成共用 `gl-<GitLab project id>`，每輪只 fetch 一次。舊的逐專案 mirror 只有測試資料，留在原地不刪。

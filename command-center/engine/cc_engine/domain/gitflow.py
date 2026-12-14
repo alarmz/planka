@@ -159,6 +159,8 @@ def reconcile_merges(conn: Conn, cid: str | None = None) -> int:
         key = f"task:{t['id']}:merge_unrecorded"
         if conn.execute("select 1 from engine.attentions where dedup_key = %s and state <> 'resolved'", [key]).fetchone():
             continue
+        if gitlab_flow.merge_queued(conn, t):   # the broker is merging right now (pushed, not yet recorded): not a lost commit
+            continue
         if merged_unrecorded(conn, t):
             fleet.raise_attention(conn, key, "critical", "git main already holds the candidate but the merge was never recorded: "
                                   "the owner approves the merge again to record it (cancel and reject are refused)",
@@ -220,8 +222,13 @@ def retarget(conn: Conn, t: dict[str, Any], a: dict[str, Any], r: Path, current:
         return 409, {"code": "target_moved", "message": "main moved and the change now conflicts", "details": {"state": "NEEDS_ATTENTION"}}
     conn.execute("""update engine.tasks set candidate_sha = %s, target_sha = %s, candidate_tree = %s, merge_approval_id = null where id = %s""",
                  [c["candidate_sha"], c["target_sha"], c["tree"], t["id"]])
-    if is_gitlab(conn, t["project_id"]):   # the new candidate gets its own branch and pipeline (G4-006: re-validated)
+    if is_gitlab(conn, t["project_id"]):
+        # ADR-0018 §6: the new candidate gets its own branch and pipeline, and is reviewed AND validated again (G4-006): the old
+        # review is bound to the old candidate (SPEC §5 table). Local (S3) projects keep ADR-0013's re-validation.
         gitlab_flow.enqueue_candidate(conn, t, None, t["candidate_head_sha"], c["candidate_sha"])
+        service.transition(conn, t, "REVIEW_QUEUED", actor, cid, f"target moved to {current[:12]}: new candidate must be reviewed and validated")
+        return 409, {"code": "target_moved", "message": "main moved: a new candidate was built and must be reviewed and validated again",
+                     "details": {"state": "REVIEW_QUEUED", "candidate_sha": c["candidate_sha"]}}
     service.transition(conn, t, "VALIDATION_QUEUED", actor, cid, f"target moved to {current[:12]}: new candidate must be validated")
     return 409, {"code": "target_moved", "message": "main moved: a new candidate was built and must be validated again",
                  "details": {"state": "VALIDATION_QUEUED", "candidate_sha": c["candidate_sha"]}}

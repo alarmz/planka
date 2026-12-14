@@ -264,8 +264,12 @@ function TaskControls({ t, role, reload }: { t: Task; role: string | null; reloa
     try {
       const a = await api<Approval>(`/approvals/${t.merge_approval_id}`);
       await post(`/approvals/${a.id}/decision`, { decision: 'approve', digest: a.digest, expected_version: a.version });
-      setMsg('已核准合併。');
-    } catch (e) { setMsg(`操作失敗：${(e as ApiError).message}`); }
+      const now = await api<Task>(`/tasks/${t.id}`);   // ADR-0018: a GitLab merge is queued for the broker (HTTP 202)
+      setMsg(now.state === 'MERGE_PENDING' ? '已核准，Git broker 正在合併並回查（完成後才會 DONE）。' : '已核准合併。');
+    } catch (e) {
+      const err = e as ApiError;
+      setMsg(err.code === 'ci_not_passed' ? '操作失敗：此 candidate 的 CI pipeline 尚未通過，不可合併。' : `操作失敗：${err.message}`);
+    }
     reload();
   };
   const saveDeps = async () => {

@@ -116,3 +116,21 @@ def test_select_with_no_matching_files_fails_loudly(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "CC_ROOT", tmp_path)
     monkeypatch.setattr(cli, "catalog", lambda: [{"case_id": "B0-001", "stage": "S0"}])
     assert cli.main(["select", "--stage", "S0", "--suite", "terminal"]) == 4
+
+
+def test_select_splits_runs_by_profile(tmp_path, monkeypatch):
+    """ADR-0018: a run has ONE profile (gate checks it per case); sandbox cases run in their own PROFILE=sandbox run and never
+    leak into the default fake run of the same stage."""
+    for rel in ["tests/e2e/baseline/B0-001.spec.ts", "tests/e2e/s4/G4-001.spec.ts", "tests/terminal/test_g4_005_dedup.py",
+                "tests/terminal/test_b0_004_doctor.py"]:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("")
+    monkeypatch.setattr(cli, "CC_ROOT", tmp_path)
+    monkeypatch.setattr(cli, "catalog", lambda: [{"case_id": "B0-001", "stage": "S0"}, {"case_id": "B0-004", "stage": "S0", "profile": "fake"},
+                                                 {"case_id": "G4-001", "stage": "S4", "profile": "sandbox"},
+                                                 {"case_id": "G4-005", "stage": "S4", "profile": "sandbox"}])
+    assert cli.select_tests("S4", "e2e") == ["tests/e2e/baseline/B0-001.spec.ts"]
+    assert cli.select_tests("S4", "e2e", "sandbox") == ["tests/e2e/s4/G4-001.spec.ts"]
+    assert cli.select_tests("S4", "terminal", "sandbox") == ["tests/terminal/test_g4_005_dedup.py"]
+    assert cli.select_tests("S3", "e2e", "sandbox") == []
+    assert cli.main(["select", "--stage", "S4", "--suite", "e2e", "--profile", "sandbox"]) == 0

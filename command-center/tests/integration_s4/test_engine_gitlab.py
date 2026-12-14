@@ -6,6 +6,7 @@ G4-006 target race -> new candidate re-validated and re-run through CI; G4-008 a
 G4-009 duplicate/old webhook never regresses CI state; G4-010 smoke failure -> no DONE, controlled revert."""
 from __future__ import annotations
 
+import json
 import subprocess
 import time
 import uuid
@@ -17,6 +18,14 @@ from cc_engine.adapters import git_gitlab
 from cc_testkit.fleet import command, held_task, register, runner_ctl
 from cc_testkit.http import Client
 from cc_testkit.stack import Stack, admin, idem
+
+
+def engine_sql(sql: str, **params: str) -> None:
+    """Test-only write into the Engine DB (psql over the container's local socket, values bound as psql variables)."""
+    args = [x for k, v in params.items() for x in ("-v", f"{k}={v}")]
+    p = subprocess.run(["docker", "exec", "-i", "ccs1-engine-db-1", "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "cc_engine",  # noqa: S603,S607
+                        "-d", "cc_engine", *args], input=sql + ";\n", capture_output=True, text=True, timeout=30, check=False)
+    assert p.returncode == 0, p.stderr
 
 
 def wait(fn, pred, timeout: float, what: str):  # type: ignore[no-untyped-def]
@@ -59,7 +68,15 @@ def st() -> Stack:
 
 
 @pytest.fixture()
-def project(st: Stack) -> str:
+def project(st: Stack, glcfg) -> str:  # type: ignore[no-untyped-def]
+    # the sandbox is shared: a test that broke main before its revert must not poison the next (seed re-sync = a new commit)
+    required = {"README.md", "ci/run-tests.sh", "docs/RELEASE.md"}
+    gl = git_gitlab.GitLabClient(glcfg)
+    tree = lambda: {x["path"] for x in gl.request(  # noqa: E731
+        "GET", gl._p("/repository/tree"), params={"ref": "main", "recursive": "true", "per_page": 100})}
+    if not required <= tree():
+        subprocess.run(["bash", "scripts/gitlab-up.sh"], cwd=Path(__file__).resolve().parents[2], check=True, capture_output=True, timeout=900)  # noqa: S603,S607
+        assert required <= tree(), "sandbox main restored from the seed"
     pid: str = st.seed_board(f"IT-G4-{uuid.uuid4().hex[:6]}")["project_id"]
     admin("repo-bind", "--project-id", pid, "--kind", "gitlab")
     admin("grant", "--username", st.env["CC_OWNER_USERNAME"], "--project-id", pid, "--role", "owner")
@@ -100,7 +117,7 @@ def test_g4_ci_fail_fix_pass_then_merge_read_back(tmp_path: Path, st: Stack, pro
     g = wait(lambda: git_of(op, tid), lambda x: x["ci"] is not None and x["ci"]["status"] in git_gitlab.FINAL_PIPELINE_STATES, 420, "fixed pipeline")
     assert g["ci"]["status"] == "success" and g["ci"]["candidate_sha"] == t["candidate_sha"], g["ci"]
     assert g["mr_iid"] and g["candidate_ref"].startswith(f"cc/candidate/{tid}/")
-    assert all(o["state"] == "done" for o in g["ops"]), g["ops"]
+    g = wait(lambda: git_of(op, tid), lambda x: all(o["state"] == "done" for o in x["ops"]), 60, "all broker ops done (the review note is async)")
     # G4-001: one MR per dev attempt, each with its own agent branch; nothing of the agent's ever lands on main by itself
     assert gl.branch_sha(g["candidate_ref"]) == t["candidate_sha"]
     main_before = gl.branch_sha("main")
@@ -154,6 +171,8 @@ def test_g4_target_race_rebuilds_and_revalidates_the_candidate(tmp_path: Path, s
         g = git_of(op, b)
         assert g["candidate_ref"].endswith("/2"), g["candidate_ref"]
         nb = wait(lambda: task_of(op, b), lambda x: x["state"] == "MERGE_PENDING" and x["candidate_sha"] != old, 600, "B re-validated")
+        stages = [x["stage_kind"] for x in _attempts(op, b)]
+        assert stages.count("review") == 2 and stages.count("validation") == 2, f"new candidate re-reviewed and re-validated: {stages}"
     wait(lambda: git_of(op, b), lambda x: x["ci"] is not None and x["ci"]["candidate_sha"] == nb["candidate_sha"] and x["ci"]["status"] == "success",
          420, "B new candidate CI")
     assert approve(owner, nb["merge_approval_id"]).status == 202
@@ -291,3 +310,33 @@ def test_g4_003_review_fail_fix_pass_keeps_history_and_only_the_new_candidate_co
     assert t["candidate_sha"] not in first[0], "the old review named the old candidate"
     appr = owner.get(f"/api/v1/approvals/{t['merge_approval_id']}").body
     assert appr["decision"] == "pending"   # bound to the latest review of the new candidate (merge digest)
+
+
+def test_g4_a_merge_the_broker_is_still_running_is_not_reported_as_unrecorded(tmp_path: Path, st: Stack, project: str, glcfg) -> None:  # type: ignore[no-untyped-def]
+    """Race seen in the G4 dev run: between the broker's push to main and its record, the sweeper (every 2 s) saw "main holds the
+    candidate, task still MERGE_PENDING" and raised merge_unrecorded (meant for a lost DB commit, not for a merge in flight)."""
+    from cc_engine.adapters import git_local
+    op, owner = st.engine_as("operator"), st.engine_as("owner")
+    tid = held_task(op, project, "G4 merge 進行中不是 unrecorded")["id"]
+    with Fleet(tmp_path, project, "success"):
+        assert command(op, tid, "ready").status == 200
+        t = wait(lambda: task_of(op, tid), lambda x: x["state"] == "MERGE_PENDING", 600, "MERGE_PENDING")
+    g = wait(lambda: git_of(op, tid), lambda x: x["ci"] is not None and x["ci"]["status"] == "success", 420, "CI success")
+    # the merge op exists but the worker has not finished it (held back), and the broker's push already landed on main
+    payload = {"candidate_sha": t["candidate_sha"], "target_sha": t["target_sha"], "tree": t["candidate_tree"], "approval_id": t["merge_approval_id"]}
+    op_key = f"merge:{t['merge_approval_id']}"
+    engine_sql("insert into engine.git_ops (op_key, project_id, task_id, kind, payload, next_at) "
+               "values (:'k', :'p'::uuid, :'t'::uuid, 'merge', :'j'::jsonb, now() + interval '1 hour')",
+               k=op_key, p=project, t=tid, j=json.dumps(payload))
+    r = git_gitlab.ensure_mirror(tmp_path / "git", "race", glcfg)
+    git_gitlab._rgit(r, glcfg, "fetch", "-q", "--no-tags", glcfg.remote, f"+refs/heads/{g['candidate_ref']}:refs/heads/cand")
+    m = git_gitlab.merge_push(r, glcfg, t["candidate_sha"], t["target_sha"], t["candidate_tree"])
+    assert m["merged_sha"] == t["candidate_sha"] and git_local.head(r) == t["candidate_sha"]
+    time.sleep(12)   # several sweeper rounds + a mirror sync
+    key = f"task:{tid}:merge_unrecorded"
+    raised = [a for a in owner.get("/api/v1/attentions").body["items"] if a["dedup_key"] == key and a.get("state") != "resolved"]
+    assert not raised, f"a merge the broker is still running must not be reported as unrecorded: {raised}"
+    # the broker then finishes: already merged, read back, DONE
+    engine_sql("update engine.git_ops set next_at = now() where op_key = :'k'", k=op_key)
+    done = wait(lambda: task_of(op, tid), lambda x: x["state"] in ("DONE", "NEEDS_ATTENTION"), 120, "DONE")
+    assert done["state"] == "DONE" and done["merge_result"]["already_merged"] is True, done

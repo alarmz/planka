@@ -49,7 +49,10 @@ ADR_0015 = {
     ("REVIEWING", "REVIEW_QUEUED"), ("VALIDATING", "VALIDATION_QUEUED"),
     ("RECOVERY_PENDING", "REVIEW_QUEUED"), ("RECOVERY_PENDING", "VALIDATION_QUEUED"),
 }
-EXPECTED = DIAGRAM | TABLE | ADR_0010 | ADR_0013 | ADR_0015
+# ADR-0018 §6 (SPEC §5 table "MERGE_PENDING: approvals、review、test、CI、evidence 對準同一 candidate"; ACCEPTANCE G4-006
+# "新 candidate 重審重驗"): when main moved, the rebuilt candidate goes back to REVIEW, not straight to validation
+ADR_0018 = {("MERGE_PENDING", "REVIEW_QUEUED")}
+EXPECTED = DIAGRAM | TABLE | ADR_0010 | ADR_0013 | ADR_0015 | ADR_0018
 
 
 def sm():  # imported lazily so every test fails individually (RED) with ModuleNotFoundError until W1 lands

@@ -40,7 +40,9 @@ def client() -> git_gitlab.GitLabClient:
 
 
 def mirror_key(project_id: Any) -> str:
-    return f"gl-{project_id}"
+    """ADR-0018 §6: every bound project mirrors the one configured GitLab project, so they share its mirror (one fetch per
+    worker round). Refs inside are task-scoped (refs/cc/...<task id>...), so projects never collide."""
+    return f"gl-{config().project_id}"
 
 
 def mirror(root: Path, project_id: Any) -> Path:
@@ -235,9 +237,9 @@ def work(dsn: str, root: Path) -> None:
 
 def sync_mirrors(dsn: str, root: Path) -> None:
     with tx(dsn) as conn:
-        ids = [r["id"] for r in conn.execute("select id from engine.projects where repo_binding = 'gitlab'").fetchall()]
-    for pid in ids:
-        git_gitlab.ensure_mirror(root, mirror_key(pid), config())
+        bound = conn.execute("select id from engine.projects where repo_binding = 'gitlab' limit 1").fetchall()
+    if bound:
+        git_gitlab.ensure_mirror(root, mirror_key(bound[0]["id"]), config())
 
 
 def _claim(dsn: str, limit: int = 20) -> list[dict[str, Any]]:
