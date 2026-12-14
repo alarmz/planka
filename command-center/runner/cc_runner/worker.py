@@ -350,6 +350,8 @@ class Attempt:
             v = normalize.verdict_of(self.events)
             if v and self.c["envelope"].get("stage_kind") in ("review", "validation"):
                 body["verdict"], body["findings"] = v["verdict"], v["findings"]
+                if v.get("evidence_refs"):   # ADR-0018 §5 (SPEC §6.2 review schema)
+                    body["evidence_refs"] = v["evidence_refs"]
                 if self.repo:
                     body["candidate_sha"] = v.get("candidate_sha")
             if self.repo:

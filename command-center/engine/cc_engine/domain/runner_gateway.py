@@ -12,7 +12,7 @@ from typing import Any
 from psycopg.types.json import Jsonb
 
 from cc_engine.db.conn import Conn, must
-from cc_engine.domain import fleet, gitflow, pipeline, service
+from cc_engine.domain import fleet, gitflow, gitlab_flow, pipeline, service
 from cc_engine.domain.errors import ApiError, conflict, not_found
 from cc_engine.scheduler import claim
 
@@ -205,14 +205,22 @@ def finish(conn: Conn, agent: dict[str, Any], attempt_id: Any, key: str, body: d
     t0 = must(conn.execute("select * from engine.tasks where id = %s", [att["task_id"]]).fetchone())
     if state == "succeeded" and att["stage_kind"] in ("review", "validation") and not gitflow.stage_checked_candidate(conn, t0, att, body):
         state, fclass = "failed", "evidence_missing"  # ADR-0013 §1: a verdict counts only for the exact, untouched candidate
+    gitlab_review = att["stage_kind"] == "review" and gitflow.is_gitlab(conn, t0["project_id"])
+    if state == "succeeded" and gitlab_review and gitlab_flow.review_schema_errors(body):
+        state, fclass = "failed", "evidence_missing"   # ADR-0018 §5: a review without the SPEC §6.2 schema never counts
+        service.audit(conn, f"runner:{agent['id']}", "review.schema_rejected", f"attempt:{attempt_id}",
+                      ",".join(gitlab_flow.review_schema_errors(body))[:300], cid)
     if state == "succeeded" and att["stage_kind"] == "dev" and t0["state"] == "RUNNING" and gitflow.bound(conn, t0["project_id"]):
         git_fail = gitflow.dev_result(conn, t0, att, body, f"runner:{agent['id']}", cid)
         if git_fail:
             state, fclass = "failed", git_fail
     conn.execute("""update engine.attempts set state = %s, exit_code = %s, failure_class = %s, finished_at = engine.now(), tree_clear = %s,
-                    verdict = %s, findings = %s where id = %s""",
+                    verdict = %s, findings = %s, evidence_refs = %s where id = %s""",
                  [state, exit_code, fclass, tree_clear, verdict if state == "succeeded" else None,
-                  Jsonb(body.get("findings") or []) if verdict else None, attempt_id])
+                  Jsonb(body.get("findings") or []) if verdict else None,
+                  Jsonb(body["evidence_refs"]) if isinstance(body.get("evidence_refs"), list) else None, attempt_id])
+    if state == "succeeded" and gitlab_review and verdict:
+        gitlab_flow.enqueue_review_note(conn, t0, att, agent, verdict, list(body.get("findings") or []), list(body.get("evidence_refs") or []))
     conn.execute("update engine.leases set released_at = clock_timestamp() where id = %s", [ls["id"]])
     t = service.lock_task(conn, att["task_id"])
     actor = f"runner:{agent['id']}"

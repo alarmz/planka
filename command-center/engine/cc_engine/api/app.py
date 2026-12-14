@@ -439,11 +439,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         key = _key(idempotency_key)
         b = _shape(body, {"epoch": int, "fencing_token": str, "exit_code": int, "head_sha": (str, type(None))},
                    {"failure_class": (str, type(None)), "tree_clear": (bool, type(None)), "verdict": (str, type(None)), "findings": list,
-                    "bundle_b64": str, "bundle_sha256": str, "candidate_sha": (str, type(None)), "workspace_untouched": bool})
+                    "bundle_b64": str, "bundle_sha256": str, "candidate_sha": (str, type(None)), "workspace_untouched": bool,
+                    "evidence_refs": list})
         if b.get("verdict") is not None and b["verdict"] not in ("accept", "changes_requested", "pass", "fail"):  # ADR-0012 §5
             raise _bad("unknown verdict")
         if len(b.get("findings", [])) > 50 or not all(isinstance(f, dict) for f in b.get("findings", [])):
             raise _bad("findings must be at most 50 objects")
+        if len(b.get("evidence_refs", [])) > 20 or not all(isinstance(r, str) and len(r) <= 200 for r in b.get("evidence_refs", [])):
+            raise _bad("evidence_refs must be at most 20 strings")
         with tx(cfg.db_dsn) as conn:
             return runner_gateway.finish(conn, _agent(conn, authorization), _uuid(attempt_id, "attempt"), key, b, request.state.cid)
 

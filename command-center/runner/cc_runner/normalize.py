@@ -98,6 +98,21 @@ def _error(ctx: Ctx, text: object, code: object = None) -> dict[str, Any]:
 VERDICTS = frozenset({"accept", "changes_requested", "pass", "fail"})
 
 
+def _finding(f: dict[str, Any]) -> dict[str, Any]:
+    """S3 shape {severity, title}, plus the SPEC §6.2 review fields when present and correctly typed (ADR-0018 §5).
+    Wrongly typed fields are dropped, never coerced: the Engine then refuses the review instead of guessing."""
+    out: dict[str, Any] = {"severity": redact(str(f.get("severity", "")))[:20], "title": redact(str(f.get("title", "")))[:300]}
+    if isinstance(f.get("path"), str):
+        out["path"] = redact(f["path"])[:300]
+    if "line" in f and (f["line"] is None or (isinstance(f["line"], int) and not isinstance(f["line"], bool))):
+        out["line"] = f["line"]
+    if isinstance(f.get("reason"), str):
+        out["reason"] = redact(f["reason"])[:2000]
+    if isinstance(f.get("test_gap"), bool):
+        out["test_gap"] = f["test_gap"]
+    return out
+
+
 def _message(ctx: Ctx, text: str) -> dict[str, Any]:
     """An agent message; a review/validation stage verdict (ADR-0012 §5) is a JSON object {"cc_verdict", "findings"}."""
     data: dict[str, Any] = {"text": redact(text)}
@@ -109,8 +124,10 @@ def _message(ctx: Ctx, text: str) -> dict[str, Any]:
         raw_findings = o.get("findings")
         findings: list[Any] = raw_findings if isinstance(raw_findings, list) else []
         data["verdict"] = o["cc_verdict"]
-        data["findings"] = [{"severity": redact(str(f.get("severity", "")))[:20], "title": redact(str(f.get("title", "")))[:300]}
-                            for f in findings[:50] if isinstance(f, dict)]
+        data["findings"] = [_finding(f) for f in findings[:50] if isinstance(f, dict)]
+        refs = o.get("evidence_refs")
+        if isinstance(refs, list):
+            data["evidence_refs"] = [redact(r)[:200] for r in refs[:20] if isinstance(r, str)]
         cand = o.get("candidate_sha")  # ADR-0013 §1: the commit the stage actually checked
         if isinstance(cand, str) and re.fullmatch(r"[0-9a-f]{40}", cand):
             data["candidate_sha"] = cand
@@ -122,7 +139,10 @@ def verdict_of(events: list[dict[str, Any]]) -> dict[str, Any] | None:
     for e in reversed(events):
         d = e.get("data") or {}
         if e.get("kind") == "message" and d.get("verdict") in VERDICTS:
-            return {"verdict": d["verdict"], "findings": list(d.get("findings") or []), "candidate_sha": d.get("candidate_sha")}
+            out = {"verdict": d["verdict"], "findings": list(d.get("findings") or []), "candidate_sha": d.get("candidate_sha")}
+            if d.get("evidence_refs"):   # ADR-0018 §5: only when the provider cited evidence
+                out["evidence_refs"] = list(d["evidence_refs"])
+            return out
     return None
 
 

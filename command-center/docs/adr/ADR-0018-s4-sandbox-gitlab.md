@@ -53,3 +53,15 @@ D-02（公司 sandbox 專案、公司 CA、token scope、tier、branch protectio
 - **post-merge smoke**：沿用宣告式 smoke（在鏡像 fetch 後的 `main` 上檢查）。失敗 → NEEDS_ATTENTION + critical
   attention；owner 可呼叫受控 revert（G4-010）：broker 在 `main` 上新增一個 commit，tree = `target_before` 的 tree，
   parent = 合入的 commit（不改寫歷史、不 force push），以 fast-forward push 套用並回查。
+
+## 5. 跨 provider review 與 review schema（F-S4-W6-02，G4-002/003）
+- **派工**：review 除了既有的「不同身份、不可審自己的任務」，再加上**跨 provider**（SPEC §6.2 預設：Claude dev → Codex review，
+  反之亦然）。沒有合格 reviewer 時 task 停在 REVIEW_QUEUED，絕不自審。既有測試全部已是跨 provider，不需修改。
+- **Schema**（GitLab 專案）：review verdict 必須符合 `{candidate_sha, verdict, findings:[severity, path, line, reason, test_gap],
+  evidence_refs}`；severity ∈ critical/major/minor/info，path 為 repo 內相對路徑（不可 `..`、不可絕對路徑），line ≥ 1 或 null
+  （檔案層級），test_gap 為 boolean；changes_requested 至少一個 finding。不符 → attempt `evidence_missing`，不算 review。
+  verdict 名稱沿用既有 `accept`（= SPEC 的 approve），不改 frozen draft 的 enum。
+- Runner 只轉送型別正確的欄位（型別錯就丟掉、不轉換），讓 Engine 拒絕而不是猜。S3 local 流程的 `{severity, title}` 不變。
+- **MR 留言**：每個 review verdict 以 `note` outbox 操作貼到該 dev attempt 的 MR，內容含 candidate SHA、reviewer agent 與
+  provider、findings 表格。每個 dev attempt 有自己的分支與 MR；被退回的舊 MR 與留言保留為歷史，merge digest 只綁最新 review。
+- 留言目前以 broker 身份發出（`cc-reviewer` 專用 token 待 D-05 定案 independent reviewer 身份後啟用）。

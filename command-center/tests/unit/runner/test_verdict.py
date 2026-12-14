@@ -57,3 +57,16 @@ def test_malformed_candidate_sha_is_dropped(bad):
     ev = nz().normalize_line("claude", claude_msg(json.dumps({"cc_verdict": "accept", "candidate_sha": bad})), CTX)
     assert ev["data"]["verdict"] == "accept" and "candidate_sha" not in ev["data"]
     assert nz().verdict_of([ev])["candidate_sha"] is None
+
+
+def test_review_findings_keep_the_spec_fields_when_present():
+    """ADR-0018 §5 (SPEC §6.2 review schema): path, line, reason, test_gap and evidence_refs reach the Engine (redacted, bounded);
+    a finding without them keeps the S3 shape {severity, title}."""
+    f = {"severity": "major", "title": "missing test", "path": "work/a.md", "line": 3, "reason": "no test for the change", "test_gap": True}
+    msg = {"cc_verdict": "changes_requested", "findings": [f, {"severity": "minor", "title": "nit"}], "evidence_refs": ["run:abc", 7]}
+    ev = nz().normalize_line("codex", codex_msg(json.dumps(msg)), CTX)
+    assert ev["data"]["findings"] == [f, {"severity": "minor", "title": "nit"}]
+    assert ev["data"]["evidence_refs"] == ["run:abc"]
+    bad = {"cc_verdict": "accept", "findings": [{"severity": "major", "title": "x", "line": "3", "test_gap": "yes", "path": 1}]}
+    ev = nz().normalize_line("claude", claude_msg(json.dumps(bad)), CTX)
+    assert ev["data"]["findings"] == [{"severity": "major", "title": "x"}], "wrongly typed fields are dropped, not coerced"

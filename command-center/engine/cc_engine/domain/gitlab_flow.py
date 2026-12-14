@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -101,6 +102,54 @@ def request_revert(conn: Conn, t: dict[str, Any], actor: str, cid: str) -> dict[
     enqueue(conn, t["project_id"], t["id"], "revert", key, {"merged_sha": mr["merged_sha"], "target_before": mr["target_before"]})
     service.audit(conn, actor, "git.revert_queued", f"task:{t['id']}", mr["merged_sha"], cid)
     return {"op_key": key, "state": "queued"}
+
+
+# -- review (F-S4-W6-02, SPEC §6.2) -------------------------------------------------------------------------------------------
+SEVERITIES = frozenset({"critical", "major", "minor", "info"})
+_SAFE_PATH = re.compile(r"^(?!/)(?!.*(^|/)\.\.(/|$))[^\x00]{1,300}$")
+
+
+def review_schema_errors(body: dict[str, Any]) -> list[str]:
+    """{candidate_sha, verdict, findings:[severity, path, line, reason, test_gap], evidence_refs}; [] when valid."""
+    errs: list[str] = []
+    if not isinstance(body.get("candidate_sha"), str) or not re.fullmatch(r"[0-9a-f]{40}", body["candidate_sha"]):
+        errs.append("candidate_sha")
+    findings = body.get("findings")
+    if not isinstance(findings, list):
+        return [*errs, "findings"]
+    if body.get("verdict") == "changes_requested" and not findings:
+        errs.append("changes_requested needs at least one finding")
+    for i, f in enumerate(findings):
+        if not isinstance(f, dict):
+            errs.append(f"findings[{i}]")
+            continue
+        if f.get("severity") not in SEVERITIES:
+            errs.append(f"findings[{i}].severity")
+        if not isinstance(f.get("path"), str) or not _SAFE_PATH.match(f["path"]):
+            errs.append(f"findings[{i}].path")
+        line = f.get("line", "missing")
+        if not (line is None or (isinstance(line, int) and not isinstance(line, bool) and line >= 1)):
+            errs.append(f"findings[{i}].line")
+        if not isinstance(f.get("reason"), str) or not f["reason"].strip():
+            errs.append(f"findings[{i}].reason")
+        if not isinstance(f.get("test_gap"), bool):
+            errs.append(f"findings[{i}].test_gap")
+    refs = body.get("evidence_refs", [])
+    if not isinstance(refs, list) or not all(isinstance(r, str) for r in refs):
+        errs.append("evidence_refs")
+    return errs
+
+
+def enqueue_review_note(conn: Conn, t: dict[str, Any], att: dict[str, Any], agent: dict[str, Any], verdict: str,
+                        findings: list[dict[str, Any]], refs: list[str]) -> None:
+    """The review is posted on the MR, bound to the exact candidate (G4-002/003: history stays on the MR)."""
+    rows = "\n".join(f"| {f.get('severity')} | `{f.get('path')}`{':' + str(f['line']) if f.get('line') else ''} | {f.get('reason')} | "
+                      f"{'yes' if f.get('test_gap') else 'no'} |" for f in findings)
+    body = (f"**Command Center review — {verdict}**\n\nCandidate `{att['candidate_sha']}` · reviewer agent `{agent['id']}` "
+            f"({agent['provider']}) · attempt `{att['id']}`\n\n"
+            + (f"| severity | location | reason | test gap |\n|---|---|---|---|\n{rows}\n" if findings else "No findings.\n")
+            + (f"\nEvidence: {', '.join(refs)}\n" if refs else ""))
+    enqueue(conn, t["project_id"], t["id"], "note", f"note:review:{att['id']}", {"body": body[:60000]})
 
 
 # -- CI state (webhook + poll) -----------------------------------------------------------------------------------------------
@@ -256,7 +305,14 @@ def _execute(dsn: str, root: Path, op: dict[str, Any]) -> dict[str, Any] | None:
             service.audit(conn, ACTOR, "git.mr", f"task:{op['task_id']}", f"!{mr['iid']} {how}", None)
         return {"iid": mr["iid"], "web_url": mr.get("web_url"), "how": how}
     if op["kind"] == "note":
-        return {"id": client().add_note(int(p["mr_iid"]), p["body"])["id"]}
+        iid = p.get("mr_iid")
+        if iid is None:
+            with tx(dsn) as conn:
+                row = conn.execute("select mr_iid from engine.tasks where id = %s", [op["task_id"]]).fetchone()
+            iid = row["mr_iid"] if row else None
+        if iid is None:
+            raise git_gitlab.Unavailable("the task has no MR yet")
+        return {"id": client().add_note(int(iid), p["body"])["id"], "mr_iid": iid}
     if op["kind"] == "merge":
         return _merge(dsn, r, cfg, op)
     if op["kind"] == "revert":

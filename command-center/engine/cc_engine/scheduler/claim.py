@@ -67,13 +67,17 @@ def _pick_task(conn: Conn, agent: dict[str, Any]) -> dict[str, Any] | None:
                       select 1 from engine.spec_revisions r where r.id = t.spec_revision_id and r.status = 'approved'
                         and not exists (select 1 from engine.spec_revisions r2 where r2.spec_id = r.spec_id and r2.revision > r.revision))))
                or (t.state = 'REVIEW_QUEUED' and 'review' = any(%(caps)s) and t.candidate_sha is not null
-                   and not exists (select 1 from engine.attempts x where x.task_id = t.id and x.stage_kind = 'dev' and x.agent_id = %(a)s))
+                   and not exists (select 1 from engine.attempts x where x.task_id = t.id and x.stage_kind = 'dev' and x.agent_id = %(a)s)
+                   -- SPEC §6.2 / ADR-0018 §5: review is cross-provider by default (Claude dev -> Codex review and vice versa);
+                   -- with no such reviewer the task stays REVIEW_QUEUED, it is never self-reviewed
+                   and not exists (select 1 from engine.attempts x join engine.agents dx on dx.id = x.agent_id
+                                   where x.task_id = t.id and x.stage_kind = 'dev' and dx.provider = %(prov)s))
                or (t.state = 'VALIDATION_QUEUED' and 'validation' = any(%(caps)s) and t.candidate_sha is not null
                    and not exists (select 1 from engine.attempts x where x.task_id = t.id and x.stage_kind in ('dev', 'review')
                                    and x.agent_id = %(a)s)))
            order by {EFFECTIVE_PRIORITY} asc, t.ready_at asc nulls last, t.created_at asc, t.id
            limit 1 for update of t skip locked""",  # noqa: S608 - interpolates module constants only
-        {"caps": agent["capabilities"], "a": agent["id"]}).fetchone()
+        {"caps": agent["capabilities"], "a": agent["id"], "prov": agent["provider"]}).fetchone()
 
 
 def _within_limit(conn: Conn, project_id: Any) -> bool:

@@ -205,3 +205,89 @@ def test_g4_post_merge_smoke_failure_blocks_done_and_offers_a_controlled_revert(
     assert c is not None and c["parent_ids"][0] == rv["main_before"], "the revert is a new commit on top: history is not rewritten"
     assert merged in [x for x in [rv["main_before"]]] or gl.commit(merged) is not None
     assert task_of(op, tid)["state"] == "NEEDS_ATTENTION", "a revert never declares DONE"
+
+
+def _attempts(c: Client, tid: str) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = c.get(f"/api/v1/tasks/{tid}/attempts").body["items"]
+    return sorted(out, key=lambda a: a["seq"])
+
+
+def test_g4_002_no_self_or_same_provider_review_and_the_review_is_bound_on_the_mr(tmp_path: Path, st: Stack, project: str, glcfg) -> None:  # type: ignore[no-untyped-def]
+    """G4-002: a Claude dev change is never reviewed by Claude (nor by its own author); a Codex reviewer reviews the exact candidate,
+    and the verdict lands on the MR bound to that candidate."""
+    op = st.engine_as("operator")
+    gl = git_gitlab.GitLabClient(glcfg)
+    dev = register(tmp_path, "claude-ai01", [project], capabilities=("dev", "review"))   # the author may review: never its own task
+    same = register(tmp_path, "claude-ai02", [project], capabilities=("review",))
+    codex = register(tmp_path, "codex-ai01", [project], capabilities=("review",))
+    tid = held_task(op, project, "G4-002 跨 agent review")["id"]
+    started: list[str] = []
+    try:
+        for a, scen, dia in ((dev, "success", "claude"), (same, "review_accept", "claude")):
+            runner_ctl("start", "--agent-id", a["agent_id"], "--token-file", str(a["token_file"]), "--scenario", scen, "--dialect", dia)
+            started.append(a["agent_id"])
+        assert command(op, tid, "ready").status == 200
+        wait(lambda: task_of(op, tid), lambda x: x["state"] == "REVIEW_QUEUED", 300, "REVIEW_QUEUED")
+        time.sleep(20)   # two Claude reviewers are online and idle: neither may take the review
+        assert task_of(op, tid)["state"] == "REVIEW_QUEUED"
+        assert [a["stage_kind"] for a in _attempts(op, tid)] == ["dev"]
+        runner_ctl("start", "--agent-id", codex["agent_id"], "--token-file", str(codex["token_file"]), "--scenario", "review_accept", "--dialect", "codex")
+        started.append(codex["agent_id"])
+        t = wait(lambda: task_of(op, tid), lambda x: x["state"] == "VALIDATION_QUEUED", 180, "reviewed by codex")
+    finally:
+        for a in started:
+            runner_ctl("stop", "--agent-id", a)
+    rev = [a for a in _attempts(op, tid) if a["stage_kind"] == "review"]
+    assert len(rev) == 1 and rev[0]["agent_id"] == codex["agent_id"] and rev[0]["state"] == "succeeded"
+    g = wait(lambda: git_of(op, tid), lambda x: any(o["kind"] == "note" and o["state"] == "done" for o in x["ops"]), 120, "note posted")
+    notes = [n["body"] for n in gl.notes(g["mr_iid"]) if "Command Center review" in n["body"]]
+    assert len(notes) == 1 and "accept" in notes[0] and t["candidate_sha"] in notes[0] and codex["agent_id"] in notes[0]
+
+
+def test_g4_review_without_the_spec_schema_never_counts(tmp_path: Path, st: Stack, project: str) -> None:
+    op = st.engine_as("operator")
+    dev = register(tmp_path, "claude-ai01", [project])
+    rv = register(tmp_path, "codex-ai01", [project], capabilities=("review",))
+    tid = held_task(op, project, "G4 review schema")["id"]
+    try:
+        runner_ctl("start", "--agent-id", dev["agent_id"], "--token-file", str(dev["token_file"]), "--scenario", "success", "--dialect", "claude")
+        runner_ctl("start", "--agent-id", rv["agent_id"], "--token-file", str(rv["token_file"]), "--scenario", "review_bad_schema", "--dialect", "codex")
+        assert command(op, tid, "ready").status == 200
+        wait(lambda: _attempts(op, tid), lambda xs: any(a["stage_kind"] == "review" and a["state"] == "failed" for a in xs), 300, "review refused")
+    finally:
+        for a in (dev, rv):
+            runner_ctl("stop", "--agent-id", a["agent_id"])
+    first = next(a for a in _attempts(op, tid) if a["stage_kind"] == "review")
+    assert first["failure_class"] == "evidence_missing"
+    assert task_of(op, tid)["state"] not in ("VALIDATION_QUEUED", "VALIDATING", "MERGE_PENDING", "DONE", "READY")
+
+
+def test_g4_003_review_fail_fix_pass_keeps_history_and_only_the_new_candidate_counts(tmp_path: Path, st: Stack, project: str, glcfg) -> None:  # type: ignore[no-untyped-def]
+    op, owner = st.engine_as("operator"), st.engine_as("owner")
+    gl = git_gitlab.GitLabClient(glcfg)
+    agents = [(register(tmp_path, "claude-ai01", [project]), "success", "claude"),
+              (register(tmp_path, "codex-ai01", [project], capabilities=("review",)), "review_changes_once", "codex"),
+              (register(tmp_path, "claude-ai02", [project], capabilities=("validation",)), "validate_pass", "claude")]
+    tid = held_task(op, project, "G4-003 review 退回→修正→通過", retry_budget=3)["id"]
+    try:
+        for a, scen, dia in agents:
+            runner_ctl("start", "--agent-id", a["agent_id"], "--token-file", str(a["token_file"]), "--scenario", scen, "--dialect", dia)
+        assert command(op, tid, "ready").status == 200
+        t = wait(lambda: task_of(op, tid), lambda x: x["state"] in ("MERGE_PENDING", "NEEDS_ATTENTION"), 600, "MERGE_PENDING")
+    finally:
+        for a, _, _ in agents:
+            runner_ctl("stop", "--agent-id", a["agent_id"])
+    assert t["state"] == "MERGE_PENDING", t
+    atts = _attempts(op, tid)
+    assert [(a["stage_kind"], a["state"]) for a in atts if a["stage_kind"] != "validation"] == \
+        [("dev", "succeeded"), ("review", "succeeded"), ("dev", "succeeded"), ("review", "succeeded")], atts
+    ops = wait(lambda: git_of(op, tid), lambda x: sum(o["kind"] == "note" and o["state"] == "done" for o in x["ops"]) == 2, 120, "2 notes")["ops"]
+    mrs = [o["result"]["iid"] for o in ops if o["kind"] == "ensure_mr"]
+    assert len(mrs) == 2 and mrs[0] != mrs[1], "each dev attempt has its own branch and MR; the first one stays as history"
+    first = [n["body"] for n in gl.notes(mrs[0]) if "Command Center review" in n["body"]]
+    second = [n["body"] for n in gl.notes(mrs[1]) if "Command Center review" in n["body"]]
+    assert len(first) == 1 and "changes_requested" in first[0] and "the change has no test" in first[0]
+    assert len(second) == 1 and "accept" in second[0] and t["candidate_sha"] in second[0]
+    assert t["candidate_sha"] not in first[0], "the old review named the old candidate"
+    appr = owner.get(f"/api/v1/approvals/{t['merge_approval_id']}").body
+    assert appr["decision"] == "pending"   # bound to the latest review of the new candidate (merge digest)

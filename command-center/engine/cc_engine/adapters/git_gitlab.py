@@ -177,6 +177,10 @@ class GitLabClient:
     def add_note(self, mr_iid: int, body: str) -> dict[str, Any]:
         return dict(self.request("POST", self._p(f"/merge_requests/{int(mr_iid)}/notes"), json={"body": body}))
 
+    def notes(self, mr_iid: int) -> list[dict[str, Any]]:
+        out = self.request("GET", self._p(f"/merge_requests/{int(mr_iid)}/notes"), params={"sort": "asc", "per_page": 100})
+        return list(out or [])
+
     # -- pipelines --------------------------------------------------------------------------------------------------
     def latest_pipeline(self, ref: str, sha: str) -> dict[str, Any] | None:
         out = self.request("GET", self._p("/pipelines"), params={"ref": ref, "sha": sha, "order_by": "id", "sort": "desc", "per_page": 1})
