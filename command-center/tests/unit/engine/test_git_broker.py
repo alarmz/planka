@@ -144,6 +144,9 @@ def test_import_rejects_an_empty_change(tmp_path: Path, repo: Path):
     ({".cc/smoke.json": '{"required_paths": []}'}, "protected_path"),
     ({".gitlab-ci.yml": "x: 1\n"}, "protected_path"),
     ({".gitmodules": "[submodule]\n"}, "protected_path"),
+    # internal review S9/E11: git quotes non-ASCII paths unless -z is used; the check must see the real path
+    ({".cc/é.json": "{}\n"}, "protected_path"),
+    ({".cc/a\tb": "x\n"}, "protected_path"),
 ])
 def test_import_rejects_protected_paths(tmp_path: Path, repo: Path, files: dict, reason: str):
     base = gl().head(repo)
