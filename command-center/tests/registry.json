@@ -597,6 +597,20 @@
       "test_nodes": [
         "E5-008 | artifact ACL 與 XSS"
       ]
+    },
+    {
+      "case_id": "E5-004",
+      "requirement_id": "FR-E5-004",
+      "executable_path": "tests/terminal/test_e5_004_gate_mutations.py",
+      "title": "E5-004 | 錯 SHA/缺測試/skip",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "terminal",
+      "runner": "pytest",
+      "test_nodes": [
+        "test_E5_004_gate_rejects_wrong_sha_missing_case_skip_and_forged_signature"
+      ]
     }
   ]
 }
