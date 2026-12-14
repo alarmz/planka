@@ -148,3 +148,11 @@ def test_flaky_and_its_pass_runs_are_kept_like_failures_and_cleanup_spares_uncle
     rows = [{"id": "f", "state": "stored", "retention_until": t, "case_id": "A-1"},
             {"id": "g", "state": "stored", "retention_until": t, "case_id": "B-1"}]
     assert policy.cleanup_plan(rows, t + timedelta(days=1), pending_candidates=set(), flaky_cases={"A-1"}) == ["g"]
+
+
+def test_a_run_whose_case_was_flaky_within_the_run_makes_the_case_flaky():
+    from datetime import UTC, datetime
+
+    from cc_engine.evidence import policy
+    t = datetime(2027, 1, 1, tzinfo=UTC)
+    assert policy.flaky_state([{"status": "FLAKY", "candidate_sha": "c", "env_digest": "e", "at": t}]) == "FLAKY"
