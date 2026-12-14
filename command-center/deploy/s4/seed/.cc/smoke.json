@@ -1,0 +1,3 @@
+{
+  "required_paths": ["README.md", "ci/run-tests.sh"]
+}
