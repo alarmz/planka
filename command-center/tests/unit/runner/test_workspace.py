@@ -89,3 +89,64 @@ def test_prepare_refuses_a_bundle_without_the_commit(tmp_path: Path, source):
         wsm().prepare(data, "c" * 40, tmp_path / "x", readonly=False)
     with pytest.raises(wsm().WorkspaceError):
         wsm().prepare(b"garbage", "c" * 40, tmp_path / "y", readonly=False)
+
+
+# ---- internal review R3: the provider runs as the runner's uid and can rewrite .git; the check must not trust it
+def _stage(tmp_path: Path, source, name: str = "st"):
+    data, sha = source
+    ws = tmp_path / name
+    wsm().prepare(data, sha, ws, readonly=False)  # as if the provider had chmod u+w'ed its read-only tree
+    return ws, sha, wsm().fingerprint(ws)
+
+
+def test_untouched_sees_a_change_hidden_by_skip_worktree(tmp_path: Path, source):
+    ws, sha, fp = _stage(tmp_path, source)
+    (ws / "README.md").write_text("edited test\n")
+    git("update-index", "--skip-worktree", "README.md", cwd=ws)
+    assert wsm().untouched(ws, sha, fp) is False
+
+
+def test_untouched_sees_a_new_file_hidden_by_info_exclude(tmp_path: Path, source):
+    ws, sha, fp = _stage(tmp_path, source)
+    (ws / "evil.py").write_text("x = 1\n")
+    with (ws / ".git" / "info" / "exclude").open("a") as f:
+        f.write("evil.py\n")
+    assert wsm().untouched(ws, sha, fp) is False
+
+
+def test_untouched_sees_files_hidden_by_a_new_nested_gitignore(tmp_path: Path, source):
+    ws, sha, fp = _stage(tmp_path, source)
+    (ws / "sub").mkdir()
+    (ws / "sub" / ".gitignore").write_text("*\n")
+    (ws / "sub" / "x.py").write_text("x = 1\n")
+    assert wsm().untouched(ws, sha, fp) is False
+
+
+def test_untouched_never_runs_a_provider_written_fsmonitor(tmp_path: Path, source):
+    ws, sha, fp = _stage(tmp_path, source)
+    marker = tmp_path / "ran"
+    hook = tmp_path / "fsmon.sh"
+    hook.write_text(f"#!/bin/sh\ntouch {marker}\nexit 1\n")
+    hook.chmod(0o755)
+    git("config", "core.fsmonitor", str(hook), cwd=ws)
+    assert wsm().untouched(ws, sha, fp) is False
+    assert not marker.exists(), "the runner executed provider-chosen code"
+
+
+def test_untouched_allows_outputs_the_candidate_itself_ignores(tmp_path: Path):
+    r = tmp_path / "origin"
+    r.mkdir()
+    git("init", "-q", "-b", "main", cwd=r)
+    (r / ".gitignore").write_text("build/\n")
+    (r / "README.md").write_text("seed\n")
+    git("add", "-A", cwd=r)
+    git("commit", "-q", "-m", "seed", cwd=r)
+    sha = git("rev-parse", "HEAD", cwd=r)
+    b = tmp_path / "src.bundle"
+    git("bundle", "create", "-q", str(b), "main", cwd=r)
+    ws = tmp_path / "v"
+    wsm().prepare(b.read_bytes(), sha, ws, readonly=False)
+    fp = wsm().fingerprint(ws)
+    (ws / "build").mkdir()
+    (ws / "build" / "out.txt").write_text("artifact\n")
+    assert wsm().untouched(ws, sha, fp) is True
