@@ -165,3 +165,5 @@ def test_redact_hides_pem_private_keys():
 def test_redact_keeps_harmless_text():
     from cc_runner.normalize import redact
     assert redact("the token bucket is empty; password policy updated") == "the token bucket is empty; password policy updated"
+    usage = '{"usage": {"input_tokens": 12, "output_tokens": 340, "cache_tokens": null}}'
+    assert redact(usage) == usage

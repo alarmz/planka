@@ -24,14 +24,21 @@ _SECRET_PATTERNS = [
     re.compile(r"xox[abprs]-[A-Za-z0-9\-]{10,}"),
     re.compile(r"AKIA[0-9A-Z]{16}"),
     re.compile(r"(?i)bearer\s+[A-Za-z0-9._\-]{12,}"),
-    re.compile(r"(?i)\b(token|secret|password|passwd|api[_-]?key)\s*[=:]\s*\S+"),
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----", re.S),
     re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),
 ]
+
+
+# key = value / "key": "value" / KEY_TOKEN=value: keep the key, hide the value (internal review R5)
+_KEY_VALUE = re.compile(r"""(?ix)
+    (["']?[A-Za-z0-9_.\-]*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|credential)s?["']?\s*[=:]\s*)
+    (["']?)(?!(?:\d+(?:\.\d+)?|true|false|null)\b)[^\s"',;}]+""")
 
 
 def redact(text: str) -> str:
     for p in _SECRET_PATTERNS:
         text = p.sub("[REDACTED]", text)
+    text = _KEY_VALUE.sub(lambda m: f"{m.group(1)}{m.group(2)}[REDACTED]", text)
     return text[:MAX_TEXT]
 
 

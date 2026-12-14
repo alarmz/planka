@@ -144,6 +144,7 @@ class Attempt:
         self.base_sha = env.get("base_sha")
         self.candidate_sha = env.get("candidate_sha")
         self.ws = Path(args.raw_dir) / "ws" / self.id
+        self.ws_fp: str | None = None
 
     def ctx(self) -> dict[str, Any]:
         return {"attempt_id": self.id, "epoch": self.epoch, "seq": self.seq, "raw_ref": f"raw:{self.id}:{self.seq}", "at": now()}
@@ -270,6 +271,7 @@ class Attempt:
             if hashlib.sha256(data).hexdigest() != src["bundle_sha256"]:
                 return False
             workspace.prepare(data, want, self.ws, readonly=self.stage != "dev")
+            self.ws_fp = workspace.fingerprint(self.ws)  # before the provider runs (internal review R3)
         except (workspace.WorkspaceError, ValueError, KeyError) as e:
             log.warning("attempt %s: workspace not prepared: %s", self.id, e)
             return False
@@ -285,7 +287,7 @@ class Attempt:
                     body.update({"head_sha": head, "bundle_b64": base64.b64encode(bundle).decode(),
                                  "bundle_sha256": hashlib.sha256(bundle).hexdigest()})
         else:
-            body["workspace_untouched"] = workspace.untouched(self.ws, str(self.candidate_sha))
+            body["workspace_untouched"] = workspace.untouched(self.ws, str(self.candidate_sha), self.ws_fp)
 
     def run(self) -> None:
         start = {"attempt_id": self.id, "epoch": self.epoch, "seq": 0, "kind": "started", "at": now(),

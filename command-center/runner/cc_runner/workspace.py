@@ -8,6 +8,7 @@ Git runs without system/global config, hooks or remote protocols.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import shutil
 import stat
@@ -81,11 +82,62 @@ def collect(dest: Path, base_sha: str, *, message: str) -> tuple[str, bytes] | N
         return head, out.read_bytes()
 
 
-def untouched(dest: Path, sha: str) -> bool:
-    """A review/validation workspace after the provider: same commit, no change in the tree."""
+_SAFE = ("-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.excludesFile=" + os.devnull,
+         "-c", "core.attributesFile=" + os.devnull, "--no-optional-locks")
+
+
+def fingerprint(dest: Path) -> str:
+    """Digest of the git metadata a provider could rewrite to change what git reports (config: fsmonitor, filters,
+    worktree; info/exclude). Taken right after prepare(); untouched() refuses to run git on a changed one."""
+    h = hashlib.sha256()
+    for rel in ("config", "info/exclude", "info/attributes"):
+        p = dest / ".git" / rel
+        h.update(rel.encode() + b"\0" + (p.read_bytes() if p.is_file() else b"-") + b"\0")
+    return h.hexdigest()
+
+
+def _git_idx(dest: Path, index: Path, *args: str) -> str:
+    p = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "safe.directory=*", *_SAFE,  # noqa: S603,S607
+                        "--work-tree", str(dest), "--git-dir", str(dest / ".git"), *args], cwd=dest, capture_output=True,
+                       env={**_env(), "GIT_INDEX_FILE": str(index)}, check=False, timeout=120)
+    if p.returncode not in (0, 1):  # check-ignore exits 1 when nothing is ignored
+        raise WorkspaceError(f"git {args[0]}: {p.stderr.decode(errors='replace').strip()[:300]}")
+    return p.stdout.decode(errors="surrogateescape")
+
+
+def untouched(dest: Path, sha: str, fp: str | None = None) -> bool:
+    """A review/validation workspace after the provider: same commit and exactly the candidate's tree (internal review R3).
+
+    The provider runs as the runner's uid and may rewrite .git, so nothing it controls is trusted: the git metadata must
+    match the fingerprint taken at prepare() (else no git command runs at all), the comparison uses a fresh index read
+    from the candidate (index flags like skip-worktree/assume-unchanged are gone), and an ignored file is accepted only
+    when a .gitignore tracked in the candidate ignores it (build outputs the project itself declares)."""
     try:
-        return git(dest, "rev-parse", "HEAD") == sha and git(dest, "--no-optional-locks", "status", "--porcelain") == ""
-    except WorkspaceError:
+        if fp is not None and fingerprint(dest) != fp:
+            return False
+        if git(dest, *_SAFE, "rev-parse", "HEAD") != sha:
+            return False
+        with tempfile.TemporaryDirectory() as d:
+            idx = Path(d) / "index"
+            _git_idx(dest, idx, "read-tree", sha)
+            out = _git_idx(dest, idx, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching")
+            ignored = []
+            for e in filter(None, out.split("\0")):
+                if e[:2] != "!!":
+                    return False  # modified, deleted or new (not ignored)
+                ignored.append(e[3:])
+            if not ignored:
+                return True
+            tracked = set(_git_idx(dest, idx, "ls-tree", "-r", "-z", "--name-only", sha).split("\0"))
+            res = subprocess.run(["git", "-c", "safe.directory=*", *_SAFE, "--work-tree", str(dest), "--git-dir", str(dest / ".git"),  # noqa: S603,S607
+                                  "check-ignore", "-v", "-z", "--no-index", "--stdin", "-z"], input="\0".join(ignored).encode(),
+                                 cwd=dest, capture_output=True, env={**_env(), "GIT_INDEX_FILE": str(idx)}, check=False, timeout=120)
+            f = res.stdout.decode(errors="surrogateescape").split("\0")
+            sources = {f[i] for i in range(0, len(f) - 3, 4)}
+            seen = {f[i + 3] for i in range(0, len(f) - 3, 4)}
+            # every ignored path explained, and only by .gitignore files the candidate tracks (never info/exclude or a new one)
+            return seen >= set(ignored) and all(s in tracked and s.rsplit("/", 1)[-1] == ".gitignore" for s in sources)
+    except (WorkspaceError, OSError, subprocess.SubprocessError):
         return False
 
 
