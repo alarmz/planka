@@ -56,7 +56,10 @@ def prepare(bundle: bytes, sha: str, dest: Path, *, readonly: bool) -> None:
         b = Path(d) / "src.bundle"
         b.write_bytes(bundle)
         try:
-            git(dest.parent, "-c", "protocol.file.allow=always", "clone", "-q", "--no-checkout", str(b), str(dest))
+            # every ref of the bundle, not only refs/heads/* (a stage gets refs/cc/candidates/<task>; a clone would miss it)
+            dest.mkdir(mode=0o700)
+            git(dest, "init", "-q")
+            git(dest, "-c", "protocol.file.allow=always", "fetch", "-q", str(b), "+refs/*:refs/src/*")
             git(dest, "checkout", "-q", "--detach", sha)
         except WorkspaceError:
             remove(dest)
