@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import time
 import uuid
 
 from cc_testkit.http import Client
@@ -50,8 +51,12 @@ def test_S7_a_forged_card_delete_for_a_card_that_still_exists_is_ignored():
     body = {"event": "cardDelete", "data": {"item": {"id": t["planka_card_id"]}}, "user": {"id": "1"}}
     r = st.webhook(json.dumps(body).encode())
     assert r.status in (200, 202), r.status
-    t = task_of(op, t["id"])
-    assert t["card_state"] == "ok", "the Engine trusted a cardDelete payload without asking Planka"
+    # the inbox is processed asynchronously: watch long enough for the delivery to be handled
+    seen = []
+    for _ in range(10):
+        seen.append(task_of(op, t["id"])["card_state"])
+        time.sleep(1)
+    assert set(seen) == {"ok"}, f"the Engine trusted a cardDelete payload without asking Planka: {seen}"
 
 
 def test_S10_cross_origin_writes_are_refused_and_the_app_has_a_csp():

@@ -61,9 +61,17 @@ def test_S1_drag_to_ready_by_a_planka_user_without_a_cc_grant_is_refused():
     pk = st.planka()
     name = f"itu{uuid.uuid4().hex[:8]}"
     pw = secrets.token_hex(8) + "Aa1!"
-    u = pk.post("/api/users", {"email": f"{name}@example.invalid", "password": pw, "name": name, "username": name}).body["item"]
+    r = pk.post("/api/users", {"email": f"{name}@example.invalid", "password": pw, "name": name, "username": name, "role": "boardUser"})
+    assert r.status == 200, f"create Planka user HTTP {r.status} {r.body}"
+    u = r.body["item"]
     pk.post(f"/api/boards/{seeded['board']['id']}/board-memberships", {"userId": u["id"], "role": "editor"})
-    tok = Client(pk.base).post("/api/access-tokens", {"emailOrUsername": name, "password": pw}).body["item"]
+    c = Client(pk.base)
+    r = c.post("/api/access-tokens", {"emailOrUsername": name, "password": pw})
+    if r.status == 403 and isinstance(r.body, dict) and "pendingToken" in r.body:  # first login: accept the terms
+        terms = c.get("/api/terms").body or {}
+        r = c.post("/api/access-tokens/accept-terms", {"pendingToken": r.body["pendingToken"], "signature": (terms.get("item") or {}).get("signature")})
+    assert r.status == 200, f"stranger login HTTP {r.status} {r.body}"
+    tok = r.body["item"]
     stranger = Client(pk.base, bearer=tok)
     r = stranger.req("PATCH", f"/api/cards/{t['planka_card_id']}", {"listId": seeded["lists"]["ready"], "position": 65536})
     assert r.status == 200, r.body
