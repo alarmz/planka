@@ -30,3 +30,15 @@
 ## 5. Runner（SPEC §5.1）
 - Engine 回 5xx 不算有聯繫：持續重試，超過 `lease_s` 就自我隔離。
 - 任何意外例外都先停掉 provider 的整個程序群組，再送 recovery report；recovery report 遇到 5xx 也會重試。
+
+## 6. Session、CSRF、webhook、受保護路徑（SPEC §11、ADR-0003）
+- `ensure-user` 若真的換了密碼，會刪除該使用者的所有 session；新增 `engine-admin disable-user`，會停用帳號並立即結束所有 session。
+- 帶 Origin、且 Origin 既不是 Engine 本身也不是 `CC_PUBLIC_URL` 的 API 寫入請求，一律回 403 `cross_origin`。
+  SameSite cookie 擋不住同主機其他 port 的網站（例如 Planka），所以需要這道檢查。非瀏覽器的 client 不帶 Origin，不受影響。
+- SPA 文件加上 CSP：只載入自己的 bundle、`object-src 'none'`、`frame-ancestors 'none'`。
+- `cardDelete` webhook 先回查 Planka：卡片還在就忽略；只有 404 才算刪除；Planka 無法連線時保留這筆，之後重試。
+- Git broker 用 `diff-tree -z` 取得原始路徑，避免帶引號的非 ASCII 或控制字元路徑繞過 `.cc/` 等受保護路徑的檢查。
+
+## 尚未處理（記錄在 REVIEW-S3-internal.md）
+- cookie `Secure`：隔離 stack 是 http://127.0.0.1，等有 TLS 的部署（S6）再開。
+- 其他項目：E4–E10、E12–E15、R2–R13、S8、S11–S15，依批次繼續處理。

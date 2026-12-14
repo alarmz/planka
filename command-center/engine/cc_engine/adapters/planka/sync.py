@@ -174,6 +174,12 @@ class PlankaSync:
                 t = conn.execute("select id from engine.tasks where planka_card_id = %s", [item_id]).fetchone()
             if not t:
                 return "unmanaged"
+            try:  # ADR-0003 §2: never trust the payload; only Planka saying "not found" means deleted (internal review S7)
+                self.pk.card(item_id)
+                return "card_still_exists"
+            except PlankaError as e:
+                if e.status != 404:
+                    raise  # Planka unavailable: the delivery stays unprocessed and is retried
             return "card_deleted" if self._card_gone(t["id"], item_id, "webhook") else "noop"
         if body.get("event") not in ("cardUpdate", "cardCreate"):
             return "ignored_event"

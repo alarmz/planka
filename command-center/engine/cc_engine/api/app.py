@@ -150,11 +150,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if stop is not None:
             stop.set()
 
+    # SPEC §11 (internal review S10): the app loads only its own bundle; inline style attributes are used by React
+    SPA_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; "
+               "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
     app = FastAPI(title="cc-engine", openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
+
+    public_origin = cfg.public_url.rstrip("/") if cfg.public_url else None
 
     @app.middleware("http")
     async def correlation(request: Request, call_next):  # type: ignore[no-untyped-def]
         request.state.cid = str(uuid.uuid4())
+        origin = request.headers.get("origin")
+        if origin and request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/"):
+            # SPEC §11 CSRF (internal review S10): a browser write from another origin (e.g. Planka on another port, which the
+            # SameSite cookie does not separate) is refused; non-browser clients send no Origin
+            own = f"{request.url.scheme}://{request.headers.get('host', '')}"
+            if origin not in (own, public_origin):
+                cid = request.state.cid
+                return JSONResponse({"code": "cross_origin", "message": "cross-origin write refused", "correlation_id": cid},
+                                    status_code=403, headers={"X-Correlation-Id": cid})
         resp = await call_next(request)
         resp.headers["X-Correlation-Id"] = request.state.cid
         resp.headers["X-Content-Type-Options"] = "nosniff"
@@ -760,7 +774,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         def spa(path: str) -> Response:
             if path.startswith("api/"):
                 raise not_found()
-            return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-store"})
+            return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-store", "Content-Security-Policy": SPA_CSP})
 
     return app
 

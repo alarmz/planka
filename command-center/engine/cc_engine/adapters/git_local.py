@@ -131,8 +131,9 @@ def _check_commits(repo: Path, base: str, head_sha: str) -> None:
         raise Rejected("no_changes")
     for c in commits:
         parents = _git(repo, "rev-list", "--parents", "-n", "1", c).split()[1:]
-        for line in _git(repo, "diff-tree", "-r", "--no-commit-id", "--root" if not parents else "-m", c).splitlines():
-            meta, _, path = line.partition("\t")
+        # -z: raw paths, never C-quoted (".cc/\303\251" would slip past a prefix check; internal review S9)
+        parts = _git(repo, "diff-tree", "-r", "-z", "--no-commit-id", "--root" if not parents else "-m", c).split("\0")
+        for meta, path in zip(parts[0::2], parts[1::2], strict=False):
             new_mode = meta.split()[1] if len(meta.split()) > 1 else ""
             if path.startswith(PROTECTED) or path in PROTECTED:
                 raise Rejected("protected_path", path)

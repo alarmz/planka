@@ -80,11 +80,27 @@ def cmd_ensure_user(a: argparse.Namespace) -> int:
         print(f"{a.password_env} missing or shorter than 12 chars", file=sys.stderr)
         return 2
     with tx(dsn()) as conn:
+        old = conn.execute("select id, password_hash from engine.users where username = %s for update", [a.username]).fetchone()
+        if old and auth.verify_password(pw, old["password_hash"]):  # unchanged: keep the hash and the sessions
+            return out({"user_id": str(old["id"])})
         r = conn.execute("""insert into engine.users (username, password_hash) values (%s, %s)
                             on conflict (username) do update set password_hash = excluded.password_hash returning id""",
                          [a.username, auth.hash_password(pw)]).fetchone()
-    r = must(r)
+        r = must(r)
+        # SPEC §11: a new password ends every session opened with the old one (internal review S5)
+        conn.execute("delete from engine.sessions where user_id = %s", [r["id"]])
     return out({"user_id": str(r["id"])})
+
+
+def cmd_disable_user(a: argparse.Namespace) -> int:
+    """Disable a user and end all their sessions at once (SPEC §11 session revocation, internal review S5)."""
+    with tx(dsn()) as conn:
+        r = conn.execute("update engine.users set disabled = true where username = %s returning id", [a.username]).fetchone()
+        if r is None:
+            print("no such user", file=sys.stderr)
+            return 2
+        conn.execute("delete from engine.sessions where user_id = %s", [r["id"]])
+    return out({"user_id": str(r["id"]), "disabled": True})
 
 
 def cmd_link_planka_user(a: argparse.Namespace) -> int:
@@ -322,6 +338,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--webhook-url", required=True)
     s.add_argument("--rotate", action="store_true")
     s.set_defaults(fn=cmd_bootstrap_planka)
+    s = sub.add_parser("disable-user")
+    s.add_argument("--username", required=True)
+    s.set_defaults(fn=cmd_disable_user)
     s = sub.add_parser("link-planka-user")
     s.add_argument("--username", required=True)
     s.add_argument("--planka-identifier", required=True, help="Planka email or username")
