@@ -130,3 +130,9 @@ def test_quota_blocks_only_optional_imports_at_critical():
     assert pol().quota_allows("critical", required=True) is True
     assert pol().quota_allows("critical", required=False) is False
     assert pol().quota_allows("warning", required=False) is True
+
+
+def test_cleanup_keeps_evidence_of_a_run_linked_to_work_still_awaiting_approval():
+    rows = [{"id": "p", "retention_until": NOW - timedelta(days=1), "legal_hold": False, "candidate_sha": "c9", "state": "stored", "pending": True},
+            {"id": "q", "retention_until": NOW - timedelta(days=1), "legal_hold": False, "candidate_sha": "c9", "state": "stored", "pending": False}]
+    assert pol().cleanup_plan(rows, NOW, pending_candidates=set()) == ["q"]
