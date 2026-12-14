@@ -7,4 +7,5 @@ load_env
 export CC_ENV_FILE="$ENV_FILE"
 export CC_ENGINE_DB_DSN="postgresql://cc_engine:${CC_ENGINE_DB_PASSWORD}@127.0.0.1:${CC_ENGINE_DB_PORT}/cc_engine"
 export PYTHONPATH="$CC_ROOT/engine:$CC_ROOT/tools"
+export CC_EVIDENCE_STORE="$STATE_DIR/evidence-s1"   # ADR-0016 §2: the store the engine mounts read-only
 exec "$CC_ROOT/.venv/bin/python" -m cc_engine.admin "$@"

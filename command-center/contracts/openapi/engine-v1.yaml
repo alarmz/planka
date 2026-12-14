@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Planka AI Command Center Engine API
-  version: 1.0.0-draft.7
+  version: 1.0.0-draft.8
   description: |
     Engine API v1 (SPEC §4.1). DRAFT pending owner freeze (ADR-0007). This is the Engine API, not Planka's.
     draft.4 (ADR-0011, S2): /attentions, /attentions/{id}/ack, /attempts/{id}/recovery-report; heartbeat/events answer
@@ -14,6 +14,9 @@ info:
     draft.7 (ADR-0015, S3): task approval decision is owner-only and 403 self_approval for the task's author; Approval
     approver_role; task command `ready` 409 approval_required without an approve decision; `hold` refused on WAIT_APPROVAL.
     BREAKING: /attempts/{id}/events requires fencing_token (fenced like heartbeat/finish; review E6).
+    draft.8 (ADR-0016, S5, additive): /test-catalog (catalog + coverage + FLAKY), /test-catalog/{caseId} (full history),
+    /test-runs/{runId}/evidence-items (evidence ids for /evidence/{id}/content, EVIDENCE_INCOMPLETE). createTestRun answers
+    with the pre-allocated run (status NOT_RUN); env sandbox/live 409 env_unavailable until approved environments exist.
     All state changes go through the domain transition service. Errors use error.schema.json.
 servers:
   - url: /api/v1
@@ -194,6 +197,15 @@ paths:
   /test-runs/{runId}/evidence:
     get: { tags: [tests], operationId: listRunEvidence, parameters: [{ name: runId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }],
       responses: { '200': { description: manifest, content: { application/json: { schema: { $ref: '../schemas/evidence-manifest.schema.json' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /test-catalog:
+    get: { tags: [tests], operationId: getTestCatalog, parameters: [{ name: stage, in: query, schema: { type: string } }, { name: requirement, in: query, schema: { type: string } }, { name: status, in: query, schema: { type: string } }, { name: commit, in: query, schema: { type: string } }],
+      responses: { '200': { description: "every catalog case (PLANNED ones too) with its latest visible result, FLAKY state, requirement coverage and uncovered requirements", content: { application/json: { schema: { type: object, required: [items, coverage, uncovered_requirements], properties: { items: { type: array, items: { type: object } }, coverage: { type: object }, uncovered_requirements: { type: array, items: { type: string } }, catalog_revision: { type: ['integer', 'null'] }, registry_revision: { type: ['integer', 'null'] } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /test-catalog/{caseId}:
+    get: { tags: [tests], operationId: getTestCaseHistory, parameters: [{ name: caseId, in: path, required: true, schema: { type: string } }],
+      responses: { '200': { description: "all visible results of the case in time order (FAIL never replaced by a later PASS)", content: { application/json: { schema: { type: object, required: [case, runs], properties: { case: { type: object }, runs: { type: array, items: { type: object } }, flaky: { type: ['string', 'null'] }, blocking: { type: boolean } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /test-runs/{runId}/evidence-items:
+    get: { tags: [tests], operationId: listRunEvidenceItems, parameters: [{ name: runId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }],
+      responses: { '200': { description: "stored evidence of the run (ids for /evidence/{id}/content) and missing required evidence per case", content: { application/json: { schema: { type: object, required: [items, evidence_incomplete, status], properties: { items: { type: array, items: { type: object } }, evidence_incomplete: { type: object }, status: { enum: [COMPLETE, EVIDENCE_INCOMPLETE] } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
   /evidence/{evidenceId}/content:
     get: { tags: [tests], operationId: getEvidenceContent, parameters: [{ name: evidenceId, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,128}$' } }, { name: Range, in: header, schema: { type: string } }],
       responses: { '200': { description: "bytes (ACL-checked, hash verified; HTML served only as download / isolated origin)" }, '206': { description: partial content }, '4XX': { $ref: '#/components/responses/Error' } } }

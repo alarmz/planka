@@ -36,6 +36,7 @@ def merge(catalog: dict[str, Any], registry: dict[str, Any]) -> list[dict[str, A
                      "mode": c.get("mode"), "profile": c.get("profile"), "required": bool(c["required"]),
                      "required_evidence": list(c.get("required_evidence") or []), "revision": int(c.get("revision") or 1),
                      "path": e["executable_path"] if e else None, "status": "REGISTERED" if e else "PLANNED",
+                     "runner": e.get("runner") if e else None, "test_nodes": list(e.get("test_nodes") or []) if e else [],
                      "catalog_revision": int(catalog["catalog_revision"]), "registry_revision": int(registry["catalog_revision"])})
     return rows
 

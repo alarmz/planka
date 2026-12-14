@@ -326,6 +326,36 @@ def cmd_import_run(a: argparse.Namespace) -> int:
     return out({"run_id": run_id})
 
 
+def cmd_import_catalog(a: argparse.Namespace) -> int:
+    from cc_engine.domain import testcenter
+
+    try:
+        with tx(dsn()) as conn:
+            res = testcenter.import_catalog(conn, Path(a.catalog).read_bytes(), Path(a.registry).read_bytes())
+    except ValueError as e:
+        print(f"catalog refused: {e}", file=sys.stderr)
+        return 3
+    return out(res)
+
+
+def cmd_retention_cleanup(a: argparse.Namespace) -> int:
+    from datetime import UTC, datetime
+
+    from cc_engine.domain import testcenter
+    from cc_engine.evidence.importer import store_root
+
+    now = datetime.fromisoformat(a.now.replace("Z", "+00:00")) if a.now else datetime.now(UTC)
+    with tx(dsn()) as conn:
+        return out(testcenter.retention_cleanup(conn, store_root(), now, "admin:retention-cleanup"))
+
+
+def cmd_evidence_hold(a: argparse.Namespace) -> int:
+    from cc_engine.domain import testcenter
+
+    with tx(dsn()) as conn:
+        return out({"run_id": a.run_id, "items": testcenter.set_hold(conn, a.run_id, not a.release, "admin:evidence-hold"), "hold": not a.release})
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="cc_engine.admin")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -388,6 +418,17 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--project-id", required=True)
     s.add_argument("--task-id")
     s.set_defaults(fn=cmd_import_run)
+    s = sub.add_parser("import-catalog")  # ADR-0016 §1: Git-versioned catalog + registry -> engine.test_cases
+    s.add_argument("--catalog", required=True)
+    s.add_argument("--registry", required=True)
+    s.set_defaults(fn=cmd_import_catalog)
+    s = sub.add_parser("retention-cleanup")  # ADR-0016 §8
+    s.add_argument("--now", help="ISO time (test clock); default: now")
+    s.set_defaults(fn=cmd_retention_cleanup)
+    s = sub.add_parser("evidence-hold")  # legal/release hold: never deleted by retention
+    s.add_argument("--run-id", required=True)
+    s.add_argument("--release", action="store_true")
+    s.set_defaults(fn=cmd_evidence_hold)
     a = ap.parse_args(argv)
     rc: int = a.fn(a)
     return rc

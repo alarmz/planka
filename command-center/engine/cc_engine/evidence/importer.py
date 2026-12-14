@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,11 @@ from cc_engine.db.conn import tx
 
 ROOT = Path(__file__).resolve().parents[3]
 KEY_FILE = ROOT / ".state" / "verifier.key"
+
+
+def store_root() -> Path:
+    """Host side of the evidence store the Engine mounts read-only (ADR-0016 §2)."""
+    return Path(os.environ.get("CC_EVIDENCE_STORE", ROOT / ".state" / "evidence-s1"))
 
 
 def _verify(run_dir: Path) -> list[str]:
@@ -54,4 +60,6 @@ def import_run(dsn: str, run_dir: Path, project_id: str, task_id: str | None) ->
                           [r["case_id"] for r in m["results"]], sha, Jsonb(m)])
         conn.execute("""insert into engine.test_run_links (run_id, project_id, task_id) values (%s,%s,%s)
                         on conflict do nothing""", [m["run_id"], project_id, task_id])
+        from cc_engine.domain import testcenter
+        testcenter.index_run(conn, run_dir, m, project_id, store_root())
     return str(m["run_id"])

@@ -85,6 +85,7 @@ services:
       - CC_ATTACHMENT_DIR=/data/attachments
       - CC_PUBLIC_URL=http://127.0.0.1:${CC_ENGINE_PORT:-47210}   # SPEC §3.2: Planka cards link to the task page
       - CC_GIT_ROOT=/data/git        # ADR-0013 §1: bare repos of the local Git broker (engine is the only writer)
+      - CC_EVIDENCE_STORE=/evidence  # ADR-0016 §2: content-addressed evidence store (host-side importer writes, engine reads)
     depends_on:
       engine-db:
         condition: service_healthy
@@ -95,6 +96,7 @@ services:
       - /tmp
     volumes:
       - engine-data:/data   # ADR-0012 §8: attachment bytes (0600, uid 10001); ADR-0013: /data/git bare repos
+      - ../../.state/evidence-s1:/evidence:ro   # ADR-0016 §2: read-only; blobs 0444 addressed by sha256
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     healthcheck:

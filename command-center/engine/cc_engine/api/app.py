@@ -32,9 +32,10 @@ from cc_engine.adapters.planka.client import Planka
 from cc_engine.adapters.planka.sync import PlankaSync
 from cc_engine.config import Settings, from_env
 from cc_engine.db.conn import Conn, must, tx
-from cc_engine.domain import access, attachments, deps, events, fleet, overview, pipeline, runner_gateway, service, specs
+from cc_engine.domain import access, attachments, deps, events, fleet, overview, pipeline, runner_gateway, service, specs, testcenter
 from cc_engine.domain.canonical import sha256_hex
 from cc_engine.domain.errors import ApiError, conflict, not_found
+from cc_engine.evidence import store as evstore
 
 log = logging.getLogger("cc_engine.api")
 WEB_DIR = Path(os.environ.get("CC_WEB_DIR", Path(__file__).resolve().parents[3] / "web" / "dist"))
@@ -747,6 +748,86 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise not_found("test run")
         return r
 
+    # ------------------------------------------------------------ Test & Evidence Center (S5, ADR-0016)
+    @app.get(f"{api}/test-cases")
+    def list_cases(request: Request) -> JSON_T:
+        """OpenAPI listTestCases: the executable registry (test-registry.schema.json), as imported from Git."""
+        with tx(cfg.db_dsn) as conn:
+            _user(conn, request)
+            return testcenter.registry(conn)
+
+    @app.get(f"{api}/test-catalog")
+    def test_catalog(request: Request, stage: str | None = None, requirement: str | None = None, status: str | None = None,
+                     commit: str | None = None) -> JSON_T:
+        with tx(cfg.db_dsn) as conn:
+            return testcenter.cases(conn, _user(conn, request), {"stage": stage, "requirement": requirement, "status": status, "commit": commit})
+
+    @app.get(f"{api}/test-catalog/{{case_id}}")
+    def test_case_history(case_id: str, request: Request) -> JSON_T:
+        with tx(cfg.db_dsn) as conn:
+            return testcenter.case_history(conn, _user(conn, request), case_id)
+
+    @app.post(f"{api}/test-runs", status_code=202)
+    def create_test_run(request: Request, body: Any = Body(...), idempotency_key: str | None = Header(None)) -> JSON_T:
+        key = _key(idempotency_key)
+        if not isinstance(body, dict):
+            raise _bad("body must be an object")
+        with tx(cfg.db_dsn) as conn:
+            u = _user(conn, request)
+            digest, prev = service.idempotent(conn, f"test-runs:{u['id']}", key, body)
+            if prev:
+                return dict(prev[1])
+            out = testcenter.request_rerun(conn, u, body)
+            service.remember(conn, f"test-runs:{u['id']}", key, digest, 202, out)
+            return out
+
+    @app.get(f"{api}/test-runs/{{run_id}}/evidence-items")
+    def evidence_items(run_id: str, request: Request) -> JSON_T:
+        with tx(cfg.db_dsn) as conn:
+            return testcenter.evidence_items(conn, _run_for(conn, _user(conn, request), run_id))
+
+    @app.get(f"{api}/evidence/{{evidence_id}}/content")
+    def evidence_content(evidence_id: str, request: Request) -> Response:
+        eid = _uuid(evidence_id, "evidence")
+        with tx(cfg.db_dsn) as conn:
+            u = _user(conn, request)
+            e = testcenter.evidence_for(conn, u, eid)
+            actor = f"user:{u['username']}"
+            if not e:  # same answer whether it exists elsewhere or not; the attempt is still recorded
+                service.audit(conn, actor, "evidence.read", f"evidence:{eid}", "denied: no grant or not found", None)
+                raise not_found("evidence")
+            if e["state"] != "stored":
+                service.audit(conn, actor, "evidence.read", f"evidence:{eid}", "expired", None)
+                raise ApiError(410, "expired", "this evidence passed its retention period and was removed")
+            path = evstore.path_for(os.environ.get("CC_EVIDENCE_STORE", "/evidence"), e["sha256"])
+            size = path.stat().st_size if path.is_file() else -1
+            if size != e["bytes"] or not evstore.verify(path, e["sha256"]):  # OpenAPI: hash verified on every read
+                service.audit(conn, actor, "evidence.read", f"evidence:{eid}", "integrity: size mismatch or missing", None)
+                raise ApiError(409, "evidence_integrity", "stored evidence does not match its record")
+            try:
+                rng = evstore.parse_range(request.headers.get("range"), size)
+            except evstore.RangeNotSatisfiable:
+                service.audit(conn, actor, "evidence.read", f"evidence:{eid}", "denied: range not satisfiable", None)
+                return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+            service.audit(conn, actor, "evidence.read", f"evidence:{eid}", f"served {'range' if rng else 'full'}", None)
+        headers = {**evstore.content_headers(e["type"], Path(e["relpath"]).name), "Accept-Ranges": "bytes"}
+        start, end = rng if rng else (0, size - 1)
+        if rng:
+            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        headers["Content-Length"] = str(end - start + 1)
+
+        def chunks() -> Any:
+            with path.open("rb") as f:
+                f.seek(start)
+                left = end - start + 1
+                while left > 0:
+                    b = f.read(min(1 << 20, left))
+                    if not b:
+                        return
+                    left -= len(b)
+                    yield b
+        return StreamingResponse(chunks(), status_code=206 if rng else 200, headers=headers, media_type=headers["Content-Type"])
+
     @app.get(f"{api}/test-runs")
     def list_runs(request: Request) -> JSON_T:
         with tx(cfg.db_dsn) as conn:
@@ -754,7 +835,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             rows = conn.execute("""select distinct r.* from engine.test_runs r join engine.test_run_links l on l.run_id = r.run_id
                                    join engine.project_grants g on g.project_id = l.project_id and g.user_id = %s
                                    order by r.imported_at desc limit 200""", [u["id"]]).fetchall()
-        return {"items": [run_json(r) for r in rows]}
+            pending = testcenter.pending_reruns(conn, u)  # requested runs not produced yet: NOT_RUN (ADR-0016 §5)
+        return {"items": [*pending, *[run_json(r) for r in rows]]}
 
     @app.get(f"{api}/test-runs/{{run_id}}")
     def get_run(run_id: str, request: Request) -> JSON_T:

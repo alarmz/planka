@@ -3,6 +3,7 @@
 . "$(dirname "$0")/lib.sh"
 guard_not_production
 mkdir -p "$STATE_DIR"; chmod 700 "$STATE_DIR"
+if [ "$CC_STAGE" != S0 ]; then mkdir -p "$STATE_DIR/evidence-s1"; chmod 755 "$STATE_DIR/evidence-s1"; fi   # ADR-0016 §2
 if [ ! -f "$ENV_FILE" ]; then
   umask 077
   { echo "CC_SECRET_KEY=$(openssl rand -hex 32)"

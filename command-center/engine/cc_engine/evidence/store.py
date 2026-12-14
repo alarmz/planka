@@ -40,6 +40,13 @@ def _digest(p: Path) -> tuple[str, int]:
     return h.hexdigest(), n
 
 
+def verify(p: Path, sha256: str) -> bool:
+    try:
+        return _digest(p)[0] == sha256
+    except OSError:
+        return False
+
+
 def put(root: Path | str, src: Path, sha256: str, size: int) -> Path:
     """Copy `src` into the store after checking it is a regular file with exactly that hash and size (idempotent)."""
     dest = path_for(root, sha256)
