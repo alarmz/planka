@@ -356,6 +356,29 @@ def cmd_evidence_hold(a: argparse.Namespace) -> int:
         return out({"run_id": a.run_id, "items": testcenter.set_hold(conn, a.run_id, not a.release, "admin:evidence-hold"), "hold": not a.release})
 
 
+def cmd_rerun_claim(a: argparse.Namespace) -> int:
+    """Verification worker (ADR-0016 §5): take the oldest queued rerun; prints {} when there is none."""
+    with tx(dsn()) as conn:
+        j = conn.execute("""update engine.rerun_jobs set state = 'running', updated_at = now() where id = (
+                              select id from engine.rerun_jobs where state = 'queued' order by created_at limit 1 for update skip locked)
+                            returning *""").fetchone()
+        if not j:
+            return out({})
+        modes = {r["case_id"]: r["mode"] for r in conn.execute("select case_id, mode from engine.test_cases where case_id = any(%s)",
+                                                                [list(j["case_ids"])]).fetchall()}
+        return out({"id": str(j["id"]), "project_id": str(j["project_id"]), "commit_sha": j["commit_sha"], "env": j["env"],
+                    "case_ids": list(j["case_ids"]), "modes": modes})
+
+
+def cmd_rerun_finish(a: argparse.Namespace) -> int:
+    with tx(dsn()) as conn:
+        n = conn.execute("""update engine.rerun_jobs set state = %s, detail = %s, result_run_id = %s, updated_at = now()
+                            where id = %s and state = 'running'""", [a.state, (a.detail or "")[:500], a.run_id, a.id]).rowcount
+        conn.execute("insert into engine.audit (actor, action, object, result) values (%s,%s,%s,%s)",
+                     ["worker:rerun", f"rerun.{a.state}", f"run:{a.id}", (a.detail or "")[:200]])
+    return out({"id": a.id, "updated": n})
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="cc_engine.admin")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -425,6 +448,14 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("retention-cleanup")  # ADR-0016 §8
     s.add_argument("--now", help="ISO time (test clock); default: now")
     s.set_defaults(fn=cmd_retention_cleanup)
+    s = sub.add_parser("rerun-claim")
+    s.set_defaults(fn=cmd_rerun_claim)
+    s = sub.add_parser("rerun-finish")
+    s.add_argument("--id", required=True)
+    s.add_argument("--state", required=True, choices=("done", "failed"))
+    s.add_argument("--run-id")
+    s.add_argument("--detail")
+    s.set_defaults(fn=cmd_rerun_finish)
     s = sub.add_parser("evidence-hold")  # legal/release hold: never deleted by retention
     s.add_argument("--run-id", required=True)
     s.add_argument("--release", action="store_true")
