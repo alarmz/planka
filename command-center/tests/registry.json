@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "catalog_revision": 1,
+  "catalog_revision": 2,
   "entries": [
     {
       "case_id": "B0-001",
@@ -540,6 +540,34 @@
       "runner": "playwright",
       "test_nodes": [
         "P3-011 | 刪除 managed card"
+      ]
+    },
+    {
+      "case_id": "E5-001",
+      "requirement_id": "FR-E5-001",
+      "executable_path": "tests/e2e/s5/E5-001.spec.ts",
+      "title": "E5-001 | 測試目錄及追溯",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "E5-001 | 測試目錄及追溯"
+      ]
+    },
+    {
+      "case_id": "E5-002",
+      "requirement_id": "FR-E5-002",
+      "executable_path": "tests/e2e/s5/E5-002.spec.ts",
+      "title": "E5-002 | 成功失敗影片及 trace",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "E5-002 | 成功失敗影片及 trace"
       ]
     }
   ]

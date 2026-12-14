@@ -1,0 +1,56 @@
+// S5 Test & Evidence Center helpers (ADR-0016). Fixture runs are REAL signed evidence runs already produced on this host by
+// the official suites (never hand-made PASS metadata); a case that needs a run shape the host does not have is BLOCKED by the
+// precondition check, never passed.
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { engineAdmin, ROOT } from './s1';
+
+export const SPEC_CATALOG = path.resolve(ROOT, '..', 'docs', 'Planka_AI_Command_Center_Spec_v1.0', 'acceptance-cases.json');
+export const REGISTRY = path.join(ROOT, 'tests', 'registry.json');
+export type ManifestArtifact = { id: string; type: string; case_id: string | null; relpath: string; bytes: number; sha256: string };
+export type Manifest = { run_id: string; stage: string; commit_sha: string; candidate_sha: string | null; verdict: string; finished_at: string;
+  results: { case_id: string; status: string }[]; artifacts: ManifestArtifact[] };
+export type FoundRun = { dir: string; manifest: Manifest };
+
+export const importCatalog = () => engineAdmin('import-catalog', '--catalog', SPEC_CATALOG, '--registry', REGISTRY);
+export const importRun = (dir: string, projectId: string) => String(engineAdmin('import-run', '--run-dir', dir, '--project-id', projectId).run_id);
+export const catalogCases = (): { case_id: string; requirement_id: string; stage: string }[] => JSON.parse(fs.readFileSync(SPEC_CATALOG, 'utf8')).cases;
+
+/** Gate-eligible signed runs of the official buckets (S0..S7, not dev-*, not negative-control), oldest first. */
+export function officialRuns(): FoundRun[] {
+  const base = path.join(ROOT, 'artifacts', 'command-center');
+  const out: FoundRun[] = [];
+  for (const bucket of fs.existsSync(base) ? fs.readdirSync(base) : []) {
+    if (!/^S[0-7]$/.test(bucket)) continue;
+    for (const sha of fs.readdirSync(path.join(base, bucket))) {
+      const shaDir = path.join(base, bucket, sha);
+      if (!fs.statSync(shaDir).isDirectory()) continue;
+      for (const run of fs.readdirSync(shaDir)) {
+        const mf = path.join(shaDir, run, 'manifest.json');
+        if (!fs.existsSync(mf)) continue;
+        try { out.push({ dir: path.dirname(mf), manifest: JSON.parse(fs.readFileSync(mf, 'utf8')) as Manifest }); } catch { /* not a run */ }
+      }
+    }
+  }
+  return out.sort((a, b) => a.manifest.finished_at.localeCompare(b.manifest.finished_at));
+}
+
+export const resultOf = (r: FoundRun, caseId: string) => r.manifest.results.find((x) => x.case_id === caseId)?.status;
+const hasVideo = (r: FoundRun, caseId: string) => r.manifest.artifacts.some((a) => a.case_id === caseId && a.type === 'video');
+
+/** A case with a FAIL run followed by a later PASS run on another commit (RED -> fix -> GREEN), both with video. */
+export function failThenPass(): { caseId: string; fail: FoundRun; pass: FoundRun } | null {
+  const runs = officialRuns();
+  for (const fail of runs) {
+    for (const c of fail.manifest.results.filter((x) => x.status === 'FAIL').map((x) => x.case_id)) {
+      if (!hasVideo(fail, c)) continue;
+      const pass = runs.find((r) => r.manifest.finished_at > fail.manifest.finished_at && resultOf(r, c) === 'PASS' && hasVideo(r, c)
+        && r.manifest.commit_sha !== fail.manifest.commit_sha);
+      if (pass) return { caseId: c, fail, pass };
+    }
+  }
+  return null;
+}
+
+export const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
