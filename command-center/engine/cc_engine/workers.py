@@ -10,7 +10,7 @@ from collections.abc import Callable
 from cc_engine.adapters.planka.sync import PlankaSync
 from cc_engine.config import Settings
 from cc_engine.db.conn import tx
-from cc_engine.domain import events, runner_gateway
+from cc_engine.domain import events, gitflow, runner_gateway
 from cc_engine.scheduler import claim
 
 log = logging.getLogger("cc_engine.workers")
@@ -44,6 +44,8 @@ def start(settings: Settings, sync: PlankaSync) -> threading.Event:
             runner_gateway.watchdog(conn, "watchdog")
         with tx(settings.db_dsn) as conn:
             claim.wait_reasons(conn)
+        with tx(settings.db_dsn) as conn:
+            gitflow.reconcile_merges(conn, "merge-reconcile")
 
     def drain() -> None:  # projection and intents first, then reconcile
         sync.publish_outbox()

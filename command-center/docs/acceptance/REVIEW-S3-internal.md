@@ -28,7 +28,7 @@
 | E4 | core | major | ✔ | 審查/驗證 lease 遺失被送回 dev | 已修 `7e50d8bb`→`6d17216f`（狀態機變更，ADR-0015 §9） |
 | E5 | core | major | ✔ | 未確認停止的 agent 又領到新工作 | 已修 `447b8c55`→`c5842116` |
 | E6 | core | major | ✔ | events 沒驗 fencing token | 已修 `447b8c55`→`c5842116`（**契約破壞性變更，待 owner 確認**） |
-| E7 | core | major | ○ | merge 後 DB 交易失敗時沒有對帳 | 未處理（需設計 reconcile，另開 ADR） |
+| E7 | core | major | ✔ | merge 後 DB 交易失敗時沒有對帳 | 已修：RED `4f999035`（integration：已合併仍能 cancel，回 200 CANCELED）；修正見 ADR-0015 §10 |
 | E8 | core | major | ✔ | 派工和自動放行時跳過 spec gate | 已修 `c7a051d6`→`a87915a0` |
 | R2 | runner | major | ○ | setsid 脫離的子程序看不到 | 未處理（要靠 cgroup/systemd，屬 S6 的 live sandbox） |
 | R3 | runner | major | ✔ | untouched 檢查可被繞過 | 已修 `600b219c`/`914f63da`→`4843f0ed` |

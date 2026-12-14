@@ -117,6 +117,38 @@ def stage_checked_candidate(conn: Conn, t: dict[str, Any], att: dict[str, Any], 
     return bool(att.get("candidate_sha")) and body.get("candidate_sha") == att["candidate_sha"] and body.get("workspace_untouched") is True
 
 
+def merged_unrecorded(conn: Conn, t: dict[str, Any]) -> bool:
+    """Review E7: git main already holds this MERGE_PENDING task's candidate, but the Engine never recorded the merge (the
+    process or its DB transaction died between the compare-and-swap and COMMIT)."""
+    if t["state"] != "MERGE_PENDING" or not t.get("candidate_sha") or not bound(conn, t["project_id"]):
+        return False
+    try:
+        return git_local.contains(repo(t["project_id"]), t["candidate_sha"])
+    except (git_local.GitError, ValueError, OSError):
+        return False
+
+
+def refuse_if_merged(conn: Conn, t: dict[str, Any], what: str) -> None:
+    if merged_unrecorded(conn, t):
+        raise conflict("already_merged", f"main already holds this candidate; {what} is refused — approve the merge again to record it",
+                       candidate_sha=t["candidate_sha"])
+
+
+def reconcile_merges(conn: Conn, cid: str | None = None) -> int:
+    """Sweeper: raise one critical attention per MERGE_PENDING task whose candidate git already merged (E7)."""
+    n = 0
+    for t in conn.execute("select * from engine.tasks where state = 'MERGE_PENDING' and candidate_sha is not null").fetchall():
+        key = f"task:{t['id']}:merge_unrecorded"
+        if conn.execute("select 1 from engine.attentions where dedup_key = %s and state <> 'resolved'", [key]).fetchone():
+            continue
+        if merged_unrecorded(conn, t):
+            fleet.raise_attention(conn, key, "critical", "git main already holds the candidate but the merge was never recorded: "
+                                  "the owner approves the merge again to record it (cancel and reject are refused)",
+                                  project_id=t["project_id"], task_id=t["id"])
+            n += 1
+    return n
+
+
 def merge_binding(t: dict[str, Any]) -> list[Any]:
     return [t.get("candidate_sha"), t.get("target_sha"), t.get("candidate_tree")]
 
@@ -136,6 +168,7 @@ def merge(conn: Conn, t: dict[str, Any], a: dict[str, Any], actor: str, cid: str
     result = {"repo": "local", "merged": True, "target_before": m["target_before"], "merged_sha": m["merged_sha"], "tree": m["tree"],
               "already_merged": m["already_merged"], "smoke": {"status": s["status"], "checks": s["checks"]}, "approval_id": str(a["id"])}
     conn.execute("update engine.tasks set merge_result = %s where id = %s", [Jsonb(result), t["id"]])
+    fleet.resolve_key(conn, f"task:{t['id']}:merge_unrecorded", actor, "merge recorded")
     service.audit(conn, actor, "git.merge", f"task:{t['id']}", f"{m['merged_sha']} smoke={s['status']}", cid)
     if s["status"] == "pass":
         service.transition(conn, t, "DONE", actor, cid, f"merged {m['merged_sha'][:12]}, post-merge smoke pass")

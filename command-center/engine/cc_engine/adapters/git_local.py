@@ -100,6 +100,11 @@ def head(repo: Path, ref: str = "refs/heads/main") -> str:
     return _git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}")
 
 
+def contains(repo: Path, sha: str, ref: str = "refs/heads/main") -> bool:
+    """True when `ref` already holds `sha` (equal or an ancestor)."""
+    return _ok(repo, "merge-base", "--is-ancestor", sha, ref)
+
+
 def tree_of(repo: Path, sha: str) -> str:
     return _git(repo, "rev-parse", "--verify", f"{sha}^{{tree}}")
 
@@ -208,11 +213,14 @@ def make_candidate(repo: Path, task_id: str, head_sha: str) -> dict[str, str]:
 
 
 def merge(repo: Path, candidate_sha: str, target_sha: str, tree: str) -> dict[str, Any]:
-    """Compare-and-swap main from target_sha to candidate_sha, then read back. Replay-safe: main already == candidate."""
+    """Compare-and-swap main from target_sha to candidate_sha, then read back. Replay-safe: when main already holds the
+    candidate (a lost DB commit, possibly with later merges on top; review E7) nothing moves and it is reported as merged."""
     if tree_of(repo, candidate_sha) != tree:
         raise GitError("candidate tree differs from the validated tree")
     cur = head(repo)
-    already = cur == candidate_sha
+    already = cur == candidate_sha or contains(repo, candidate_sha)
+    if already:
+        return {"merged_sha": candidate_sha, "tree": tree, "target_before": target_sha, "already_merged": True}
     if not already:
         if cur != target_sha:
             raise TargetMoved(cur)

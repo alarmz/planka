@@ -154,6 +154,9 @@ def run_command(conn: Conn, task_id: Any, key: str, body: dict[str, Any], actor:
     if cmd == "retry" and conn.execute("""select 1 from engine.attempts where task_id = %s and state = 'recovery_pending'
                                           and recovery_reported_at is null""", [t["id"]]).fetchone():
         raise conflict("unconfirmed_stop", "the previous attempt may still be running; its stop is not confirmed")
+    if cmd == "cancel" and t["state"] == "MERGE_PENDING":  # review E7: git may already hold the candidate
+        from cc_engine.domain import gitflow
+        gitflow.refuse_if_merged(conn, t, "cancel")
     targets = _COMMAND_TARGET[cmd]
     new = transition(conn, t, targets.get(t["state"], targets["*"]), actor, cid, body.get("reason"))
     if cmd == "submit":

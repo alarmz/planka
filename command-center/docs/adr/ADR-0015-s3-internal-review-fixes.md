@@ -61,7 +61,15 @@
 - 審查/驗證的 lease 遺失後，即使已確認停止，也不再回 dev 佇列，也不消耗 dev 的 retry 預算（審查 E4）。
 - stage retry 不做 backoff，直接重新排隊；backoff 目前只用在 dev。
 
+## 10. merge 已寫進 git、但 DB 沒記錄（E7）
+broker 的 compare-and-swap（`update-ref`）成功後、Engine 的 DB 交易 COMMIT 前，如果程序死掉或交易失敗，git main 已經有這個 candidate，但任務還是 MERGE_PENDING、approval 還是 pending。不新增狀態，處理如下：
+- `git_local.merge` 遇到「main 已經包含這個 candidate」（等於它，或是它的後代），一律回報 `already_merged`，main 不會移動。原本只認「等於」，如果之後已有別的任務疊上去，會被當成 target moved，把已合併的變更重建一次並重新驗證。
+- MERGE_PENDING 時，若 main 已包含 candidate，`cancel` 與 merge `reject` 回 409 `already_merged`。不能把已進 main 的變更標成取消。
+- sweeper 每輪檢查 MERGE_PENDING 任務，發現這種情況就開一筆 critical attention `task:<id>:merge_unrecorded`；已有未 resolve 的紀錄就不重複開。
+- owner 再按一次 approve，走原本的流程：已合併 → smoke → DONE 或 NEEDS_ATTENTION，並自動 resolve 這筆 attention。
+- 不自動補記核准：merge 由 owner 授權，紀錄也要由 owner 的決定補上。
+
 ## 尚未處理（記錄在 REVIEW-S3-internal.md）
 - cookie `Secure`：隔離 stack 是 http://127.0.0.1，等有 TLS 的部署（S6）再開。
-- 其他項目：E7、E9、E10、E12–E15、R2、R4、R6–R8、R10–R13、S8、S11–S15，依批次繼續處理。
+- 其他項目：E9、E10、E12–E15、R2、R4、R6–R8、R10–R13、S8、S11–S15，依批次繼續處理。
 - R6/R7/R8（證據與 gate 工具）：SPEC §6.2 規定 evidence verifier 的變更要經 owner + independent reviewer 特別核准，所以只提出方案，不擅自修改。

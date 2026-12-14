@@ -81,6 +81,8 @@ def decide_merge(conn: Conn, user: dict[str, Any], a: dict[str, Any], key: str, 
     if body["digest"] != a["digest"] or a["digest"] != merge_digest(conn, t):
         raise conflict("digest_mismatch", "the approval no longer matches the reviewed and validated candidate")
     actor = f"user:{user['username']} (role {role})"
+    if body["decision"] != "approve":
+        gitflow.refuse_if_merged(conn, t, "reject")
     if body["decision"] == "approve":
         status, err = gitflow.merge(conn, t, a, actor, cid)  # 409 no_repository is raised (nothing changes)
         if err is not None:  # target moved: approval superseded, new candidate queued for validation (committed)
