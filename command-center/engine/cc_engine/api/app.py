@@ -789,27 +789,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get(f"{api}/evidence/{{evidence_id}}/content")
     def evidence_content(evidence_id: str, request: Request) -> Response:
         eid = _uuid(evidence_id, "evidence")
-        with tx(cfg.db_dsn) as conn:
+        refusal: ApiError | None = None
+        rng: tuple[int, int] | None = None
+        size = -1
+        with tx(cfg.db_dsn) as conn:  # every outcome is audited and COMMITTED; a refusal is raised only after the commit
             u = _user(conn, request)
             e = testcenter.evidence_for(conn, u, eid)
             actor = f"user:{u['username']}"
-            if not e:  # same answer whether it exists elsewhere or not; the attempt is still recorded
-                service.audit(conn, actor, "evidence.read", f"evidence:{eid}", "denied: no grant or not found", None)
-                raise not_found("evidence")
-            if e["state"] != "stored":
-                service.audit(conn, actor, "evidence.read", f"evidence:{eid}", "expired", None)
-                raise ApiError(410, "expired", "this evidence passed its retention period and was removed")
-            path = evstore.path_for(os.environ.get("CC_EVIDENCE_STORE", "/evidence"), e["sha256"])
-            size = path.stat().st_size if path.is_file() else -1
-            if size != e["bytes"] or not evstore.verify(path, e["sha256"]):  # OpenAPI: hash verified on every read
-                service.audit(conn, actor, "evidence.read", f"evidence:{eid}", "integrity: size mismatch or missing", None)
-                raise ApiError(409, "evidence_integrity", "stored evidence does not match its record")
-            try:
-                rng = evstore.parse_range(request.headers.get("range"), size)
-            except evstore.RangeNotSatisfiable:
-                service.audit(conn, actor, "evidence.read", f"evidence:{eid}", "denied: range not satisfiable", None)
-                return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
-            service.audit(conn, actor, "evidence.read", f"evidence:{eid}", f"served {'range' if rng else 'full'}", None)
+            path = evstore.path_for(os.environ.get("CC_EVIDENCE_STORE", "/evidence"), e["sha256"]) if e else None
+            if not e or path is None:  # same answer whether it exists elsewhere or not; the attempt is still recorded
+                result, refusal = "denied: no grant or not found", not_found("evidence")
+            elif e["state"] != "stored":
+                result, refusal = "expired", ApiError(410, "expired", "this evidence passed its retention period and was removed")
+            else:
+                size = path.stat().st_size if path.is_file() else -1
+                if size != e["bytes"] or not evstore.verify(path, e["sha256"]):  # OpenAPI: hash verified on every read
+                    result, refusal = "integrity: size mismatch or missing", ApiError(409, "evidence_integrity", "stored evidence does not match its record")
+                else:
+                    try:
+                        rng = evstore.parse_range(request.headers.get("range"), size)
+                        result = f"served {'range' if rng else 'full'}"
+                    except evstore.RangeNotSatisfiable:
+                        result = "denied: range not satisfiable"
+            service.audit(conn, actor, "evidence.read", f"evidence:{eid}", result, None)
+        if refusal is not None:
+            raise refusal
+        if result == "denied: range not satisfiable":
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+        assert e is not None and path is not None  # noqa: S101 - narrowed above: served only when both exist
         headers = {**evstore.content_headers(e["type"], Path(e["relpath"]).name), "Accept-Ranges": "bytes"}
         start, end = rng if rng else (0, size - 1)
         if rng:
