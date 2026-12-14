@@ -1,8 +1,76 @@
 # STAGE-3 驗收報告：Planning & overview（P3）
 
-狀態：**BLOCKED**（不是 GO；最終 candidate 沒有任何 FAIL）｜日期：2026-12-13｜分支 `cc/s3-engine`（基於 `cc/s3-tests`）｜Reviewer：**無**（缺獨立審查）
+狀態：**BLOCKED**（不是 GO；最新 candidate 沒有任何 FAIL）｜更新：2026-12-14｜分支 `cc/s3-conformance`｜Reviewer：**無**（缺獨立審查，D-05）
 
 > S1 gate 仍是 BLOCKED（STAGE-1.md），S2 gate 也是 BLOCKED（STAGE-2.md）。依 SPEC §8，S3 可以先寫測試和實作，但前一個 gate 通過前，不能宣告 S3 驗收。本報告只記錄證據，**不標 Done、不宣告 GO**。
+
+## 0. 2026-12-14 更新（最新 candidate `70a5b3e3`）
+
+### 0.1 這次改了什麼
+- **ADR-0013：照規格修正兩處偏離。**
+  - 原本沒有真正 merge 也能到 DONE。現在改成 Engine 的本地 Git broker 先做真正的 merge，再跑 post-merge smoke，通過才算 DONE。
+  - review、validation、queued 各階段和 MERGE_PENDING 都可以取消。
+- **ADR-0014：SPEC §3.2 卡片 detail 第一版。**
+  - 卡片描述加上 Command Center 任務頁的連結。
+  - 每個階段結果發一則留言，不會重複。
+  - 卡片上的問答和 `/cc` 指令規格沒寫，延到第二階段。
+- **內部審查修正（ADR-0015）。** 三個只讀的 Claude subagent 審查後，主 session 逐條核對再修正。
+  - 這**不是** D-05 要求的獨立審查。
+  - 逐條狀態見 `docs/acceptance/REVIEW-S3-internal.md`。
+
+### 0.2 Candidate 與 gate
+- Candidate **`70a5b3e3b90aed0d502451e894e94ba58223c7c7`**。
+- Gate：`artifacts/command-center/S3/70a5b3e3…/gate-20261214T021822Z.json` → **BLOCKED**
+  - `failed_case_ids` 為空。
+  - `missing_case_ids` 只有 B0-004、F2-012（D-01..D-06 未決）。
+
+| Run | Suite | 結果 | evidence_errors |
+|---|---|---|---|
+| `e94ee679-3790-437e-95bd-84343d760c14` | S3 e2e | 28/28 PASS：P3-001..004、P3-006..011，以及 B0/C1/F2 回歸；包含 F2-005 新增的取消階段、P3-004 的真實 merge 與卡片回寫 | 0 |
+| `67ae7043-743d-401c-b836-23ce65c01816` | S3 terminal | P3-005、B0-003/005、C1-003/006/007、F2-003/013 PASS；B0-004、F2-012 BLOCKED | 0 |
+| `bfb2c8e4-d255-4234-84e1-55f525dee3cf` | S3 contract | B0-006 PASS | 0 |
+| `7df1a2c5-de54-489e-b41b-c2bf31a2eded` | S3 negative-control | B0-003 FAIL（**預期**） | 0 |
+| `37fbce86-c992-41e7-9b0e-8f7b57284d09` | S0 e2e（ccs0 回歸，`4514d1ba`） | B0-001/002/003 PASS | 0 |
+| `ac1f6fb3-3bf1-47b8-9614-7adadae3b15d` | S0 terminal | B0-003/005 PASS；B0-004 BLOCKED | 0 |
+| `b239e8b5-042a-4401-9532-876c3cde28d3` | S0 contract | B0-006 PASS | 0 |
+
+其他檢查（`4514d1ba`；與 candidate 只差 integration 測試）：
+- `make lint`：ruff、mypy 63 個檔、tsc 全過。
+- unit 739 passed；contract 97 passed。
+- 回歸測試 `tests/integration`：13/13 PASS。
+  - 這是新的回歸 suite，跑在 ccs1 上，**不是驗收案例**：沒有 case id、不留證據、gate 不計入。
+  - 12 個在 `70a5b3e3` 上 PASS；S3 修正測試瑕疵後，在 `4514d1ba` 上 PASS。
+
+### 0.3 RED 證據與強度（照實揭露）
+| 項目 | RED | 強度 |
+|---|---|---|
+| ADR-0013 | e2e `6f25433b`（`d420ae9e`，dev-partial）：F2-005、P3-004、P3-006 FAIL | **弱**：三案都在 `engine-admin repo-bind` 失敗（指令不存在，屬依賴缺失），沒走到 merge/cancel 的斷言 |
+| 卡片回寫 | unit `68216c58`：22 項 FAIL | 函式不存在（依賴缺失） |
+| migration 缺欄位 | unit `489e124f`：點出 attempts.base_sha/head_sha/candidate_sha | 斷言失敗 |
+| 審查 E1、S1、S2、S3、S7、S10、E8 | integration，舊 image `7ba04971` | 斷言失敗（S1、S7 修正測試瑕疵後重跑） |
+| 審查 E2、E3、E5、E6、S4 | integration，舊 image | **弱**：舊 server 以 400 拒絕新的 `fencing_token` 欄位，沒走到要驗的行為 |
+| 審查 S5 | 無 | admin CLI 在主機上執行工作目錄的程式，無法用舊 image 證明 RED |
+| 審查 R1、R3、R5、R12、S9、E4、review 階段 workspace | unit | R1、R5、S9、R12、workspace：斷言失敗；R3：舊 API 下 4 個繞過全部成立（另外記錄）；E4：狀態機為斷言失敗、policy 為依賴缺失 |
+
+### 0.4 正式驗收中發現並修正的缺陷
+1. GREEN `de62c4f3` 的 e2e `fd3af505` 中，F2-005、P3-004、P3-006 FAIL。
+   - 原因：migration 0005 以為 S1 已建好 attempts 的 git 欄位，實際上沒有，綁 repo 的專案每次 claim 都回 500。
+   - 修正：migration 0006；並新增守門測試，檢查程式寫入的欄位都有 migration 建立。
+2. `7ba04971` 的 e2e `351a7c7c` 中，同樣三案 FAIL。
+   - 原因：review workspace 用 `git clone` 拿 bundle，只會抓 `refs/heads/*`，抓不到 `refs/cc/candidates/*` 裡的 candidate。
+   - 修正：runner 改成 fetch bundle 的所有 ref（`9f1dc216`）。
+
+### 0.5 已揭露的測試修改（沒有放寬任何斷言）
+- `64d1faef`：ADR-0013 的 fake provider RED 測試有兩個瑕疵（untracked 檔案目錄、tool_use 內容），已修正。
+- `b3086965`：
+  - 測試輔助函式的任務核准，改由 owner 帳號、使用自己的 session 進行（SPEC §3.1 四眼原則）。
+  - P3-008 改為在撤銷 operator 權限前，由 operator 建立另一個專案的任務。
+- `c5842116`：C1-003 的 events 請求補上 `fencing_token`（契約變更，見 §5 第 8 點）。
+- `e558a118`：S3 測試中額外開的頁面都掛上 console guard（加嚴）。
+- `70a5b3e3`、`4514d1ba`：integration 測試瑕疵修正（S1 建 Planka 使用者、S7 非同步、S3 不用 fleet_admin）。
+
+### 0.6 S0 回歸
+- 在 `4514d1ba` 上執行（和 candidate 只差 integration 測試），沒有退化，run 見 §0.2。
 
 ## 1. 範圍
 SPEC §8 S3（P3-001..P3-011）：
@@ -107,10 +175,7 @@ failed_case_ids 為空。gate 判 BLOCKED，不是 NO-GO；但沒有 owner 核�
 7. RED unit test 改了一個預期值：`"<script>alert(1)</script>.png"` 清理後改為 `script.png`，原本是 `scriptalert(1)script.png`。兩者都不含標記字元與路徑，強度相同，已在 commit 訊息中揭露。
 
 ## 5. 需要 owner 決定或核准
-1. **Q-S3-01**：fake profile 的 DONE 走 no-repo 管線（review + validation + owner merge 核准，沒有真正的 merge），可以接受嗎？
-   - merge_result 會明確寫 `{"repo":"none"}`。
-   - 有 repo binding 的專案一律回 409 `repo_bound`。
-   - S4 會以 broker 取代這條管線。
+1. ~~**Q-S3-01**~~：已不需要決定。它其實偏離了規格，ADR-0013 已依規格修正：DONE 前必須真正 merge，並通過 post-merge smoke。
 2. **Q-S3-02**：S3 的 Spec 討論 agent 只用 fixture responder（`CC_SPEC_AGENT=fixture`，只出現在 `deploy/s1/compose.yml`）。真正的 CLI 唯讀釐清延到 live profile。security_plan 需要確認正式部署不會帶這個變數。
 3. **Q-S3-03**：附件的設定需要核准：
    - 型別白名單：以 magic bytes 判斷，限 PNG/JPEG/GIF/WebP/PDF，以及 UTF-8 的 text/plain、text/markdown。
@@ -123,12 +188,30 @@ failed_case_ids 為空。gate 判 BLOCKED，不是 NO-GO；但沒有 owner 核�
    - 新增 migration 0004。
    - state machine 的允許轉移集合沒有改變，HOLD 放行改走 HOLD→READY→BLOCKED。
 6. **owner 角色**由 `engine-admin grant --role owner` 授予；`revoke` 立即生效，下一個 request 與進行中的 SSE 都會失效。需要 security_plan 核准。
-7. **獨立審查**：所有程式碼都由 claude-ai01 撰寫，需要 codex-* 做跨 provider 審查（D-05），範圍 `ae664ddf..270e6958`。
+7. **獨立審查**：所有程式碼都由 claude-ai01 撰寫，需要 codex-* 做跨 provider 審查（D-05），範圍 `ae664ddf..70a5b3e3`。內部審查不能代替。
+8. **契約破壞性變更（ADR-0015 §7）**：`POST /attempts/{id}/events` 改成必須帶 `fencing_token`（OpenAPI draft.7）。這是加嚴，所有 client 都已同步修改。請確認是否接受。
+9. **證據與 gate 工具（R6、R7、R8）**：SPEC §6.2 規定 verifier 的變更須經 owner + independent reviewer 核准，所以我沒有修改，請決定。
+   - R6：刪除或搬移 run 資料夾，gate 就會照剩下的判定。
+   - R7：verifier 沒把 JUnit 結果和 exit code 交叉比對。
+   - R8：approvals/reviews 沒有簽章。
+10. **權限模型變更（ADR-0015 §1–§3）**：
+    - 任務核准只限 owner，且不得自審。
+    - 在 Planka 拖卡要經過 CC 使用者對應（`link-planka-user`）並具 operator 權限。
+    - viewer 不能 ack；resolve 只限 owner 或 fleet_admin。
+    - 需要 security_plan 核准。
+11. **審查/驗證 stage 的 infra retry**：最多 2 次，回到原 stage 的佇列（狀態機新增 4 條邊，ADR-0015 §9）。
+
 
 ## 6. 已知限制（未宣稱完成）
-- REVIEW_QUEUED、REVIEWING、VALIDATION_QUEUED、VALIDATING、MERGE_PENDING 不能直接 `cancel`，回 422 `invalid_transition`（ADR-0012 §5）。MERGE_PENDING 可以先 reject 轉成 NEEDS_ATTENTION，再取消。
-- review/validation 階段遺失 lease 時，會進 RECOVERY_PENDING，之後從 dev 重跑。
-- 沒有真正的 repo、merge 或 broker（Q-S3-01）。
+- ~~各 stage 不能取消~~：已依 ADR-0013 修正。
+- ~~stage 遺失 lease 時從 dev 重跑~~：已依 ADR-0015 §9 修正。
+- Git 用的是本地 bare repo broker（ADR-0013），不是 sandbox GitLab；S4 的 GitLab gate 不能以此代替。
+- 內部審查仍未處理的項目：
+  - E7：merge 後 DB 交易失敗時沒有對帳。
+  - R2/R4：provider 用不同 uid、以 cgroup 確認子程序都已停止，屬 S6 部署。
+  - cookie 的 Secure 屬性：需要 TLS。
+  - 若干 minor。
+- 卡片回寫只做第一版（ADR-0014）；卡片上的互動延到第二階段。
 - Global View 在 server 端計算；目前有 368 個專案時，一次 `/dashboard` 約 0.45 s，沒有分頁（上限 500 個專案）。
 - SSE 每 0.5 s 輪詢一次 DB（每次開新連線），沒有連線池或 LISTEN/NOTIFY，也沒有做負載測試。
 - B0-004、F2-012 照舊 BLOCKED（D-01..D-06）。
