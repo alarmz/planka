@@ -18,12 +18,13 @@ export const importCatalog = () => engineAdmin('import-catalog', '--catalog', SP
 export const importRun = (dir: string, projectId: string) => String(engineAdmin('import-run', '--run-dir', dir, '--project-id', projectId).run_id);
 export const catalogCases = (): { case_id: string; requirement_id: string; stage: string }[] => JSON.parse(fs.readFileSync(SPEC_CATALOG, 'utf8')).cases;
 
-/** Gate-eligible signed runs of the official buckets (S0..S7, not dev-*, not negative-control), oldest first. */
-export function officialRuns(): FoundRun[] {
+/** Gate-eligible signed runs of the official buckets (not dev-*, not negative-control), oldest first. S0 runs are reserved for
+ *  E5-010 (retention expires evidence for good), so every other case reads S1..S7 only. */
+export function officialRuns(buckets: RegExp = /^S[1-7]$/): FoundRun[] {
   const base = path.join(ROOT, 'artifacts', 'command-center');
   const out: FoundRun[] = [];
   for (const bucket of fs.existsSync(base) ? fs.readdirSync(base) : []) {
-    if (!/^S[0-7]$/.test(bucket)) continue;
+    if (!buckets.test(bucket)) continue;
     for (const sha of fs.readdirSync(path.join(base, bucket))) {
       const shaDir = path.join(base, bucket, sha);
       if (!fs.statSync(shaDir).isDirectory()) continue;

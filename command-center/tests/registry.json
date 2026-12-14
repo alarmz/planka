@@ -611,6 +611,20 @@
       "test_nodes": [
         "test_E5_004_gate_rejects_wrong_sha_missing_case_skip_and_forged_signature"
       ]
+    },
+    {
+      "case_id": "E5-010",
+      "requirement_id": "FR-E5-010",
+      "executable_path": "tests/e2e/s5/E5-010.spec.ts",
+      "title": "E5-010 | 保留期及清理",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "E5-010 | 保留期及清理"
+      ]
     }
   ]
 }
