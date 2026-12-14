@@ -13,6 +13,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from cc_engine.adapters.planka import cardnotes
 from cc_engine.adapters.planka.client import Planka, PlankaError
 from cc_engine.db.conn import must, tx
 from cc_engine.domain import deps, service
@@ -20,7 +21,7 @@ from cc_engine.domain.errors import ApiError
 
 log = logging.getLogger("cc_engine.planka")
 
-MARKER = "cc-task:"
+MARKER = cardnotes.MARKER
 DONE_REJECT = ("Command Center：此卡片是受管任務（目前狀態 {state}），尚未通過審查與驗收，不能移到 Done；已移回 {list}。"
                "只有通過驗收與受保護合併的任務才會由系統移到 Done。")
 
@@ -42,8 +43,9 @@ def _parse(ts: str | None) -> datetime | None:
 
 
 class PlankaSync:
-    def __init__(self, dsn: str, planka: Planka, grace_s: float = 15.0) -> None:
+    def __init__(self, dsn: str, planka: Planka, grace_s: float = 15.0, public_url: str | None = None) -> None:
         self.dsn, self.pk, self.grace_s = dsn, planka, grace_s
+        self.public_url = (public_url or "").rstrip("/") or None  # SPEC §3.2: the card links to the Command Center task page
         self._service_user_id: str | None = None
 
     def service_user_id(self) -> str:
@@ -67,7 +69,7 @@ class PlankaSync:
             return "card_deleted"  # waiting for the owner's decision (restore / cancel): never re-created on our own
         want = lists[projected_list(t["state"])]
         if t["planka_card_id"] is None:
-            card = self._find_marked(t["board_id"], str(t["id"])) or self.pk.create_card(want, t["title"], f"{MARKER}{t['id']}")
+            card = self._find_marked(t["board_id"], str(t["id"])) or self.pk.create_card(want, t["title"], self._description(t))
             with tx(self.dsn) as conn:
                 conn.execute("update engine.tasks set planka_card_id = %s where id = %s and planka_card_id is null", [card["id"], t["id"]])
             if card["listId"] != want:
@@ -80,10 +82,52 @@ class PlankaSync:
                 self._card_gone(t["id"], str(t["planka_card_id"]), "planka_404")
                 return "card_missing"
             raise
+        link = self._link(t)
+        if link and link not in (card.get("description") or "") and cardnotes.is_marked(card.get("description"), str(t["id"])):
+            self.pk.set_description(card["id"], self._description(t))  # cards made before the link existed get it once
         if card["listId"] != want:
             self.pk.move_card(card["id"], want)
             return "moved"
         return "ok"
+
+    def _link(self, t: dict[str, Any]) -> str | None:
+        return f"{self.public_url}/projects/{t['project_id']}/tasks/{t['id']}" if self.public_url else None
+
+    def _description(self, t: dict[str, Any]) -> str:
+        return cardnotes.description(str(t["id"]), self._link(t))
+
+    def post_notes(self, events: list[dict[str, Any]]) -> int:
+        """One short comment per stage result on the task's card (SPEC §3.2); deduplicated by the outbox event id."""
+        posted, seen = 0, {}
+        for e in events:
+            with tx(self.dsn) as conn:
+                t = conn.execute("select * from engine.tasks where id = %s", [e["aggregate_id"]]).fetchone()
+                if not t or not t["planka_card_id"] or t["card_state"] == "deleted":
+                    continue
+                facts: dict[str, Any] = {"candidate_sha": t.get("candidate_sha"), "merge_result": t.get("merge_result")}
+                for stage in ("review", "validation"):
+                    a = conn.execute("""select verdict, findings from engine.attempts where task_id = %s and stage_kind = %s
+                                        and state = 'succeeded' order by seq desc limit 1""", [t["id"], stage]).fetchone()
+                    if a:
+                        facts[stage] = {"verdict": a["verdict"], "findings": list(a["findings"] or [])}
+            text = cardnotes.note({"event_id": str(e["event_id"]), "payload": dict(e["payload"] or {})}, facts, self._link(t))
+            if text is None:
+                continue
+            card_id = str(t["planka_card_id"])
+            if card_id not in seen:
+                seen[card_id] = self.pk.comments(card_id)
+            if cardnotes.already_posted(seen[card_id], str(e["event_id"])):
+                continue
+            try:
+                self.pk.comment(card_id, text)
+            except PlankaError as err:
+                if err.status is not None and 400 <= err.status < 500:  # refused for good: never block the projection on a note
+                    log.warning("card note for event %s refused by Planka: HTTP %s", e["event_id"], err.status)
+                    continue
+                raise  # Planka unavailable: the outbox batch stays unpublished and is retried (dedup by marker)
+            seen[card_id].append({"text": text})
+            posted += 1
+        return posted
 
     def _card_gone(self, task_id: Any, card_id: str, source: str) -> bool:
         with tx(self.dsn) as conn:
@@ -92,15 +136,16 @@ class PlankaSync:
     def _find_marked(self, board_id: str, task_id: str) -> dict[str, Any] | None:
         """Crash between 'card created' and 'id stored' must not create a second card: look for our marker first."""
         cards = self.pk.board(board_id)["included"]["cards"]
-        return next((c for c in cards if (c.get("description") or "").strip() == f"{MARKER}{task_id}"), None)
+        return next((c for c in cards if cardnotes.is_marked(c.get("description"), task_id)), None)
 
     def publish_outbox(self, limit: int = 100) -> int:
         with tx(self.dsn) as conn:
-            rows = conn.execute("""select event_id, aggregate_id, type from engine.outbox where published_at is null
-                                   order by created_at limit %s""", [limit]).fetchall()
+            rows = conn.execute("""select event_id, aggregate_id, type, payload from engine.outbox where published_at is null
+                                   order by created_at, event_id limit %s""", [limit]).fetchall()
         tasks = list(dict.fromkeys(r["aggregate_id"] for r in rows if r["type"].startswith("task.")))
         for task_id in tasks:
             self.project_task(task_id)
+        self.post_notes([r for r in rows if r["type"] == "task.transitioned"])
         if rows:
             with tx(self.dsn) as conn:
                 conn.execute("update engine.outbox set published_at = now() where event_id = any(%s)", [[r["event_id"] for r in rows]])

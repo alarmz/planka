@@ -63,6 +63,12 @@ class Planka:
     def comment(self, card_id: str, text: str) -> None:
         self.req("POST", f"/api/cards/{card_id}/comments", {"text": text})
 
+    def comments(self, card_id: str) -> list[dict[str, Any]]:
+        return list((self.req("GET", f"/api/cards/{card_id}/comments") or {}).get("items") or [])
+
+    def set_description(self, card_id: str, description: str) -> None:
+        self.req("PATCH", f"/api/cards/{card_id}", {"description": description})
+
 
 def admin_login(base_url: str, email: str, password: str) -> str:
     """Admin access token (accepting the terms on first login). Caller caches it: Planka allows 10 logins/identifier/60 s."""

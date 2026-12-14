@@ -137,7 +137,8 @@ def run_json(r: JSON_T) -> JSON_T:
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or from_env()
     limiter = auth.RateLimiter(limit=60, window_s=60)
-    sync = PlankaSync(cfg.db_dsn, Planka(cfg.planka_url, api_key=cfg.planka_api_key), cfg.reconcile_grace_s) if cfg.planka_url else None
+    sync = (PlankaSync(cfg.db_dsn, Planka(cfg.planka_url, api_key=cfg.planka_api_key), cfg.reconcile_grace_s, cfg.public_url)
+            if cfg.planka_url else None)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):  # type: ignore[no-untyped-def]

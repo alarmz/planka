@@ -83,6 +83,7 @@ services:
       - CC_SPEC_AGENT=fixture   # ADR-0012 §2: fake-profile discussion agent (fixture replies), test stack only
       - CC_SPEC_FIXTURE=/app/fixtures/spec_conversation/default.json
       - CC_ATTACHMENT_DIR=/data/attachments
+      - CC_PUBLIC_URL=http://127.0.0.1:${CC_ENGINE_PORT:-47210}   # SPEC §3.2: Planka cards link to the task page
       - CC_GIT_ROOT=/data/git        # ADR-0013 §1: bare repos of the local Git broker (engine is the only writer)
     depends_on:
       engine-db:

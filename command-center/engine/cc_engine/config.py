@@ -20,6 +20,7 @@ class Settings:
     live_window_s: float = 30.0      # sync status is live only if a reconcile succeeded this recently
     background: bool = True
     test_clock: bool = False         # ADR-0011 §2: CC_TEST_CLOCK=1 only in isolated test stacks
+    public_url: str | None = None    # SPEC §3.2: browser-facing Command Center URL, linked from Planka cards
 
 
 def from_env() -> Settings:
@@ -31,4 +32,5 @@ def from_env() -> Settings:
         webhook_token=e.get("CC_WEBHOOK_TOKEN", ""),
         background=e.get("CC_ENGINE_BACKGROUND", "1") == "1",
         test_clock=e.get("CC_TEST_CLOCK", "0") == "1",
+        public_url=e.get("CC_PUBLIC_URL") or None,
     )
