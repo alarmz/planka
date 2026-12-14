@@ -32,9 +32,9 @@ export function officialRuns(buckets: RegExp = /^S[1-7]$/): FoundRun[] {
         const mf = path.join(shaDir, run, 'manifest.json');
         if (!fs.existsSync(mf)) continue;
         try {
-          const m = JSON.parse(fs.readFileSync(mf, 'utf8')) as Manifest & { results: { tests?: unknown }[] };
+          const m = JSON.parse(fs.readFileSync(mf, 'utf8')) as Manifest;
           // runs from before the current manifest schema (results[].tests) are not importable: never fixtures
-          if (m.results.every((x) => Array.isArray(x.tests))) out.push({ dir: path.dirname(mf), manifest: m });
+          if (m.results.every((x) => Array.isArray((x as { tests?: unknown }).tests))) out.push({ dir: path.dirname(mf), manifest: m });
         } catch { /* not a run */ }
       }
     }
