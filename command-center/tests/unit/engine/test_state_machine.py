@@ -43,7 +43,13 @@ ADR_0013 = {
     ("REVIEW_QUEUED", "CANCELED"), ("VALIDATION_QUEUED", "CANCELED"),           # nothing runs: cancel at once
     ("MERGE_PENDING", "CANCELED"),                                              # not merged yet; the merge approval is canceled
 }
-EXPECTED = DIAGRAM | TABLE | ADR_0010 | ADR_0013
+# ADR-0015 §9 (internal review E4, SPEC §5.2 "review/validation stage 各最多 2 次 infra retry"): an infra failure or a lost lease
+# in a review/validation stage goes back to that stage's queue, never to dev
+ADR_0015 = {
+    ("REVIEWING", "REVIEW_QUEUED"), ("VALIDATING", "VALIDATION_QUEUED"),
+    ("RECOVERY_PENDING", "REVIEW_QUEUED"), ("RECOVERY_PENDING", "VALIDATION_QUEUED"),
+}
+EXPECTED = DIAGRAM | TABLE | ADR_0010 | ADR_0013 | ADR_0015
 
 
 def sm():  # imported lazily so every test fails individually (RED) with ModuleNotFoundError until W1 lands

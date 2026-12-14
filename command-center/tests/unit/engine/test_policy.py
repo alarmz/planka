@@ -72,3 +72,31 @@ def test_retry_decision_marks_budget_exhaustion_for_an_attention():
                                     "no_idle_agent"])
 def test_wait_reasons_are_the_contract_values(reason):
     assert reason in policy.WAIT_REASONS
+
+
+# ---- internal review E4 (SPEC §5.2): review/validation stages get at most 2 infra retries, in their own queue
+@pytest.mark.parametrize("fc", ["transient_network", "provider_429", "provider_5xx", "lease_lost", "no_progress"])
+def test_stage_infra_failure_requeues_the_stage(fc):
+    from cc_engine.scheduler import policy
+    d = policy.stage_retry_decision(fc, "review", infra_failures_before=0)
+    assert d.task_state == "REVIEW_QUEUED" and d.attention is None
+    d = policy.stage_retry_decision(fc, "validation", infra_failures_before=1)
+    assert d.task_state == "VALIDATION_QUEUED"
+
+
+def test_stage_infra_retries_stop_after_two():
+    from cc_engine.scheduler import policy
+    d = policy.stage_retry_decision("transient_network", "review", infra_failures_before=2)
+    assert d.task_state == "NEEDS_ATTENTION" and d.attention == "stage_retry_exhausted"
+
+
+def test_stage_auth_failure_isolates_the_identity_and_requeues():
+    from cc_engine.scheduler import policy
+    d = policy.stage_retry_decision("auth_required", "validation", infra_failures_before=0)
+    assert d.task_state == "VALIDATION_QUEUED" and d.agent_state == "auth_required" and d.attention == "auth_required"
+
+
+@pytest.mark.parametrize("fc", [None, "unknown_side_effect", "workspace_error", "evidence_missing"])
+def test_stage_other_failures_go_to_a_human(fc):
+    from cc_engine.scheduler import policy
+    assert policy.stage_retry_decision(fc, "review", infra_failures_before=0).task_state == "NEEDS_ATTENTION"
