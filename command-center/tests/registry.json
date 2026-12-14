@@ -625,6 +625,20 @@
       "test_nodes": [
         "E5-010 | 保留期及清理"
       ]
+    },
+    {
+      "case_id": "E5-009",
+      "requirement_id": "FR-E5-009",
+      "executable_path": "tests/terminal/test_e5_009_evidence_quota.py",
+      "title": "E5-009 | 證據容量不足",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "terminal",
+      "runner": "pytest",
+      "test_nodes": [
+        "test_E5_009_quota_warns_at_80_and_95_keeps_required_evidence"
+      ]
     }
   ]
 }
