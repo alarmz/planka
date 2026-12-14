@@ -72,6 +72,20 @@
 ### 0.6 S0 回歸
 - 在 `4514d1ba` 上執行（和 candidate 只差 integration 測試），沒有退化，run 見 §0.2。
 
+## 0.7 2026-12-14 補充：E7 修正後的 candidate `1888999b`
+- 修正：E7（git 已合併但 DB 沒記錄時，不能取消或拒絕，sweeper 會開 critical attention，再按一次 approve 就會補記），ADR-0015 §10。
+- RED：integration `test_E7_…`，舊 image `70a5b3e3` 上 cancel 回 200 CANCELED（斷言失敗，強 RED）。
+- Gate `artifacts/command-center/S3/1888999b…/gate-20261214T041520Z.json` → **BLOCKED**：`failed_case_ids` 為空，缺 B0-004、F2-012。
+
+| Run | Suite | 結果 |
+|---|---|---|
+| `be83aaf9-4bca-4391-8446-afd5d3d06c67` | S3 e2e | 28/28 PASS |
+| `02d5fb31-521d-45da-92dc-9fff0da977de` | S3 terminal | PASS；B0-004、F2-012 BLOCKED |
+| `6cfb8455-5d42-4987-8142-fa4f3639bc2a` | S3 contract | B0-006 PASS |
+| `c2ca18ef-00e0-4474-8588-309552ece9cb` | S3 negative-control | B0-003 FAIL（預期） |
+
+- integration 回歸：14/14 PASS（含 E7）。
+
 ## 1. 範圍
 SPEC §8 S3（P3-001..P3-011）：
 - Spec Studio：討論、圖片附件、不可變的 revision、owner 核准綁 content digest、四眼原則。
