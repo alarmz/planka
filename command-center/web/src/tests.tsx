@@ -14,7 +14,10 @@ type CaseRun = { run_id: string; status: string; attempt: number; commit_sha: st
 type CaseHistory = { case: CatalogItem; runs: CaseRun[]; flaky: string | null; blocking: boolean };
 export type EvidenceItem = { id: string; artifact_id: string; case_id: string | null; type: string; relpath: string; sha256: string; bytes: number;
   state: 'stored' | 'expired'; retention_until: string | null; legal_hold: boolean };
-type EvidenceItems = { items: EvidenceItem[]; evidence_incomplete: Record<string, string[]>; status: 'COMPLETE' | 'EVIDENCE_INCOMPLETE' };
+type EvidenceItems = { items: EvidenceItem[]; evidence_incomplete: Record<string, string[]>; problems: Record<string, string>;
+  status: 'COMPLETE' | 'EVIDENCE_INCOMPLETE' };
+const PROBLEM_LABEL: Record<string, string> = { missing: '檔案不存在', hash_mismatch: '內容與簽章紀錄不符', not_regular: '不是一般檔案',
+  outside_run: '路徑超出 run' };
 
 const STAGES = ['S0', 'S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7'];
 const RESULTS = ['PASS', 'FAIL', 'BLOCKED', 'SKIPPED', 'FLAKY', 'INFRA_ERROR', 'NOT_RUN', 'EVIDENCE_INCOMPLETE'];
@@ -135,7 +138,10 @@ export function RunEvidence({ runId }: { runId: string }) {
       <h3>證據 <span className={`pill ${data.status === 'COMPLETE' ? 'run-PASS' : 'run-EVIDENCE_INCOMPLETE'}`}>{data.status}</span></h3>
       {data.status === 'EVIDENCE_INCOMPLETE' && (
         <div className="banner error" role="alert" data-testid="evidence-incomplete">缺少必需證據，不能作為驗收：
-          {Object.entries(data.evidence_incomplete).map(([c, t]) => <span key={c}> {c}（{t.join('、')}）</span>)}</div>)}
+          {Object.entries(data.evidence_incomplete).map(([c, t]) => <span key={c} data-testid="missing-case" data-case-id={c}
+            data-missing={t.join(',')}> {c}（{t.join('、')}）</span>)}
+          {Object.entries(data.problems ?? {}).map(([id, why]) => <span key={id} data-testid="evidence-problem" data-artifact-id={id}
+            data-problem={why}> {id}：{PROBLEM_LABEL[why] ?? why}</span>)}</div>)}
       {[...byCase.entries()].map(([cid, items]) => (
         <div key={cid} className="card evidence-case" data-testid="evidence-case" data-case-id={cid}>
           <h4>{cid}</h4>

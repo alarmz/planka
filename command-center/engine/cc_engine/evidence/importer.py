@@ -25,23 +25,32 @@ def store_root() -> Path:
     return Path(os.environ.get("CC_EVIDENCE_STORE", ROOT / ".state" / "evidence-s1"))
 
 
-def _verify(run_dir: Path) -> list[str]:
-    from cc_evidence import verify  # tools/ on PYTHONPATH (host-side admin only)
+def _verify(run_dir: Path, m: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """(refusals, artifact findings). A manifest the verifier did not sign, or one that breaks the schema, is refused;
+    artifact-level findings of a signed manifest (missing / altered / undecodable files) only make it EVIDENCE_INCOMPLETE."""
+    from cc_evidence import manifest as mfmod  # tools/ on PYTHONPATH (host-side admin only)
+    from cc_evidence import verify
 
     if not KEY_FILE.exists():
-        return ["verifier key missing: cannot check the manifest signature"]
-    return verify.verify_run(run_dir, bytes.fromhex(KEY_FILE.read_text().strip()))
+        return ["verifier key missing: cannot check the manifest signature"], []
+    key = bytes.fromhex(KEY_FILE.read_text().strip())
+    refusals = list(mfmod.schema_errors(m, "evidence-manifest.schema.json"))
+    if not mfmod.signature_valid(m, key):
+        refusals.append("verifier signature missing or invalid")
+    if refusals:
+        return refusals, []
+    return [], verify.verify_run(run_dir, key)
 
 
 def import_run(dsn: str, run_dir: Path, project_id: str, task_id: str | None) -> str:
     mf = run_dir / "manifest.json"
     if not mf.is_file():
         raise ValueError("no manifest.json in run dir")
-    errs = _verify(run_dir)
-    if errs:
-        raise ValueError("; ".join(errs[:5]))
     raw = mf.read_bytes()
     m: dict[str, Any] = json.loads(raw)
+    refusals, findings = _verify(run_dir, m)
+    if refusals:
+        raise ValueError("; ".join(refusals[:5]))
     with tx(dsn) as conn:
         if task_id:
             t = conn.execute("select project_id from engine.tasks where id = %s", [task_id]).fetchone()
@@ -61,5 +70,5 @@ def import_run(dsn: str, run_dir: Path, project_id: str, task_id: str | None) ->
         conn.execute("""insert into engine.test_run_links (run_id, project_id, task_id) values (%s,%s,%s)
                         on conflict do nothing""", [m["run_id"], project_id, task_id])
         from cc_engine.domain import testcenter
-        testcenter.index_run(conn, run_dir, m, project_id, store_root())
+        testcenter.index_run(conn, run_dir, m, project_id, store_root(), findings)
     return str(m["run_id"])

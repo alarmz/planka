@@ -12,10 +12,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from psycopg.types.json import Jsonb
+
 from cc_engine.db.conn import Conn, must
 from cc_engine.domain import fleet, service
 from cc_engine.domain.errors import ApiError, conflict
-from cc_engine.evidence import catalog, policy, store
+from cc_engine.evidence import catalog, intake, policy, store
 
 RERUN_ENVS = ("fake",)  # the isolated fake-profile stack only; sandbox/live wait for approved environments (ADR-0016 §5)
 _RERUN_FIELDS = {"case_ids", "commit_sha", "env"}
@@ -67,15 +69,30 @@ def project_bytes(conn: Conn, project_id: Any) -> int:
     return int(r["used"]) if r else 0
 
 
-def index_run(conn: Conn, run_dir: Path, m: dict[str, Any], project_id: Any, store_root: Path) -> dict[str, Any]:
-    """After the manifest verified (importer): per-case results, evidence copied by hash, retention, project quota."""
+def index_run(conn: Conn, run_dir: Path, m: dict[str, Any], project_id: Any, store_root: Path,
+              verify_errors: list[str] | None = None) -> dict[str, Any]:
+    """After the signature verified (importer): per-case results, intact evidence copied by hash, retention, project quota.
+    `verify_errors` are the verifier's artifact-level findings; any of them makes the run EVIDENCE_INCOMPLETE."""
+    verify_errors = verify_errors or []
     run_id = m["run_id"]
     finished = m.get("finished_at")
     fin = datetime.fromisoformat(finished.replace("Z", "+00:00")) if finished else datetime.now(UTC)
+    good, problems = intake.classify(run_dir, m["artifacts"])  # ADR-0016 §9: only intact files are stored
+    need = {r["case_id"]: list(r["required_evidence"]) for r in conn.execute(
+        "select case_id, required_evidence from engine.test_cases where case_id = any(%s)", [[x["case_id"] for x in m["results"]]]).fetchall()}
+    have: dict[str, set[str]] = {}
+    for a in good:
+        if a.get("case_id"):
+            have.setdefault(a["case_id"], set()).add(a["type"])
+    statuses = intake.case_statuses(m["results"], have, need)
     for r in m["results"]:
         conn.execute("""insert into engine.test_results (run_id, case_id, status, attempt, candidate_sha, commit_sha, env_digest, finished_at)
                         values (%s,%s,%s,%s,%s,%s,%s,%s) on conflict do nothing""",
-                     [run_id, r["case_id"], r["status"], r.get("attempt", 0), m.get("candidate_sha"), m["commit_sha"], m.get("env_digest"), fin])
+                     [run_id, r["case_id"], statuses[r["case_id"]], r.get("attempt", 0), m.get("candidate_sha"), m["commit_sha"],
+                      m.get("env_digest"), fin])
+    if problems or verify_errors or any(statuses[r["case_id"]] != r["status"] for r in m["results"]):
+        conn.execute("update engine.test_runs set status = 'EVIDENCE_INCOMPLETE', evidence_problems = %s where run_id = %s",
+                     [Jsonb({"artifacts": problems, "verifier": verify_errors[:50]}), run_id])
     indexed = bool(conn.execute("select 1 from engine.evidence where run_id = %s limit 1", [run_id]).fetchone())
     q = conn.execute("select evidence_quota_bytes from engine.projects where id = %s", [project_id]).fetchone()
     limit = int(q["evidence_quota_bytes"]) if q else 0
@@ -91,12 +108,10 @@ def index_run(conn: Conn, run_dir: Path, m: dict[str, Any], project_id: Any, sto
         raise ValueError("evidence quota >= 95%: optional evidence is not stored (required evidence still is)")
     if indexed:
         return {"evidence": "already indexed", "quota": level}
-    status = {r["case_id"]: r["status"] for r in m["results"]}
+    status = statuses
     gate_run = m.get("stage", "").startswith("S") and not m.get("task_id")
-    for a in m["artifacts"]:
+    for a in good:
         src = (run_dir / a["relpath"]).resolve()
-        if run_dir.resolve() not in src.parents:
-            raise ValueError(f"artifact {a['id']} escapes the run dir")
         store.put(store_root, src, a["sha256"], int(a["bytes"]))
         st = status.get(a.get("case_id") or "", m.get("verdict", "PASS"))
         conn.execute("""insert into engine.evidence (run_id, artifact_id, case_id, type, relpath, sha256, bytes, sensitivity, retention_until)
@@ -176,7 +191,8 @@ def evidence_items(conn: Conn, run: dict[str, Any]) -> dict[str, Any]:
     return {"items": [{"id": str(e["id"]), "artifact_id": e["artifact_id"], "case_id": e["case_id"], "type": e["type"], "relpath": e["relpath"],
                        "sha256": e["sha256"], "bytes": e["bytes"], "state": e["state"], "retention_until": service.iso(e["retention_until"]),
                        "legal_hold": e["legal_hold"]} for e in rows],
-            "evidence_incomplete": incomplete, "status": "EVIDENCE_INCOMPLETE" if incomplete else "COMPLETE"}
+            "evidence_incomplete": incomplete, "problems": (run.get("evidence_problems") or {}).get("artifacts", {}),
+            "status": "EVIDENCE_INCOMPLETE" if incomplete or run.get("evidence_problems") else "COMPLETE"}
 
 
 def evidence_for(conn: Conn, user: dict[str, Any], evidence_id: Any) -> dict[str, Any] | None:
