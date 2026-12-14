@@ -146,6 +146,8 @@ def run_command(conn: Conn, task_id: Any, key: str, body: dict[str, Any], actor:
         raise ApiError(422, "validation_failed", f"command {cmd!r} is not available in this stage", {"command": cmd})
     if cmd == "ready" and t["state"] not in _READY_FROM:
         raise invalid_transition(t["state"], "READY")
+    if cmd == "hold" and t["state"] == "WAIT_APPROVAL":  # that edge belongs to an approve decision only (review E1)
+        raise invalid_transition(t["state"], "HOLD")
     if cmd == "retry" and t["state"] not in _RETRY_FROM:
         raise invalid_transition(t["state"], "READY")
     if cmd == "retry" and conn.execute("""select 1 from engine.attempts where task_id = %s and state = 'recovery_pending'

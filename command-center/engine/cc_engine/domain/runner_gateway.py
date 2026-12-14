@@ -139,7 +139,9 @@ def events(conn: Conn, agent: dict[str, Any], attempt_id: Any, evs: list[dict[st
             conn.execute("update engine.attempts set state = 'running', started_at = engine.now(), progress_at = engine.now() where id = %s",
                          [attempt_id])
             t = service.lock_task(conn, att["task_id"])
-            if att["stage_kind"] == "dev":  # review/validation: the task is already REVIEWING/VALIDATING since the lease
+            # review/validation: the task is already REVIEWING/VALIDATING since the lease. A cancel that came before the ACK
+            # keeps CANCEL_REQUESTED: the runner learns it from `control` and confirms the stop (review E2)
+            if att["stage_kind"] == "dev" and t["state"] == "LEASED":
                 service.transition(conn, t, "RUNNING", f"runner:{agent['id']}", cid)
             service.emit(conn, t["project_id"], attempt_id, 2, "attempt.started", {"task_id": str(t["id"]), "stage_kind": att["stage_kind"]}, cid)
         elif e["kind"] not in ("finished",):
@@ -218,7 +220,7 @@ def finish(conn: Conn, agent: dict[str, Any], attempt_id: Any, key: str, body: d
         fleet.set_agent_state(conn, agent["id"], "quarantined", actor, f"attempt {attempt_id}: process tree not clear", cid)
         fleet.raise_attention(conn, f"attempt:{attempt_id}:tree_not_clear", "critical", "provider processes survived the stop",
                               project_id=t["project_id"], agent_id=agent["id"], task_id=t["id"], attempt_id=attempt_id)
-        if t["state"] in ("RUNNING", "CANCEL_REQUESTED"):
+        if t["state"] in ("RUNNING", "CANCEL_REQUESTED", "REVIEWING", "VALIDATING"):  # never stuck without an attempt (review E3)
             service.transition(conn, t, "NEEDS_ATTENTION", actor, cid, "process tree not clear")
     elif t["state"] == "CANCEL_REQUESTED":
         service.transition(conn, t, "CANCELED", actor, cid, "runner confirmed the process tree stopped")

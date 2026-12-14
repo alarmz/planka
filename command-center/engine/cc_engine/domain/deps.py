@@ -39,8 +39,19 @@ def spec_gate(conn: Conn, t: dict[str, Any]) -> None:
         raise ApiError(422, "spec_revision_changed", "the specification changed after this task was approved; re-approve and replan")
 
 
+def approved_gate(conn: Conn, t: dict[str, Any]) -> None:
+    """SPEC §5: nothing is released without an approve decision bound to the task's current digest (review E1)."""
+    aid = t.get("approval_id")
+    a = conn.execute("select decision, digest, subject from engine.approvals where id = %s", [aid]).fetchone() if aid else None
+    # a task approval binds the task digest; a spec-revision approval (planned tasks) is checked by spec_gate
+    if not a or a["decision"] != "approve" or (a["subject"] == f"task:{t['id']}" and a["digest"] != service.task_digest(t)):
+        raise ApiError(409, "approval_required", "the task has no approve decision for its current definition",
+                       {"decision": a["decision"] if a else None})
+
+
 def request_ready(conn: Conn, t: dict[str, Any], actor: str, cid: str | None) -> dict[str, Any]:
     dag_lock(conn, t["project_id"])
+    approved_gate(conn, t)
     spec_gate(conn, t)
     open_ = unmet(conn, t["id"])
     if open_:  # HOLD -> READY -> BLOCKED: both reviewed edges (SPEC §5); never dispatchable in between (same transaction)

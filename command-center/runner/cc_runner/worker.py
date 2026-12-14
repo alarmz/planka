@@ -167,6 +167,12 @@ class Attempt:
                     raise Fenced(path) from e
                 time.sleep(1)
                 continue
+            if st >= 500:  # the Engine answered but failed (e.g. its DB is down): that is not contact (review R1)
+                if time.monotonic() - self.last_ok > self.lease_s:
+                    self.self_fence(f"{path}: HTTP {st}")
+                    raise Fenced(path)
+                time.sleep(1)
+                continue
             self.last_ok = time.monotonic()
             if st in LOST_STATUS:
                 self.lost.set()
@@ -212,6 +218,11 @@ class Attempt:
             except OSError:
                 if time.monotonic() - self.last_ok > self.lease_s:
                     self.self_fence("heartbeat")
+                    return
+                continue
+            if st >= 500:  # not contact: self-fence once lease_s passed without a good answer (review R1)
+                if time.monotonic() - self.last_ok > self.lease_s:
+                    self.self_fence(f"heartbeat HTTP {st}")
                     return
                 continue
             self.last_ok = time.monotonic()
@@ -341,6 +352,10 @@ class Attempt:
         except (LeaseLost, Fenced) as e:
             log.warning("attempt %s: %s; stopping provider and reporting", self.id, e)
             self.recover(self.wait_stopped(proc))
+        except Exception as e:  # noqa: BLE001 - anything else (events refused, git error...): never abandon a live provider (review R1)
+            log.warning("attempt %s: %s: %s; stopping provider and reporting", self.id, type(e).__name__, e)
+            self.request_stop(None)
+            self.recover(self.wait_stopped(proc))
         finally:
             self.done.set()
             CURRENT.clear()
@@ -353,6 +368,9 @@ class Attempt:
             try:
                 st, resp = self.gw.post(f"/attempts/{self.id}/recovery-report", body, key=f"runner-recovery-{self.id}")
             except OSError:
+                time.sleep(2)
+                continue
+            if st >= 500:  # Engine failing: keep the report pending (review R1)
                 time.sleep(2)
                 continue
             code = resp.get("code") if isinstance(resp, dict) else None
