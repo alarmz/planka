@@ -38,3 +38,12 @@ def test_suites_refuse_the_trial_stack():
     p = subprocess.run(["bash", f"{ROOT}/scripts/run-suite.sh", "e2e"], env={"PATH": "/usr/bin:/bin", "STAGE": "TRIAL"},
                        capture_output=True, text=True, cwd=ROOT)
     assert p.returncode != 0 and "TRIAL" in (p.stderr + p.stdout)
+
+
+def test_trial_builds_its_own_engine_image(tmp_path: Path):
+    """Rebuilding the trial must never replace the image the acceptance stack (and run-suite's source check) uses."""
+    script = f'. "{ROOT}/scripts/lib.sh"; echo "$CC_ENGINE_IMAGE"'
+    img = {s: subprocess.run(["bash", "-c", script], env={"PATH": "/usr/bin:/bin", "CC_STAGE": s, "CC_STATE_DIR": str(tmp_path)},
+                             capture_output=True, text=True, check=True).stdout.strip() for s in ("TRIAL", "S1")}
+    assert img == {"TRIAL": "cc-engine:trial-local", "S1": "cc-engine:s1-local"}
+    assert "${CC_ENGINE_IMAGE:-cc-engine:s1-local}" in (ROOT / "deploy" / "s1" / "compose.yml").read_text()
