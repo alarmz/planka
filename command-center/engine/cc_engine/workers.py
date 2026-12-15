@@ -1,0 +1,76 @@
+"""Background loops of the Engine process: outbox -> Planka projection, webhook inbox, reconcile, lease sweeper.
+Each loop survives Planka/DB errors (logged, retried) and never holds a DB lock across a network call."""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections.abc import Callable
+
+from cc_engine.adapters.planka.sync import PlankaSync
+from cc_engine.config import Settings
+from cc_engine.db.conn import tx
+from cc_engine.domain import events, gitflow, runner_gateway
+from cc_engine.scheduler import claim
+
+log = logging.getLogger("cc_engine.workers")
+
+
+def _loop(name: str, every: float, fn: Callable[[], object], stop: threading.Event, on_error: Callable[[str], None] | None = None) -> None:
+    while not stop.is_set():
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001 - keep the loop alive; the error is logged and surfaced in sync status
+            log.warning("%s failed: %s: %s", name, type(e).__name__, str(e)[:300])
+            if on_error:
+                try:
+                    on_error(f"{name}: {type(e).__name__}")
+                except Exception:  # noqa: BLE001, S110 - DB down too; nothing else to record
+                    pass
+        stop.wait(every)
+
+
+def start(settings: Settings, sync: PlankaSync) -> threading.Event:
+    stop = threading.Event()
+
+    # ADR-0011 §2: the injected clock exists only where the stack says so; production starts with it switched off.
+    with tx(settings.db_dsn) as conn:
+        conn.execute("update engine.test_clock set enabled = %s where id = 1", [settings.test_clock])
+
+    def sweep() -> None:  # separate transactions: one failing step never blocks the others
+        with tx(settings.db_dsn) as conn:
+            runner_gateway.expire_leases(conn, "lease-sweeper")
+        with tx(settings.db_dsn) as conn:
+            runner_gateway.watchdog(conn, "watchdog")
+        with tx(settings.db_dsn) as conn:
+            claim.wait_reasons(conn)
+        with tx(settings.db_dsn) as conn:
+            gitflow.reconcile_merges(conn, "merge-reconcile")
+
+    def drain() -> None:  # projection and intents first, then reconcile
+        sync.publish_outbox()
+        sync.process_inbox()
+
+    def sequencer() -> None:  # ADR-0012 §7: the only writer of outbox.stream_seq
+        with tx(settings.db_dsn) as conn:
+            events.sequence(conn)
+
+    loops = [("event-sequencer", 0.2, sequencer, None),
+             ("planka-drain", 0.5, drain, None), ("reconcile", settings.reconcile_every_s, sync.reconcile, sync.mark_error),
+             ("lease-sweeper", 2.0, sweep, None)]
+    for name, every, fn, on_err in loops:
+        threading.Thread(target=_loop, args=(name, every, fn, stop, on_err), name=name, daemon=True).start()
+    return stop
+
+
+def wait_db(dsn: str, timeout: float = 60) -> None:
+    deadline = time.time() + timeout
+    while True:
+        try:
+            with tx(dsn) as conn:
+                conn.execute("select 1")
+            return
+        except Exception:
+            if time.time() > deadline:
+                raise
+            time.sleep(1)

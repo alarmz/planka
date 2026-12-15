@@ -1,0 +1,57 @@
+{
+  "_captured_from": "planka ghcr.io/plankanban/planka:2.3.1 (isolated stack ccs0), 2026-12-11T11:48:30Z",
+  "headers": {
+    "connection": "keep-alive",
+    "content-type": "application/json",
+    "user-agent": "planka (+http://127.0.0.1:47100)",
+    "authorization": "Bearer <redacted>",
+    "accept": "*/*",
+    "accept-language": "*",
+    "sec-fetch-mode": "cors",
+    "accept-encoding": "gzip, deflate",
+    "content-length": "983"
+  },
+  "body": {
+    "event": "projectCreate",
+    "data": {
+      "item": {
+        "id": "1927686241206142306",
+        "createdAt": "2026-12-11T11:48:27.290Z",
+        "updatedAt": "2026-12-11T11:48:27.302Z",
+        "name": "WHCAP-1796989707 專案",
+        "description": null,
+        "backgroundType": null,
+        "backgroundGradient": null,
+        "isHidden": false,
+        "ownerProjectManagerId": "1927686241231308131",
+        "backgroundImageId": null
+      }
+    },
+    "user": {
+      "id": "1927588517320328193",
+      "createdAt": "2026-12-11T08:34:17.694Z",
+      "updatedAt": "2026-12-11T08:37:08.541Z",
+      "email": "<redacted>",
+      "role": "admin",
+      "name": "CC Test Admin",
+      "username": "cc_admin",
+      "phone": null,
+      "organization": null,
+      "language": "zh-TW",
+      "apiKeyPrefix": null,
+      "subscribeToOwnCards": false,
+      "subscribeToCardWhenCommenting": true,
+      "turnOffRecentCardHighlighting": false,
+      "enableFavoritesByDefault": true,
+      "defaultEditorMode": "wysiwyg",
+      "defaultHomeView": "groupedProjects",
+      "defaultProjectsOrder": "byDefault",
+      "isDeactivated": false,
+      "autoLogoutMode": "30m",
+      "isTotpEnabled": false,
+      "totpEnabledAt": null,
+      "avatar": null,
+      "totpRecoveryCodesRemaining": 0
+    }
+  }
+}

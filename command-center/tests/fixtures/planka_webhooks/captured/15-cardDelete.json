@@ -1,0 +1,110 @@
+{
+  "_captured_from": "planka ghcr.io/plankanban/planka:2.3.1 (isolated stack ccs0), 2026-12-11T11:48:30Z",
+  "headers": {
+    "connection": "keep-alive",
+    "content-type": "application/json",
+    "user-agent": "planka (+http://127.0.0.1:47100)",
+    "authorization": "Bearer <redacted>",
+    "accept": "*/*",
+    "accept-language": "*",
+    "sec-fetch-mode": "cors",
+    "accept-encoding": "gzip, deflate",
+    "content-length": "2055"
+  },
+  "body": {
+    "event": "cardDelete",
+    "data": {
+      "item": {
+        "id": "1927686242095334763",
+        "createdAt": "2026-12-11T11:48:27.396Z",
+        "updatedAt": "2026-12-11T11:48:27.527Z",
+        "type": "project",
+        "position": 65536,
+        "name": "WHCAP-1796989707 卡片（改名）",
+        "description": null,
+        "dueDate": null,
+        "isDueCompleted": null,
+        "stopwatch": null,
+        "commentsTotal": 0,
+        "isClosed": false,
+        "listChangedAt": "2026-12-11T11:48:27.492Z",
+        "boardId": "1927686241482966372",
+        "listId": "1927686241927562602",
+        "creatorUserId": "1927588517320328193",
+        "prevListId": null,
+        "coverAttachmentId": null
+      },
+      "included": {
+        "projects": [
+          {
+            "id": "1927686241206142306",
+            "createdAt": "2026-12-11T11:48:27.290Z",
+            "updatedAt": "2026-12-11T11:48:27.302Z",
+            "name": "WHCAP-1796989707 專案",
+            "description": null,
+            "backgroundType": null,
+            "backgroundGradient": null,
+            "isHidden": false,
+            "ownerProjectManagerId": "1927686241231308131",
+            "backgroundImageId": null
+          }
+        ],
+        "boards": [
+          {
+            "id": "1927686241482966372",
+            "createdAt": "2026-12-11T11:48:27.323Z",
+            "updatedAt": null,
+            "position": 65536,
+            "name": "WHCAP-1796989707 看板",
+            "defaultView": "kanban",
+            "defaultCardType": "project",
+            "limitCardTypesToDefaultOne": false,
+            "alwaysDisplayCardCreator": false,
+            "showCardCounter": false,
+            "displayCardAges": false,
+            "expandTaskListsByDefault": false,
+            "projectId": "1927686241206142306"
+          }
+        ],
+        "lists": [
+          {
+            "id": "1927686241927562602",
+            "createdAt": "2026-12-11T11:48:27.376Z",
+            "updatedAt": null,
+            "type": "active",
+            "position": 196608,
+            "name": "Done",
+            "color": null,
+            "boardId": "1927686241482966372"
+          }
+        ]
+      }
+    },
+    "user": {
+      "id": "1927588517320328193",
+      "createdAt": "2026-12-11T08:34:17.694Z",
+      "updatedAt": "2026-12-11T08:37:08.541Z",
+      "email": "<redacted>",
+      "role": "admin",
+      "name": "CC Test Admin",
+      "username": "cc_admin",
+      "phone": null,
+      "organization": null,
+      "language": "zh-TW",
+      "apiKeyPrefix": null,
+      "subscribeToOwnCards": false,
+      "subscribeToCardWhenCommenting": true,
+      "turnOffRecentCardHighlighting": false,
+      "enableFavoritesByDefault": true,
+      "defaultEditorMode": "wysiwyg",
+      "defaultHomeView": "groupedProjects",
+      "defaultProjectsOrder": "byDefault",
+      "isDeactivated": false,
+      "autoLogoutMode": "30m",
+      "isTotpEnabled": false,
+      "totpEnabledAt": null,
+      "avatar": null,
+      "totpRecoveryCodesRemaining": 0
+    }
+  }
+}

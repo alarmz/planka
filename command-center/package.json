@@ -1,0 +1,22 @@
+{
+  "name": "planka-command-center",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Planka AI Command Center — web (React/TS) + E2E harness",
+  "scripts": {
+    "e2e": "playwright test",
+    "build:web": "vite build --config web/vite.config.ts",
+    "typecheck:web": "tsc -p web"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@types/node": "^22.20.8",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "5.9.3",
+    "vite": "8.4.2"
+  }
+}

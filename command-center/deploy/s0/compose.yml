@@ -1,0 +1,48 @@
+# S0 isolated baseline stack (ADR-0004). Test-only: synthetic users, loopback-bound,
+# its own named volumes and network. It never touches production Planka/Kandev/Paperclip/Archon.
+# Images pinned by digest (SPEC §2: no "latest").
+name: ${CC_STACK_NAME:-ccs0}
+
+services:
+  planka:
+    image: ghcr.io/plankanban/planka:2.3.1@sha256:f767ab97b878265ea1fff826867718d6ffa95dac04cd979fb5db82489806fb51
+    restart: "no"
+    volumes:
+      - planka-data:/app/data
+    ports:
+      - "127.0.0.1:${CC_PLANKA_PORT:-47100}:1337"
+    environment:
+      - BASE_URL=http://127.0.0.1:${CC_PLANKA_PORT:-47100}
+      - DATABASE_URL=postgresql://postgres@postgres/planka
+      - SECRET_KEY=${CC_SECRET_KEY:?run scripts/env-up.sh, which generates it}
+      - DEFAULT_ADMIN_EMAIL=${CC_ADMIN_EMAIL:-admin@cc-test.invalid}
+      - DEFAULT_ADMIN_PASSWORD=${CC_ADMIN_PASSWORD:?run scripts/env-up.sh}
+      - DEFAULT_ADMIN_NAME=CC Test Admin
+      - DEFAULT_ADMIN_USERNAME=cc_admin
+      - DEFAULT_LANGUAGE=zh-TW
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node healthcheck.js"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  postgres:
+    image: postgres:16@sha256:1beaa3084eee2676f20a9cd9928f0bf2c5bf674f8e49f81017912183d377c61c
+    restart: "no"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_DB=planka
+      - POSTGRES_HOST_AUTH_METHOD=trust # loopback-only test DB, not exposed on host
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d planka"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  planka-data:
+  db-data:

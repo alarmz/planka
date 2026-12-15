@@ -1,0 +1,7 @@
+# allowlist: the build context must never contain .state/ (test secrets), artifacts, venvs or node_modules
+*
+!engine/cc_engine/**
+!web/dist/**
+!deploy/s1/engine/requirements.txt
+!tests/fixtures/spec_conversation/*.json
+**/__pycache__

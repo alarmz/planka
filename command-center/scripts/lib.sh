@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Shared helpers. Never prints secrets.
+set -euo pipefail
+CC_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export CC_ROOT
+STATE_DIR="${CC_STATE_DIR:-$CC_ROOT/.state}"
+# CC_STAGE selects the isolated stack (S0: Planka baseline; S1: + Engine DB). Default S0 keeps every S0 script unchanged.
+export CC_STAGE="${CC_STAGE:-S0}"
+case "$CC_STAGE" in
+  S0) _stack=ccs0; _port=47100 ;;
+  S1|S2|S3|S4|S5) _stack=ccs1; _port=47110; _eport=47210 ;;   # ADR-0011 §1, ADR-0012, ADR-0016: S2-S5 (fake profile) run on the S1 stack
+  TRIAL) _stack=ccs2; _port=47120; _eport=47220 ;;   # ADR-0017: hands-on prototype, never acceptance evidence
+  *) echo "unsupported CC_STAGE=$CC_STAGE" >&2; exit 3 ;;
+esac
+_lc="$(echo "$CC_STAGE" | tr 'A-Z' 'a-z')"
+case "$_lc" in s2|s3|s4|s5) _lc=s1 ;; esac
+ENV_FILE="$STATE_DIR/$_lc.env"
+_deploy="$_lc"; [ "$_lc" = trial ] && _deploy=s1   # the trial stack runs the S1 compose under its own name and ports
+COMPOSE_FILE="$CC_ROOT/deploy/$_deploy/compose.yml"
+if [ "$_deploy" = s1 ]; then
+  export CC_ENGINE_PORT="${CC_ENGINE_PORT:-$_eport}" CC_ENGINE_DB_PORT="${CC_ENGINE_DB_PORT:-$((_eport + 1))}"
+  _ev=s1; [ "$_lc" = trial ] && _ev=trial
+  export CC_EVIDENCE_DIR="${CC_EVIDENCE_DIR:-$STATE_DIR/evidence-$_ev}"
+  export CC_ENGINE_IMAGE="${CC_ENGINE_IMAGE:-cc-engine:$_ev-local}"
+fi
+is_engine_stack() { [ "$_deploy" = s1 ]; }
+export CC_STACK_NAME="${CC_STACK_NAME:-$_stack}"
+export CC_PLANKA_PORT="${CC_PLANKA_PORT:-$_port}"
+
+# Refuse anything that looks like a production target (SPEC §9.4).
+guard_not_production() {
+  # Allowlist (not denylist): only Command Center test stacks named ccs<digit>[a-z0-9]* may be touched.
+  [[ "$CC_STACK_NAME" =~ ^ccs[0-9][a-z0-9]*$ ]] || { echo "refusing stack name $CC_STACK_NAME (allowlist ^ccs[0-9][a-z0-9]*$)" >&2; exit 3; }
+  case "$CC_PLANKA_PORT" in 47[0-9][0-9][0-9]) ;; *) echo "port $CC_PLANKA_PORT outside reserved test range 47000-47999" >&2; exit 3;; esac
+}
+load_env() { [ -f "$ENV_FILE" ] || { echo "missing $ENV_FILE; run scripts/env-up.sh" >&2; exit 2; }; set -a; . "$ENV_FILE"; set +a; }
+dc() { docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"; }
+wait_healthy() {
+  local deadline=$(( $(date +%s) + ${1:-180} ))
+  until curl -fsS -o /dev/null "http://127.0.0.1:$CC_PLANKA_PORT/" ; do
+    [ "$(date +%s)" -lt "$deadline" ] || { echo "planka not ready" >&2; return 1; }
+    sleep 2
+  done
+}

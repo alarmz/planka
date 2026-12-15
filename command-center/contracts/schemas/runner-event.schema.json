@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cc.invalid/contracts/runner-event.schema.json",
+  "title": "Normalized runner event (SPEC §6.1). Unknown provider events normalize to kind=unknown with raw_ref, never crash.",
+  "type": "object",
+  "required": ["attempt_id", "epoch", "seq", "kind", "at"],
+  "additionalProperties": false,
+  "properties": {
+    "attempt_id": { "$ref": "common.schema.json#/$defs/uuid" },
+    "epoch": { "type": "integer", "minimum": 1 },
+    "seq": { "type": "integer", "minimum": 0 },
+    "kind": { "enum": ["started", "session", "message", "tool_start", "tool_end", "progress", "error", "finished", "unknown", "malformed"] },
+    "at": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "data": { "type": "object" },
+    "raw_ref": { "type": "string" },
+    "failure_class": { "enum": ["transient_network", "provider_429", "provider_5xx", "auth_required", "permission_denied", "quota_exhausted",
+      "tool_hang", "no_progress", "lease_lost", "test_failure", "review_changes_requested", "git_conflict", "unknown_side_effect",
+      "evidence_missing", "artifact_tampered", "security_policy", "secret_detected"] }
+  },
+  "allOf": [
+    { "if": { "properties": { "kind": { "const": "finished" } } }, "then": { "required": ["data"], "properties": { "data": { "required": ["exit_code"] } } } },
+    { "if": { "properties": { "kind": { "enum": ["unknown", "malformed"] } } }, "then": { "required": ["raw_ref"] } }
+  ]
+}

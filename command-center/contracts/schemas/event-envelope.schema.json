@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cc.invalid/contracts/event-envelope.schema.json",
+  "title": "Domain event envelope (SPEC §4.1). Consumers ignore unknown optional fields inside payload.",
+  "type": "object",
+  "required": ["event_id", "type", "schema_version", "project_id", "aggregate_id", "aggregate_version", "correlation_id", "occurred_at", "payload"],
+  "additionalProperties": false,
+  "properties": {
+    "event_id": { "$ref": "common.schema.json#/$defs/uuid" },
+    "type": { "enum": ["task.transitioned", "attempt.leased", "attempt.started", "attempt.progress", "attempt.finished",
+      "agent.health_changed", "spec.approved", "review.completed", "test.finished", "evidence.finalized",
+      "attention.raised", "attention.resolved"] },
+    "schema_version": { "type": "integer", "minimum": 1 },
+    "project_id": { "$ref": "common.schema.json#/$defs/uuid" },
+    "aggregate_id": { "$ref": "common.schema.json#/$defs/uuid" },
+    "aggregate_version": { "type": "integer", "minimum": 1 },
+    "correlation_id": { "$ref": "common.schema.json#/$defs/uuid" },
+    "occurred_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "payload": { "type": "object" }
+  },
+  "allOf": [
+    { "if": { "properties": { "type": { "const": "task.transitioned" } } },
+      "then": { "properties": { "payload": { "type": "object", "required": ["from", "to", "reason"],
+        "properties": { "from": { "$ref": "common.schema.json#/$defs/taskState" }, "to": { "$ref": "common.schema.json#/$defs/taskState" }, "reason": { "type": "string" } } } } } }
+  ]
+}

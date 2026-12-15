@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cc.invalid/contracts/common.schema.json",
+  "title": "Common definitions",
+  "$defs": {
+    "uuid": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "timestamp": { "type": "string", "format": "date-time", "pattern": "Z$" },
+    "caseId": { "type": "string", "pattern": "^[A-Z][0-9]-[0-9]{3}$" },
+    "requirementId": { "type": "string", "pattern": "^N?FR-[A-Z][0-9]-[0-9]{3}$" },
+    "stage": { "enum": ["S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7"] },
+    "profile": { "enum": ["fake", "sandbox", "live"] },
+    "taskState": { "enum": ["DRAFT", "WAIT_APPROVAL", "BLOCKED", "READY", "LEASED", "RUNNING", "REVIEW_QUEUED", "REVIEWING",
+      "VALIDATION_QUEUED", "VALIDATING", "MERGE_PENDING", "DONE", "HOLD", "CANCEL_REQUESTED", "CANCELED",
+      "RECOVERY_PENDING", "NEEDS_ATTENTION", "FAILED"] },
+    "testStatus": { "enum": ["PASS", "FAIL", "BLOCKED", "SKIPPED", "FLAKY", "INFRA_ERROR", "NOT_RUN", "EVIDENCE_INCOMPLETE"] },
+    "evidenceType": { "enum": ["video", "trace", "final_screenshot", "checkpoint_screenshot", "assertion_result", "service_log",
+      "command_log", "terminal_recording", "junit", "html_report", "results_json", "build_metadata", "env_digest", "console_log"] }
+  }
+}

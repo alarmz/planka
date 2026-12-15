@@ -1,0 +1,4 @@
+{"tasks": [
+  {"key": "A", "title": "合法 A", "capability": "dev", "priority": 2, "requirement_ids": [], "depends_on": []},
+  {"key": "B", "title": "合法 B", "capability": "dev", "priority": 2, "requirement_ids": [], "depends_on": ["A"]},
+  {"key": "Z", "title": "不存在的前置", "capability": "dev", "priority": 2, "requirement_ids": [], "depends_on": ["NOPE"]}]}

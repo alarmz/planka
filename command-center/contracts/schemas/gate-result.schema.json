@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cc.invalid/contracts/gate-result.schema.json",
+  "title": "Machine gate output (SPEC §12)",
+  "type": "object",
+  "required": ["stage", "candidate_sha", "verdict", "checks", "missing_case_ids", "failed_case_ids", "evidence_errors", "review_id", "generated_at"],
+  "additionalProperties": false,
+  "properties": {
+    "stage": { "$ref": "common.schema.json#/$defs/stage" },
+    "candidate_sha": { "$ref": "common.schema.json#/$defs/sha" },
+    "verdict": { "enum": ["GO", "NO-GO", "BLOCKED"] },
+    "checks": { "type": "array", "items": { "type": "object", "required": ["name", "status"], "additionalProperties": false,
+      "properties": { "name": { "type": "string" }, "status": { "enum": ["pass", "fail", "blocked"] }, "detail": { "type": "string" } } } },
+    "missing_case_ids": { "type": "array", "items": { "type": "string" } },
+    "failed_case_ids": { "type": "array", "items": { "type": "string" } },
+    "evidence_errors": { "type": "array", "items": { "type": "string" } },
+    "review_id": { "type": ["string", "null"] },
+    "generated_at": { "$ref": "common.schema.json#/$defs/timestamp" }
+  }
+}

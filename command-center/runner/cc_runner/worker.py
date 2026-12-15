@@ -1,0 +1,447 @@
+"""Runner worker (SPEC §6.1, §5.1; ADR-0010 §2, ADR-0011 §6): a real process that claims work for ONE agent identity, runs
+the provider CLI as a child process group, streams normalized events, heartbeats, and reports the real exit status.
+
+- Provider argv is a list (no shell); the runner token is never on the provider command line or in its env.
+- Provider env is an allowlist; nothing credential-like is inherited.
+- `finished` comes only from the process exit; the Engine decides success from exit code + provider result.
+- Stop (cancel / no progress / deadline, sent by the Engine as `control`): SIGTERM the provider group, grace, SIGKILL,
+  then confirm through /proc that nothing of the group is left (`tree_clear`), and report it with the finish.
+- Lease lost (409) or no contact with the Engine for `lease_s` (self-fencing): stop the provider group, then keep
+  trying to deliver a recovery report; the Engine re-dispatches only after that confirmation.
+- Repository (ADR-0013 §1): the Engine hands out a source bundle; the provider works in the runner's own workspace. A dev
+  attempt returns its commits as a bundle + head SHA; review/validation get a read-only checkout of the exact candidate.
+  The runner never holds a write credential for any repository.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import contextlib
+import hashlib
+import json
+import logging
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from cc_runner import normalize, workspace
+
+log = logging.getLogger("cc_runner")
+ENV_ALLOW = ("PATH", "LANG", "LC_ALL", "TZ")
+GRACE_S = 15.0
+REPORT_FOR_S = 900.0  # keep trying to deliver a recovery report this long before giving up (the Engine keeps quarantine)
+CURRENT: list[subprocess.Popen[str]] = []  # provider process of the running attempt (stopped on SIGTERM)
+
+
+def now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+# The Engine refusing our own attempt (stale fence, identity revoked, attempt invisible) means we may not keep it running.
+LOST_STATUS = frozenset({401, 403, 404, 409})
+
+
+class LeaseLost(Exception):
+    pass
+
+
+class Fenced(Exception):
+    """No successful contact with the Engine for lease_s: this worker must assume its lease is gone."""
+
+
+def pg_members(pgid: int) -> list[int]:
+    """Live (non-zombie) processes whose process group is `pgid`."""
+    out = []
+    for d in Path("/proc").iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            stat = (d / "stat").read_text()
+        except OSError:
+            continue
+        f = stat[stat.rindex(")") + 2:].split()
+        if len(f) > 2 and int(f[2]) == pgid and f[0] != "Z":
+            out.append(int(d.name))
+    return out
+
+
+def stop_group(proc: subprocess.Popen[str], grace_s: float = GRACE_S) -> bool:
+    """SIGTERM the provider's process group, SIGKILL whatever is left after the grace period (SPEC §5.1).
+    Returns True only if /proc shows nothing of the group alive afterwards."""
+    pgid = proc.pid  # start_new_session=True: the provider leads its own group
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(pgid, signal.SIGTERM)
+    end = time.monotonic() + grace_s
+    while time.monotonic() < end:
+        if proc.poll() is not None and not pg_members(pgid):
+            break
+        time.sleep(0.1)
+    if pg_members(pgid) or proc.poll() is None:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(pgid, signal.SIGKILL)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(5)
+    for _ in range(50):
+        if not pg_members(pgid):
+            return proc.poll() is not None
+        time.sleep(0.1)
+    return False
+
+
+class Gateway:
+    def __init__(self, base: str, token: str) -> None:
+        if not base.startswith(("http://", "https://")):
+            raise ValueError("engine URL must be http(s)")
+        self.base, self._token = base.rstrip("/") + "/api/v1", token
+
+    def post(self, path: str, body: dict[str, Any], key: str | None = None) -> tuple[int, Any]:
+        """Raises OSError when the Engine cannot be reached (network down, partition, restart)."""
+        headers = {"Authorization": f"Bearer {self._token}", "Content-Type": "application/json"}
+        if key:
+            headers["Idempotency-Key"] = key
+        r = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), method="POST", headers=headers)  # noqa: S310
+        try:
+            with urllib.request.urlopen(r, timeout=10) as resp:  # noqa: S310 - scheme checked in __init__
+                raw = resp.read()
+                return resp.status, (json.loads(raw) if raw else None)
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            try:
+                return e.code, json.loads(raw) if raw else None
+            except ValueError:
+                return e.code, None
+
+
+class Attempt:
+    def __init__(self, gw: Gateway, claim: dict[str, Any], args: argparse.Namespace) -> None:
+        self.gw, self.c, self.a = gw, claim, args
+        self.id, self.epoch, self.token = claim["attempt_id"], claim["epoch"], claim["fencing_token"]
+        d = claim["envelope"]["deadlines"]
+        self.heartbeat_s, self.lease_s = float(d["heartbeat_s"]), float(d["lease_s"])
+        self.seq = 0
+        self.events: list[dict[str, Any]] = []
+        self.lost = threading.Event()        # Engine said the lease is gone (409)
+        self.fenced = threading.Event()      # we could not reach the Engine for lease_s
+        self.done = threading.Event()
+        self.stop_reason: str | None = None
+        self.tree_clear: bool | None = None
+        self._stop_lock = threading.Lock()
+        self._stopping = False
+        self.last_ok = time.monotonic()
+        self.proc: subprocess.Popen[str] | None = None
+        self.raw = Path(args.raw_dir) / f"{self.id}.jsonl"
+        self.raw.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        env = claim["envelope"]
+        self.stage = env.get("stage_kind", "dev")
+        self.repo = str(env.get("allowed_repo", "")).startswith("local/")
+        self.base_sha = env.get("base_sha")
+        self.candidate_sha = env.get("candidate_sha")
+        self.ws = Path(args.raw_dir) / "ws" / self.id
+        self.ws_fp: str | None = None
+
+    def ctx(self) -> dict[str, Any]:
+        return {"attempt_id": self.id, "epoch": self.epoch, "seq": self.seq, "raw_ref": f"raw:{self.id}:{self.seq}", "at": now()}
+
+    # ------------------------------------------------------------ Engine calls
+    def _control(self, body: Any) -> None:
+        ctl = body.get("control") if isinstance(body, dict) else None
+        if isinstance(ctl, dict) and ctl.get("action") == "stop":
+            self.request_stop(str(ctl.get("reason") or "cancel"))
+
+    def call(self, path: str, body: dict[str, Any], key: str | None = None) -> tuple[int, Any]:
+        """POST with retry while the Engine is unreachable; self-fence after lease_s without contact."""
+        while True:
+            if self.fenced.is_set():
+                raise Fenced(path)
+            try:
+                st, resp = self.gw.post(path, body, key)
+            except OSError as e:
+                if time.monotonic() - self.last_ok > self.lease_s:
+                    self.self_fence(f"{path}: {type(e).__name__}")
+                    raise Fenced(path) from e
+                time.sleep(1)
+                continue
+            if st >= 500:  # the Engine answered but failed (e.g. its DB is down): that is not contact (review R1)
+                if time.monotonic() - self.last_ok > self.lease_s:
+                    self.self_fence(f"{path}: HTTP {st}")
+                    raise Fenced(path)
+                time.sleep(1)
+                continue
+            self.last_ok = time.monotonic()
+            if st in LOST_STATUS:
+                self.lost.set()
+                raise LeaseLost(f"HTTP {st} " + str((resp or {}).get("message") if isinstance(resp, dict) else resp))
+            self._control(resp)
+            return st, resp
+
+    def send(self, ev: dict[str, Any]) -> None:
+        for _ in range(5):
+            st, _ = self.call(f"/attempts/{self.id}/events", {"events": [ev], "fencing_token": self.token})
+            if st == 202:
+                self.seq += 1
+                return
+            time.sleep(1)
+        raise RuntimeError("events rejected")
+
+    def self_fence(self, why: str) -> None:
+        if not self.fenced.is_set():
+            log.warning("attempt %s: no contact with the Engine for %.0fs (%s): self-fencing", self.id, self.lease_s, why)
+            self.fenced.set()
+            self.request_stop(None)
+
+    def request_stop(self, reason: str | None) -> None:
+        with self._stop_lock:
+            if reason and self.stop_reason is None:
+                self.stop_reason = reason
+                log.info("attempt %s: stop requested (%s)", self.id, reason)
+            if self.tree_clear is not None or self.proc is None or self._stopping:
+                return
+            self._stopping = True
+        proc = self.proc
+
+        def _do() -> None:
+            self.tree_clear = stop_group(proc, self.a.grace_s)
+        threading.Thread(target=_do, daemon=True).start()
+
+    def heartbeat_loop(self) -> None:
+        while not self.done.wait(self.heartbeat_s):
+            if self.lost.is_set() or self.fenced.is_set():
+                return
+            try:
+                st, body = self.gw.post(f"/attempts/{self.id}/heartbeat", {"epoch": self.epoch, "fencing_token": self.token, "seq": self.seq})
+            except OSError:
+                if time.monotonic() - self.last_ok > self.lease_s:
+                    self.self_fence("heartbeat")
+                    return
+                continue
+            if st >= 500:  # not contact: self-fence once lease_s passed without a good answer (review R1)
+                if time.monotonic() - self.last_ok > self.lease_s:
+                    self.self_fence(f"heartbeat HTTP {st}")
+                    return
+                continue
+            self.last_ok = time.monotonic()
+            if st in LOST_STATUS:
+                log.warning("attempt %s: heartbeat refused HTTP %s: lease gone, stopping provider", self.id, st)
+                self.lost.set()
+                self.request_stop(None)
+                return
+            self._control(body)
+
+    # ------------------------------------------------------------ provider
+    def provider_cmd(self) -> list[str]:
+        return [sys.executable, self.a.provider, "--scenario", self.a.scenario, "--dialect", self.a.dialect]
+
+    def provider_env(self) -> dict[str, str]:
+        env = {k: os.environ[k] for k in ENV_ALLOW if k in os.environ}
+        env["HOME"] = str(self.raw.parent)  # no access to the runner's own HOME/credentials from the fixture
+        if self.a.barrier:
+            env["CC_FAKE_BARRIER"] = self.a.barrier
+        if self.a.fake_trace:
+            env["CC_FAKE_TRACE"] = self.a.fake_trace
+        for kv in self.a.fake_env or ():
+            k, _, v = kv.partition("=")
+            if k.startswith("CC_FAKE_"):
+                env[k] = v
+        return env
+
+    def wait_stopped(self, proc: subprocess.Popen[str]) -> bool:
+        self.request_stop(None)
+        for _ in range(int((self.a.grace_s + 15) * 10)):
+            if self.tree_clear is not None:
+                return self.tree_clear
+            time.sleep(0.1)
+        return False
+
+    def prepare_workspace(self) -> bool:
+        """Source bundle from the Engine → own checkout (dev: base, writable; stages: candidate, read-only)."""
+        st, src = self.call(f"/attempts/{self.id}/source", {"epoch": self.epoch, "fencing_token": self.token})
+        want = self.base_sha if self.stage == "dev" else self.candidate_sha
+        if st != 200 or not isinstance(src, dict) or src.get("sha") != want:
+            log.warning("attempt %s: source refused HTTP %s", self.id, st)
+            return False
+        try:
+            data = base64.b64decode(src["bundle_b64"], validate=True)
+            if hashlib.sha256(data).hexdigest() != src["bundle_sha256"]:
+                return False
+            workspace.prepare(data, want, self.ws, readonly=self.stage != "dev")
+            self.ws_fp = workspace.fingerprint(self.ws)  # before the provider runs (internal review R3)
+        except (workspace.WorkspaceError, ValueError, KeyError) as e:
+            log.warning("attempt %s: workspace not prepared: %s", self.id, e)
+            return False
+        return True
+
+    def git_result(self, body: dict[str, Any], rc: int) -> None:
+        """Hand the work back: dev = commits as a bundle; stages = which candidate was checked and whether it stayed untouched."""
+        if self.stage == "dev":
+            if rc == 0 and not self.stop_reason:
+                got = workspace.collect(self.ws, str(self.base_sha), message=f"cc: task {self.c['envelope']['task_id']} attempt {self.id}")
+                if got:
+                    head, bundle = got
+                    body.update({"head_sha": head, "bundle_b64": base64.b64encode(bundle).decode(),
+                                 "bundle_sha256": hashlib.sha256(bundle).hexdigest()})
+        else:
+            body["workspace_untouched"] = workspace.untouched(self.ws, str(self.candidate_sha), self.ws_fp)
+
+    def run(self) -> None:
+        start = {"attempt_id": self.id, "epoch": self.epoch, "seq": 0, "kind": "started", "at": now(),
+                 "data": {"stage_kind": self.c["envelope"]["stage_kind"]}}
+        self.send(start)  # ACK: LEASED -> RUNNING
+        # heartbeats from the ACK on, so a slow workspace preparation keeps the lease (internal review R12)
+        threading.Thread(target=self.heartbeat_loop, daemon=True).start()
+        try:
+            if self.repo and not self.prepare_workspace():
+                body = {"epoch": self.epoch, "fencing_token": self.token, "exit_code": 1, "head_sha": None, "tree_clear": True,
+                        "failure_class": "workspace_error"}
+                st, _ = self.call(f"/attempts/{self.id}/finish", body, key=f"runner-finish-{self.id}")
+                log.warning("attempt %s: no workspace -> finished as workspace_error (HTTP %s)", self.id, st)
+                return
+            if self.lost.is_set() or self.fenced.is_set():
+                raise LeaseLost("lease lost while preparing the workspace")
+            if self.stop_reason:  # stopped before anything ran: confirm at once, nothing to stop
+                body = {"epoch": self.epoch, "fencing_token": self.token, "exit_code": 143, "head_sha": None, "tree_clear": True,
+                        "failure_class": "canceled" if self.stop_reason == "cancel" else self.stop_reason}
+                self.call(f"/attempts/{self.id}/finish", body, key=f"runner-finish-{self.id}")
+                return
+            self.run_provider()
+        except (LeaseLost, Fenced) as e:  # lost before the provider started: nothing to stop
+            log.warning("attempt %s: %s before the provider started", self.id, e)
+            self.recover(True)
+        finally:
+            workspace.remove(self.ws)
+            self.done.set()
+
+    def run_provider(self) -> None:
+        cwd = self.ws if self.repo else self.raw.parent
+        proc = subprocess.Popen(self.provider_cmd(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,  # noqa: S603
+                                text=True, env=self.provider_env(), start_new_session=True, cwd=str(cwd))
+        self.proc = proc
+        CURRENT[:] = [proc]
+        try:
+            with self.raw.open("a", encoding="utf-8") as rawf:
+                for line in proc.stdout or ():
+                    line = line.rstrip("\n")
+                    if not line.strip():
+                        continue
+                    rawf.write(json.dumps({"seq": self.seq, "line": normalize.redact(line)}) + "\n")
+                    rawf.flush()
+                    ev = normalize.normalize_line(self.a.dialect, line, self.ctx())
+                    self.events.append(ev)
+                    self.send(ev)
+                    if self.lost.is_set() or self.fenced.is_set():
+                        break
+            if self.lost.is_set() or self.fenced.is_set():
+                raise LeaseLost("lease lost while streaming")
+            rc = proc.wait()
+            # whatever the provider left in its group is stopped too; the finish says whether that succeeded
+            clear = self.wait_stopped(proc) if self.stop_reason else (stop_group(proc, self.a.grace_s) if pg_members(proc.pid) else True)
+            fin = normalize.finish_event(rc, {**self.ctx(), "raw_ref": None})
+            fin["data"]["tree_clear"] = clear
+            self.send(fin)
+            body = {"epoch": self.epoch, "fencing_token": self.token, "exit_code": rc, "head_sha": None, "tree_clear": clear}
+            if self.stop_reason:
+                body["failure_class"] = "canceled" if self.stop_reason == "cancel" else self.stop_reason
+            v = normalize.verdict_of(self.events)
+            if v and self.c["envelope"].get("stage_kind") in ("review", "validation"):
+                body["verdict"], body["findings"] = v["verdict"], v["findings"]
+                if self.repo:
+                    body["candidate_sha"] = v.get("candidate_sha")
+            if self.repo:
+                try:
+                    self.git_result(body, rc)
+                except workspace.WorkspaceError as e:  # no bundle: the Engine records no_changes / evidence_missing
+                    log.warning("attempt %s: git result not collected: %s", self.id, e)
+            st, resp = self.call(f"/attempts/{self.id}/finish", body, key=f"runner-finish-{self.id}")
+            log.info("attempt %s finished rc=%s tree_clear=%s -> HTTP %s %s", self.id, rc, clear, st, (resp or {}).get("attempt_state"))
+        except (LeaseLost, Fenced) as e:
+            log.warning("attempt %s: %s; stopping provider and reporting", self.id, e)
+            self.recover(self.wait_stopped(proc))
+        except Exception as e:  # noqa: BLE001 - anything else (events refused, git error...): never abandon a live provider (review R1)
+            log.warning("attempt %s: %s: %s; stopping provider and reporting", self.id, type(e).__name__, e)
+            self.request_stop(None)
+            self.recover(self.wait_stopped(proc))
+        finally:
+            self.done.set()
+            CURRENT.clear()
+
+    def recover(self, clear: bool) -> None:
+        """Deliver {stopped, tree_clear} for the old epoch until the Engine accepts it (lease already reclaimed)."""
+        body = {"epoch": self.epoch, "fencing_token": self.token, "stopped": True, "tree_clear": clear}
+        end = time.monotonic() + REPORT_FOR_S
+        while time.monotonic() < end:
+            try:
+                st, resp = self.gw.post(f"/attempts/{self.id}/recovery-report", body, key=f"runner-recovery-{self.id}")
+            except OSError:
+                time.sleep(2)
+                continue
+            if st >= 500:  # Engine failing: keep the report pending (review R1)
+                time.sleep(2)
+                continue
+            code = resp.get("code") if isinstance(resp, dict) else None
+            if st == 200:
+                log.info("attempt %s: recovery report accepted (tree_clear=%s)", self.id, clear)
+                return
+            if st == 409 and code == "lease_active":  # the Engine has not reclaimed the lease yet
+                time.sleep(2)
+                continue
+            log.warning("attempt %s: recovery report refused HTTP %s %s", self.id, st, code)
+            return
+        log.warning("attempt %s: recovery report not delivered; the Engine keeps the attempt in recovery", self.id)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="cc_runner.worker")
+    ap.add_argument("--engine-url", required=True)
+    ap.add_argument("--agent-id", required=True)
+    ap.add_argument("--token-file", required=True)
+    ap.add_argument("--provider", required=True, help="provider CLI path (S1/S2: tests/fixtures/fake_provider/fake_cli.py)")
+    ap.add_argument("--scenario", default="success")
+    ap.add_argument("--dialect", default="claude", choices=("claude", "codex"))
+    ap.add_argument("--barrier")
+    ap.add_argument("--fake-trace")
+    ap.add_argument("--fake-env", action="append", help="CC_FAKE_*=value passed to the fake provider only")
+    ap.add_argument("--grace-s", type=float, default=GRACE_S)
+    ap.add_argument("--raw-dir", required=True)
+    ap.add_argument("--poll-s", type=float, default=1.0)
+    a = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    token = Path(a.token_file).read_text().strip()
+    gw = Gateway(a.engine_url, token)
+    stopping = threading.Event()
+
+    def on_term(*_: object) -> None:  # stop the provider group too: never leave an orphaned provider behind
+        stopping.set()
+        for p in list(CURRENT):
+            threading.Thread(target=stop_group, args=(p, a.grace_s), daemon=True).start()
+
+    signal.signal(signal.SIGTERM, on_term)
+    log.info("runner for agent %s started (provider dialect %s, scenario %s)", a.agent_id, a.dialect, a.scenario)
+    while not stopping.is_set():
+        try:
+            st, body = gw.post("/runner/claim", {"agent_id": a.agent_id})
+        except OSError as e:  # Engine down/restarting/partitioned: keep polling
+            log.warning("claim failed: %s", type(e).__name__)
+            stopping.wait(a.poll_s)
+            continue
+        if st == 200 and body:
+            log.info("claimed attempt %s epoch %s", body["attempt_id"], body["epoch"])
+            try:
+                Attempt(gw, body, a).run()
+            except (RuntimeError, OSError, LeaseLost, Fenced) as e:  # e.g. lease lost before the ACK: nothing was started
+                log.warning("attempt %s aborted: %s", body["attempt_id"], type(e).__name__)
+            continue
+        if st not in (204, 200):
+            log.warning("claim HTTP %s %s", st, (body or {}).get("code") if isinstance(body, dict) else "")
+        stopping.wait(a.poll_s)
+    log.info("runner stopping")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,672 @@
+{
+  "schema_version": 1,
+  "catalog_revision": 2,
+  "entries": [
+    {
+      "case_id": "B0-001",
+      "requirement_id": "FR-B0-001",
+      "executable_path": "tests/e2e/baseline/B0-001.spec.ts",
+      "title": "B0-001 | 原生看板 baseline",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "B0-001 | 原生看板 baseline"
+      ]
+    },
+    {
+      "case_id": "B0-002",
+      "requirement_id": "FR-B0-002",
+      "executable_path": "tests/e2e/baseline/B0-002.spec.ts",
+      "title": "B0-002 | 原生看板重啟",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "B0-002 | 原生看板重啟"
+      ]
+    },
+    {
+      "case_id": "B0-003",
+      "requirement_id": "FR-B0-003",
+      "executable_path": "tests/e2e/controls/B0-003-positive.spec.ts",
+      "title": "B0-003 | positive control (+ tests/terminal/test_b0_003_negative_control.py)",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "B0-003 | positive control",
+        "test_B0_003_negative_control_fails_and_gate_rejects"
+      ]
+    },
+    {
+      "case_id": "B0-004",
+      "requirement_id": "FR-B0-004",
+      "executable_path": "tests/terminal/test_b0_004_doctor.py",
+      "title": "B0-004 版本與授權盤點",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "terminal",
+      "runner": "pytest",
+      "test_nodes": [
+        "test_B0_004_report_contents_and_redaction",
+        "test_B0_004_no_unresolved_blocking_decisions"
+      ]
+    },
+    {
+      "case_id": "B0-005",
+      "requirement_id": "FR-B0-005",
+      "executable_path": "tests/terminal/test_b0_005_backup_restore.py",
+      "title": "B0-005 備份恢復 baseline",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "terminal",
+      "runner": "pytest",
+      "test_nodes": [
+        "test_B0_005_backup_restore_roundtrip"
+      ]
+    },
+    {
+      "case_id": "B0-006",
+      "requirement_id": "FR-B0-006",
+      "executable_path": "tests/contract/test_contracts.py",
+      "title": "B0-006 契約及門禁 baseline",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "terminal",
+      "runner": "pytest",
+      "test_nodes": [
+        "@suite:tests/contract"
+      ]
+    },
+    {
+      "case_id": "C1-001",
+      "requirement_id": "FR-C1-001",
+      "executable_path": "tests/e2e/s1/C1-001.spec.ts",
+      "title": "C1-001 | 卡片到 runner 垂直切片",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "C1-001 | 卡片到 runner 垂直切片"
+      ]
+    },
+    {
+      "case_id": "C1-002",
+      "requirement_id": "FR-C1-002",
+      "executable_path": "tests/e2e/s1/C1-002.spec.ts",
+      "title": "C1-002 | 重複 webhook",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "C1-002 | 重複 webhook"
+      ]
+    },
+    {
+      "case_id": "C1-003",
+      "requirement_id": "FR-C1-003",
+      "executable_path": "tests/terminal/test_c1_003_dual_scheduler.py",
+      "title": "C1-003 雙 scheduler 原子 claim",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "terminal",
+      "runner": "pytest",
+      "test_nodes": [
+        "test_C1_003_dual_scheduler_atomic_claim"
+      ]
+    },
+    {
+      "case_id": "C1-004",
+      "requirement_id": "FR-C1-004",
+      "executable_path": "tests/e2e/s1/C1-004.spec.ts",
+      "title": "C1-004 | 同步中斷與對帳",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "C1-004 | 同步中斷與對帳"
+      ]
+    },
+    {
+      "case_id": "C1-005",
+      "requirement_id": "FR-C1-005",
+      "executable_path": "tests/e2e/s1/C1-005.spec.ts",
+      "title": "C1-005 | 阻止拖到 Done",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "C1-005 | 阻止拖到 Done"
+      ]
+    },
+    {
+      "case_id": "C1-006",
+      "requirement_id": "FR-C1-006",
+      "executable_path": "tests/terminal/test_c1_006_runner_events.py",
+      "title": "C1-006 runner 事件契約",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "terminal",
+      "runner": "pytest",
+      "test_nodes": [
+        "test_C1_006_runner_event_contract[malformed-claude]",
+        "test_C1_006_runner_event_contract[malformed-codex]",
+        "test_C1_006_runner_event_contract[malformed_then_success-claude]",
+        "test_C1_006_runner_event_contract[unknown_event-claude]",
+        "test_C1_006_runner_event_contract[unknown_event-codex]"
+      ]
+    },
+    {
+      "case_id": "C1-007",
+      "requirement_id": "FR-C1-007",
+      "executable_path": "tests/terminal/test_c1_007_command_idempotency.py",
+      "title": "C1-007 命令去重與 version",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "terminal",
+      "runner": "pytest",
+      "test_nodes": [
+        "test_C1_007_same_key_same_payload_replays_same_result",
+        "test_C1_007_same_key_different_payload_is_409",
+        "test_C1_007_stale_version_is_409_and_invalid_transition_is_422"
+      ]
+    },
+    {
+      "case_id": "C1-008",
+      "requirement_id": "FR-C1-008",
+      "executable_path": "tests/e2e/s1/C1-008.spec.ts",
+      "title": "C1-008 | 最小證據查詢",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "C1-008 | 最小證據查詢"
+      ]
+    },
+    {
+      "case_id": "E5-001",
+      "requirement_id": "FR-E5-001",
+      "executable_path": "tests/e2e/s5/E5-001.spec.ts",
+      "title": "E5-001 | 測試目錄及追溯",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "E5-001 | 測試目錄及追溯"
+      ]
+    },
+    {
+      "case_id": "E5-002",
+      "requirement_id": "FR-E5-002",
+      "executable_path": "tests/e2e/s5/E5-002.spec.ts",
+      "title": "E5-002 | 成功失敗影片及 trace",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "E5-002 | 成功失敗影片及 trace"
+      ]
+    },
+    {
+      "case_id": "E5-003",
+      "requirement_id": "FR-E5-003",
+      "executable_path": "tests/e2e/s5/E5-003.spec.ts",
+      "title": "E5-003 | 缺證據與偽造阻擋",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "E5-003 | 缺證據與偽造阻擋"
+      ]
+    },
+    {
+      "case_id": "E5-004",
+      "requirement_id": "FR-E5-004",
+      "executable_path": "tests/terminal/test_e5_004_gate_mutations.py",
+      "title": "E5-004 | 錯 SHA/缺測試/skip",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "terminal",
+      "runner": "pytest",
+      "test_nodes": [
+        "test_E5_004_gate_rejects_wrong_sha_missing_case_skip_and_forged_signature"
+      ]
+    },
+    {
+      "case_id": "E5-005",
+      "requirement_id": "FR-E5-005",
+      "executable_path": "tests/e2e/s5/E5-005.spec.ts",
+      "title": "E5-005 | 測試重跑白名單",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "E5-005 | 測試重跑白名單"
+      ]
+    },
+    {
+      "case_id": "E5-006",
+      "requirement_id": "FR-E5-006",
+      "executable_path": "tests/e2e/s5/E5-006.spec.ts",
+      "title": "E5-006 | RED/GREEN/fix 追溯",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "E5-006 | RED/GREEN/fix 追溯"
+      ]
+    },
+    {
+      "case_id": "E5-008",
+      "requirement_id": "FR-E5-008",
+      "executable_path": "tests/e2e/s5/E5-008.spec.ts",
+      "title": "E5-008 | artifact ACL 與 XSS",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "E5-008 | artifact ACL 與 XSS"
+      ]
+    },
+    {
+      "case_id": "E5-009",
+      "requirement_id": "FR-E5-009",
+      "executable_path": "tests/terminal/test_e5_009_evidence_quota.py",
+      "title": "E5-009 | 證據容量不足",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "terminal",
+      "runner": "pytest",
+      "test_nodes": [
+        "test_E5_009_quota_warns_at_80_and_95_keeps_required_evidence"
+      ]
+    },
+    {
+      "case_id": "E5-010",
+      "requirement_id": "FR-E5-010",
+      "executable_path": "tests/e2e/s5/E5-010.spec.ts",
+      "title": "E5-010 | 保留期及清理",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "E5-010 | 保留期及清理"
+      ]
+    },
+    {
+      "case_id": "F2-001",
+      "requirement_id": "FR-F2-001",
+      "executable_path": "tests/e2e/s2/F2-001.spec.ts",
+      "title": "F2-001 | 八個 agent 並行",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "F2-001 | 八個 agent 並行"
+      ]
+    },
+    {
+      "case_id": "F2-002",
+      "requirement_id": "FR-F2-002",
+      "executable_path": "tests/e2e/s2/F2-002.spec.ts",
+      "title": "F2-002 | 能力與 pinned agent",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "F2-002 | 能力與 pinned agent"
+      ]
+    },
+    {
+      "case_id": "F2-003",
+      "requirement_id": "FR-F2-003",
+      "executable_path": "tests/terminal/test_f2_003_priority_fairness.py",
+      "title": "F2-003 優先級及公平性",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "terminal",
+      "runner": "pytest",
+      "test_nodes": [
+        "test_F2_003_order_aging_concurrency"
+      ]
+    },
+    {
+      "case_id": "F2-004",
+      "requirement_id": "FR-F2-004",
+      "executable_path": "tests/e2e/s2/F2-004.spec.ts",
+      "title": "F2-004 | drain/disable",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "F2-004 | drain/disable"
+      ]
+    },
+    {
+      "case_id": "F2-005",
+      "requirement_id": "FR-F2-005",
+      "executable_path": "tests/e2e/s2/F2-005.spec.ts",
+      "title": "F2-005 | 取消與子程序",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "F2-005 | 取消與子程序"
+      ]
+    },
+    {
+      "case_id": "F2-006",
+      "requirement_id": "FR-F2-006",
+      "executable_path": "tests/e2e/s2/F2-006.spec.ts",
+      "title": "F2-006 | heartbeat 遺失與 fencing",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "F2-006 | heartbeat 遺失與 fencing"
+      ]
+    },
+    {
+      "case_id": "F2-007",
+      "requirement_id": "FR-F2-007",
+      "executable_path": "tests/e2e/s2/F2-007.spec.ts",
+      "title": "F2-007 | 活著但卡住",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "F2-007 | 活著但卡住"
+      ]
+    },
+    {
+      "case_id": "F2-008",
+      "requirement_id": "FR-F2-008",
+      "executable_path": "tests/e2e/s2/F2-008.spec.ts",
+      "title": "F2-008 | 長時間正常測試",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "F2-008 | 長時間正常測試"
+      ]
+    },
+    {
+      "case_id": "F2-009",
+      "requirement_id": "FR-F2-009",
+      "executable_path": "tests/e2e/s2/F2-009.spec.ts",
+      "title": "F2-009 | 認證失效",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "F2-009 | 認證失效"
+      ]
+    },
+    {
+      "case_id": "F2-010",
+      "requirement_id": "FR-F2-010",
+      "executable_path": "tests/e2e/s2/F2-010.spec.ts",
+      "title": "F2-010 | 429 與 retry budget",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "F2-010 | 429 與 retry budget"
+      ]
+    },
+    {
+      "case_id": "F2-011",
+      "requirement_id": "FR-F2-011",
+      "executable_path": "tests/e2e/s2/F2-011.spec.ts",
+      "title": "F2-011 | 控制面與 DB 重啟",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "F2-011 | 控制面與 DB 重啟"
+      ]
+    },
+    {
+      "case_id": "F2-012",
+      "requirement_id": "FR-F2-012",
+      "executable_path": "tests/terminal/test_f2_012_account_isolation.py",
+      "title": "F2-012 帳號及 worktree 隔離",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "terminal",
+      "runner": "pytest",
+      "test_nodes": [
+        "test_F2_012_account_and_workspace_isolation"
+      ]
+    },
+    {
+      "case_id": "F2-013",
+      "requirement_id": "FR-F2-013",
+      "executable_path": "tests/terminal/test_f2_013_unknown_cancel.py",
+      "title": "F2-013 不明取消結果",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "terminal",
+      "runner": "pytest",
+      "test_nodes": [
+        "test_F2_013_unconfirmed_cancel_keeps_quarantine"
+      ]
+    },
+    {
+      "case_id": "P3-001",
+      "requirement_id": "FR-P3-001",
+      "executable_path": "tests/e2e/s3/P3-001.spec.ts",
+      "title": "P3-001 | 規格討論及圖片",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "P3-001 | 規格討論及圖片"
+      ]
+    },
+    {
+      "case_id": "P3-002",
+      "requirement_id": "FR-P3-002",
+      "executable_path": "tests/e2e/s3/P3-002.spec.ts",
+      "title": "P3-002 | 核准版本及修改失效",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "P3-002 | 核准版本及修改失效"
+      ]
+    },
+    {
+      "case_id": "P3-003",
+      "requirement_id": "FR-P3-003",
+      "executable_path": "tests/e2e/s3/P3-003.spec.ts",
+      "title": "P3-003 | 任務拆解原子化",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "P3-003 | 任務拆解原子化"
+      ]
+    },
+    {
+      "case_id": "P3-004",
+      "requirement_id": "FR-P3-004",
+      "executable_path": "tests/e2e/s3/P3-004.spec.ts",
+      "title": "P3-004 | 依賴阻塞與解除",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "P3-004 | 依賴阻塞與解除"
+      ]
+    },
+    {
+      "case_id": "P3-005",
+      "requirement_id": "FR-P3-005",
+      "executable_path": "tests/terminal/test_p3_005_concurrent_cycle.py",
+      "title": "P3-005 併發循環偵測",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "terminal",
+      "runner": "pytest",
+      "test_nodes": [
+        "test_P3_005_concurrent_cycle_detection"
+      ]
+    },
+    {
+      "case_id": "P3-006",
+      "requirement_id": "FR-P3-006",
+      "executable_path": "tests/e2e/s3/P3-006.spec.ts",
+      "title": "P3-006 | 跨專案 Global View",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "P3-006 | 跨專案 Global View"
+      ]
+    },
+    {
+      "case_id": "P3-007",
+      "requirement_id": "FR-P3-007",
+      "executable_path": "tests/e2e/s3/P3-007.spec.ts",
+      "title": "P3-007 | SSE 斷線續接",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "P3-007 | SSE 斷線續接"
+      ]
+    },
+    {
+      "case_id": "P3-008",
+      "requirement_id": "FR-P3-008",
+      "executable_path": "tests/e2e/s3/P3-008.spec.ts",
+      "title": "P3-008 | 跨專案 ACL/RBAC",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "P3-008 | 跨專案 ACL/RBAC"
+      ]
+    },
+    {
+      "case_id": "P3-009",
+      "requirement_id": "FR-P3-009",
+      "executable_path": "tests/e2e/s3/P3-009.spec.ts",
+      "title": "P3-009 | 附件及惡意輸入",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "P3-009 | 附件及惡意輸入"
+      ]
+    },
+    {
+      "case_id": "P3-010",
+      "requirement_id": "FR-P3-010",
+      "executable_path": "tests/e2e/s3/P3-010.spec.ts",
+      "title": "P3-010 | 注意事項去重",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "P3-010 | 注意事項去重"
+      ]
+    },
+    {
+      "case_id": "P3-011",
+      "requirement_id": "FR-P3-011",
+      "executable_path": "tests/e2e/s3/P3-011.spec.ts",
+      "title": "P3-011 | 刪除 managed card",
+      "required": true,
+      "profile": "fake",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "P3-011 | 刪除 managed card"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,310 @@
+openapi: 3.1.0
+info:
+  title: Planka AI Command Center Engine API
+  version: 1.0.0-draft.8
+  description: |
+    Engine API v1 (SPEC §4.1). DRAFT pending owner freeze (ADR-0007). This is the Engine API, not Planka's.
+    draft.4 (ADR-0011, S2): /attentions, /attentions/{id}/ack, /attempts/{id}/recovery-report; heartbeat/events answer
+    with a stop `control`; Task wait_reason/not_before/pinned_agent/deadlines; TaskCreate.deadlines; Finish.tree_clear.
+    draft.5 (ADR-0012, S3): owner role; specs list/read, messages, revisions list, revision read; attachments upload/read/content;
+    /attentions/{id}/resolve; TaskCommand restore_card; SpecRevision proposal/proposal_digest; Attention occurrences.
+    draft.6 (ADR-0013, S3): /attempts/{id}/source (fenced source bundle); Finish bundle_b64/bundle_sha256/candidate_sha/
+    workspace_untouched; Task candidate_sha/target_sha/candidate_tree, merge_result = real merge + post-merge smoke;
+    Approval decision canceled/superseded; merge approval 409 target_moved (committed re-validation) / no_repository.
+    draft.7 (ADR-0015, S3): task approval decision is owner-only and 403 self_approval for the task's author; Approval
+    approver_role; task command `ready` 409 approval_required without an approve decision; `hold` refused on WAIT_APPROVAL.
+    BREAKING: /attempts/{id}/events requires fencing_token (fenced like heartbeat/finish; review E6).
+    draft.8 (ADR-0016, S5, additive): /test-catalog (catalog + coverage + FLAKY), /test-catalog/{caseId} (full history),
+    /test-runs/{runId}/evidence-items (evidence ids for /evidence/{id}/content, EVIDENCE_INCOMPLETE). createTestRun answers
+    with the pre-allocated run (status NOT_RUN); env sandbox/live 409 env_unavailable until approved environments exist.
+    All state changes go through the domain transition service. Errors use error.schema.json.
+servers:
+  - url: /api/v1
+security:
+  - session: []
+tags:
+  - { name: dashboard } 
+  - { name: specs }
+  - { name: tasks }
+  - { name: agents }
+  - { name: runner }
+  - { name: approvals }
+  - { name: integrations }
+  - { name: tests }
+  - { name: events }
+  - { name: health }
+paths:
+  /auth/login:
+    post: { tags: [health], operationId: login, security: [],
+      description: "Independent Command Center login (SPEC §2); sets cc_session cookie (HttpOnly, SameSite=Strict). Never trusts a browser-supplied user id.",
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [username, password], additionalProperties: false, properties: { username: { type: string, maxLength: 128 }, password: { type: string, maxLength: 256 } } } } } },
+      responses: { '200': { description: logged in }, '401': { $ref: '#/components/responses/Error' }, '429': { $ref: '#/components/responses/Error' } } }
+  /auth/logout:
+    post: { tags: [health], operationId: logout,
+      description: "Ends the cc_session (server-side session row deleted, cookie cleared). Idempotent.",
+      responses: { '200': { description: logged out } } }
+  /projects:
+    get: { tags: [dashboard], operationId: listProjects, parameters: [{ $ref: '#/components/parameters/Cursor' }, { $ref: '#/components/parameters/Limit' }],
+      responses: { '200': { description: RBAC-filtered page, content: { application/json: { schema: { $ref: '#/components/schemas/ProjectPage' } } } }, '401': { $ref: '#/components/responses/Error' } } }
+  /dashboard:
+    get: { tags: [dashboard], operationId: getDashboard,
+      responses: { '200': { description: "RBAC-filtered summary with snapshot_version", content: { application/json: { schema: { $ref: '#/components/schemas/Dashboard' } } } }, '401': { $ref: '#/components/responses/Error' } } }
+  /projects/{projectId}/specs:
+    get: { tags: [specs], operationId: listSpecs, parameters: [{ $ref: '#/components/parameters/ProjectId' }],
+      responses: { '200': { description: specs of the project, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/Spec' } } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+    post: { tags: [specs], operationId: createSpec, parameters: [{ $ref: '#/components/parameters/ProjectId' }, { $ref: '#/components/parameters/IdempotencyKey' }],
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SpecCreate' } } } },
+      responses: { '201': { description: draft created, content: { application/json: { schema: { $ref: '#/components/schemas/Spec' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /specs/{specId}:
+    get: { tags: [specs], operationId: getSpec, parameters: [{ name: specId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }],
+      responses: { '200': { description: spec (404 outside the caller's projects), content: { application/json: { schema: { $ref: '#/components/schemas/Spec' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /specs/{specId}/messages:
+    get: { tags: [specs], operationId: listSpecMessages, parameters: [{ name: specId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }],
+      responses: { '200': { description: the whole discussion in order, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/SpecMessage' } } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+    post: { tags: [specs], operationId: postSpecMessage, parameters: [{ name: specId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }],
+      description: "Stores the user's turn and the discussion agent's reply (fake profile: fixture agent). Never creates a task, attempt, lease or Git action. Attachments flagged secret are refused (422 secret_detected).",
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SpecMessageCreate' } } } },
+      responses: { '201': { description: user turn + agent reply, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/SpecMessage' } } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /specs/{specId}/revisions:
+    get: { tags: [specs], operationId: listSpecRevisions, parameters: [{ name: specId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }],
+      responses: { '200': { description: every revision with its status, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/SpecRevision' } } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+    post: { tags: [specs], operationId: createSpecRevision, parameters: [{ name: specId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }, { $ref: '#/components/parameters/IdempotencyKey' }],
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SpecRevisionCreate' } } } },
+      responses: { '201': { description: "new draft revision; approved revisions are immutable", content: { application/json: { schema: { $ref: '#/components/schemas/SpecRevision' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /spec-revisions/{revisionId}:
+    get: { tags: [specs], operationId: getSpecRevision, parameters: [{ $ref: '#/components/parameters/RevisionId' }],
+      responses: { '200': { description: revision, content: { application/json: { schema: { $ref: '#/components/schemas/SpecRevision' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /projects/{projectId}/attachments:
+    post: { tags: [specs], operationId: uploadAttachment, parameters: [{ $ref: '#/components/parameters/ProjectId' }, { $ref: '#/components/parameters/IdempotencyKey' }, { name: X-Filename, in: header, required: true, schema: { type: string, maxLength: 1000 } }],
+      description: "Raw body (max 5 MiB). Type decided by magic bytes and must match Content-Type (png, jpeg, gif, webp, pdf, text/plain, text/markdown); 415 otherwise, 413 when too large. Name sanitized; storage key is the id. Secret-looking content is stored flagged sensitivity=secret.",
+      requestBody: { required: true, content: { application/octet-stream: { schema: { type: string, format: binary } } } },
+      responses: { '201': { description: stored, content: { application/json: { schema: { $ref: '#/components/schemas/Attachment' } } } }, '413': { $ref: '#/components/responses/Error' }, '415': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /attachments/{attachmentId}:
+    get: { tags: [specs], operationId: getAttachment, parameters: [{ name: attachmentId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }],
+      responses: { '200': { description: metadata, content: { application/json: { schema: { $ref: '#/components/schemas/Attachment' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /attachments/{attachmentId}/content:
+    get: { tags: [specs], operationId: getAttachmentContent, parameters: [{ name: attachmentId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }],
+      responses: { '200': { description: "bytes (ACL-checked, hash re-verified); nosniff, CSP sandbox; images inline, everything else as attachment" }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /spec-revisions/{revisionId}/approve:
+    post: { tags: [specs], operationId: approveSpecRevision, parameters: [{ $ref: '#/components/parameters/RevisionId' }, { $ref: '#/components/parameters/IdempotencyKey' }],
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/DigestBoundDecision' } } } },
+      responses: { '200': { description: "approval bound to content digest + policy version", content: { application/json: { schema: { $ref: '#/components/schemas/Approval' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /spec-revisions/{revisionId}/materialize:
+    post: { tags: [specs], operationId: materializeSpecRevision, parameters: [{ $ref: '#/components/parameters/RevisionId' }, { $ref: '#/components/parameters/IdempotencyKey' }],
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/MaterializeRequest' } } } },
+      responses: { '200': { description: "atomic DAG create; replay returns same result", content: { application/json: { schema: { $ref: '#/components/schemas/TaskList' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /projects/{projectId}/tasks:
+    get: { tags: [tasks], operationId: listTasks, parameters: [{ $ref: '#/components/parameters/ProjectId' }, { $ref: '#/components/parameters/Cursor' }, { $ref: '#/components/parameters/Limit' }],
+      responses: { '200': { description: tasks, content: { application/json: { schema: { $ref: '#/components/schemas/TaskList' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+    post: { tags: [tasks], operationId: createTask, parameters: [{ $ref: '#/components/parameters/ProjectId' }, { $ref: '#/components/parameters/IdempotencyKey' }],
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/TaskCreate' } } } },
+      responses: { '201': { description: created in DRAFT, content: { application/json: { schema: { $ref: '#/components/schemas/Task' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /tasks/{taskId}:
+    get: { tags: [tasks], operationId: getTask, parameters: [{ $ref: '#/components/parameters/TaskId' }],
+      responses: { '200': { description: task, content: { application/json: { schema: { $ref: '#/components/schemas/Task' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /tasks/{taskId}/attempts:
+    get: { tags: [tasks], operationId: listAttempts, parameters: [{ $ref: '#/components/parameters/TaskId' }],
+      responses: { '200': { description: "attempts of the task, newest first", content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/Attempt' } } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /tasks/{taskId}/test-runs:
+    get: { tags: [tests], operationId: listTaskTestRuns, parameters: [{ $ref: '#/components/parameters/TaskId' }],
+      responses: { '200': { description: test runs linked to the task, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/TestRun' } } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /tasks/{taskId}/commands:
+    post: { tags: [tasks], operationId: commandTask, parameters: [{ $ref: '#/components/parameters/TaskId' }, { $ref: '#/components/parameters/IdempotencyKey' }],
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/TaskCommand' } } } },
+      responses: { '200': { description: "command result (same key+payload replays same result)", content: { application/json: { schema: { $ref: '#/components/schemas/CommandResult' } } } },
+        '409': { $ref: '#/components/responses/Error' }, '422': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /tasks/{taskId}/dependencies:
+    put: { tags: [tasks], operationId: setDependencies, parameters: [{ $ref: '#/components/parameters/TaskId' }, { $ref: '#/components/parameters/IdempotencyKey' }],
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/DependencySet' } } } },
+      responses: { '200': { description: atomic validated set, content: { application/json: { schema: { $ref: '#/components/schemas/Task' } } } }, '422': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /projects/{projectId}/graph:
+    get: { tags: [tasks], operationId: getGraph, parameters: [{ $ref: '#/components/parameters/ProjectId' }],
+      responses: { '200': { description: nodes/edges/block reasons, content: { application/json: { schema: { $ref: '#/components/schemas/Graph' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /agents:
+    get: { tags: [agents], operationId: listAgents,
+      responses: { '200': { description: scoped agents, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/Agent' } } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /agents/{agentId}/commands:
+    post: { tags: [agents], operationId: commandAgent, parameters: [{ name: agentId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }, { $ref: '#/components/parameters/IdempotencyKey' }],
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/AgentCommand' } } } },
+      responses: { '200': { description: "requested (confirmed later via events)", content: { application/json: { schema: { $ref: '#/components/schemas/CommandResult' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /attentions:
+    get: { tags: [agents], operationId: listAttentions, parameters: [{ name: state, in: query, schema: { enum: [open, acked, resolved] } }],
+      responses: { '200': { description: "scoped attentions (fleet_admin: all)", content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/Attention' } } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /attentions/{attentionId}/resolve:
+    post: { tags: [agents], operationId: resolveAttention, parameters: [{ name: attentionId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }],
+      requestBody: { content: { application/json: { schema: { type: object, additionalProperties: false, properties: { reason: { type: string, maxLength: 2000 } } } } } },
+      responses: { '200': { description: resolved, content: { application/json: { schema: { $ref: '#/components/schemas/Attention' } } } }, '409': { description: "condition_active: the fault is still present" }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /attentions/{attentionId}/ack:
+    post: { tags: [agents], operationId: ackAttention, parameters: [{ name: attentionId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }],
+      responses: { '200': { description: "acknowledged; does not lift any isolation", content: { application/json: { schema: { $ref: '#/components/schemas/Attention' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /runner/claim:
+    post: { tags: [runner], operationId: runnerClaim, security: [{ runnerIdentity: [] }],
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [agent_id], additionalProperties: false, properties: { agent_id: { $ref: '#/components/schemas/Uuid' } } } } } },
+      responses: { '200': { description: lease + envelope, content: { application/json: { schema: { $ref: '#/components/schemas/Claim' } } } }, '204': { description: nothing eligible }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /attempts/{attemptId}/heartbeat:
+    post: { tags: [runner], operationId: attemptHeartbeat, security: [{ runnerIdentity: [] }], parameters: [{ $ref: '#/components/parameters/AttemptId' }],
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Fence' } } } },
+      responses: { '200': { description: lease extended, content: { application/json: { schema: { type: object, required: [ok], properties: { ok: { type: boolean }, control: { $ref: '#/components/schemas/Control' } } } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /attempts/{attemptId}/events:
+    post: { tags: [runner], operationId: attemptEvents, security: [{ runnerIdentity: [] }], parameters: [{ $ref: '#/components/parameters/AttemptId' }],
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [events, fencing_token], properties: { events: { type: array, items: { $ref: '../schemas/runner-event.schema.json' } }, fencing_token: { type: string } } } } } },
+      responses: { '202': { description: "accepted (fenced, monotonic seq)", content: { application/json: { schema: { type: object, required: [accepted], properties: { accepted: { type: integer }, control: { $ref: '#/components/schemas/Control' } } } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /attempts/{attemptId}/finish:
+    post: { tags: [runner], operationId: attemptFinish, security: [{ runnerIdentity: [] }], parameters: [{ $ref: '#/components/parameters/AttemptId' }, { $ref: '#/components/parameters/IdempotencyKey' }],
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Finish' } } } },
+      responses: { '200': { description: "durable result recorded; never implies task DONE" }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /attempts/{attemptId}/source:
+    post: { tags: [runner], operationId: attemptSource, security: [{ runnerIdentity: [] }], parameters: [{ $ref: '#/components/parameters/AttemptId' }],
+      description: "ADR-0013 §1: read-only git bundle of the attempt's pinned commit (dev: base on main; review/validation: the candidate). Fenced; no credential is ever handed out.",
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Fence' } } } },
+      responses: { '200': { description: source bundle, content: { application/json: { schema: { type: object, required: [sha, bundle_b64, bundle_sha256], properties: { sha: { type: string, pattern: '^[0-9a-f]{40}$' }, bundle_b64: { type: string }, bundle_sha256: { $ref: '#/components/schemas/Digest' } } } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /attempts/{attemptId}/recovery-report:
+    post: { tags: [runner], operationId: attemptRecoveryReport, security: [{ runnerIdentity: [] }], parameters: [{ $ref: '#/components/parameters/AttemptId' }, { $ref: '#/components/parameters/IdempotencyKey' }],
+      description: "Old worker of a lost lease confirms its provider tree stopped (ADR-0011 §6). Fenced by the attempt's last lease epoch+token. 409 lease_active while the lease is not reclaimed yet.",
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RecoveryReport' } } } },
+      responses: { '200': { description: "recorded; only now may the task be re-dispatched" }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /approvals/{approvalId}:
+    get: { tags: [approvals], operationId: getApproval, parameters: [{ name: approvalId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }],
+      responses: { '200': { description: approval, content: { application/json: { schema: { $ref: '#/components/schemas/Approval' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /sync/status:
+    get: { tags: [integrations], operationId: syncStatus,
+      responses: { '200': { description: "Planka projection freshness; UI must show stale instead of fake live state", content: { application/json: { schema: { $ref: '#/components/schemas/SyncStatus' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /approvals/{approvalId}/decision:
+    post: { tags: [approvals], operationId: decideApproval, parameters: [{ name: approvalId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }, { $ref: '#/components/parameters/IdempotencyKey' }],
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/DigestBoundDecision' } } } },
+      responses: { '200': { description: decision recorded, content: { application/json: { schema: { $ref: '#/components/schemas/Approval' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /integrations/planka/webhook:
+    post: { tags: [integrations], operationId: plankaWebhook, security: [{ webhookBearer: [] }],
+      description: "Planka 2.3.1 sends a static Bearer token, no signature (ADR-0003). Dedup via inbox; always re-fetch authoritative state.",
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [event, data], properties: { event: { type: string }, data: { type: object } } } } } },
+      responses: { '202': { description: "accepted or duplicate (idempotent)" }, '401': { $ref: '#/components/responses/Error' } } }
+  /integrations/gitlab/webhook:
+    post: { tags: [integrations], operationId: gitlabWebhook, security: [{ gitlabToken: [] }],
+      requestBody: { required: true, content: { application/json: { schema: { type: object } } } },
+      responses: { '202': { description: accepted or duplicate }, '401': { $ref: '#/components/responses/Error' } } }
+  /test-cases:
+    get: { tags: [tests], operationId: listTestCases,
+      responses: { '200': { description: registry entries, content: { application/json: { schema: { $ref: '../schemas/test-registry.schema.json' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /test-runs:
+    get: { tags: [tests], operationId: listTestRuns, parameters: [{ $ref: '#/components/parameters/Cursor' }, { $ref: '#/components/parameters/Limit' }],
+      responses: { '200': { description: "run history (all attempts, not only last green)", content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/TestRun' } } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+    post: { tags: [tests], operationId: createTestRun, parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }],
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/TestRunRequest' } } } },
+      responses: { '202': { description: queued on verifier worker, content: { application/json: { schema: { $ref: '#/components/schemas/TestRun' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /test-runs/{runId}:
+    get: { tags: [tests], operationId: getTestRun, parameters: [{ name: runId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }],
+      responses: { '200': { description: "test run (project ACL; 404 hides runs of other projects)", content: { application/json: { schema: { $ref: '#/components/schemas/TestRun' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /test-runs/{runId}/evidence:
+    get: { tags: [tests], operationId: listRunEvidence, parameters: [{ name: runId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }],
+      responses: { '200': { description: manifest, content: { application/json: { schema: { $ref: '../schemas/evidence-manifest.schema.json' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /test-catalog:
+    get: { tags: [tests], operationId: getTestCatalog, parameters: [{ name: stage, in: query, schema: { type: string } }, { name: requirement, in: query, schema: { type: string } }, { name: status, in: query, schema: { type: string } }, { name: commit, in: query, schema: { type: string } }],
+      responses: { '200': { description: "every catalog case (PLANNED ones too) with its latest visible result, FLAKY state, requirement coverage and uncovered requirements", content: { application/json: { schema: { type: object, required: [items, coverage, uncovered_requirements], properties: { items: { type: array, items: { type: object } }, coverage: { type: object }, uncovered_requirements: { type: array, items: { type: string } }, catalog_revision: { type: ['integer', 'null'] }, registry_revision: { type: ['integer', 'null'] } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /test-catalog/{caseId}:
+    get: { tags: [tests], operationId: getTestCaseHistory, parameters: [{ name: caseId, in: path, required: true, schema: { type: string } }],
+      responses: { '200': { description: "all visible results of the case in time order (FAIL never replaced by a later PASS)", content: { application/json: { schema: { type: object, required: [case, runs], properties: { case: { type: object }, runs: { type: array, items: { type: object } }, flaky: { type: ['string', 'null'] }, blocking: { type: boolean } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /test-runs/{runId}/evidence-items:
+    get: { tags: [tests], operationId: listRunEvidenceItems, parameters: [{ name: runId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }],
+      responses: { '200': { description: "stored evidence of the run (ids for /evidence/{id}/content) and missing required evidence per case", content: { application/json: { schema: { type: object, required: [items, evidence_incomplete, status], properties: { items: { type: array, items: { type: object } }, evidence_incomplete: { type: object }, status: { enum: [COMPLETE, EVIDENCE_INCOMPLETE] } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /evidence/{evidenceId}/content:
+    get: { tags: [tests], operationId: getEvidenceContent, parameters: [{ name: evidenceId, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,128}$' } }, { name: Range, in: header, schema: { type: string } }],
+      responses: { '200': { description: "bytes (ACL-checked, hash verified; HTML served only as download / isolated origin)" }, '206': { description: partial content }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /events:
+    get: { tags: [events], operationId: streamEvents, parameters: [{ name: cursor, in: query, schema: { type: string } }],
+      responses: { '200': { description: SSE stream of scoped event envelopes, content: { text/event-stream: { schema: { type: string } } } }, '410': { description: cursor expired; refresh snapshot } } }
+  /health/live:
+    get: { tags: [health], operationId: live, security: [], responses: { '200': { description: process alive } } }
+  /health/ready:
+    get: { tags: [health], operationId: ready, security: [], responses: { '200': { description: DB + versions ready }, '503': { description: not ready } } }
+  /metrics:
+    get: { tags: [health], operationId: metrics, security: [{ metricsToken: [] }], responses: { '200': { description: "Prometheus text, no secrets" }, '401': { $ref: '#/components/responses/Error' } } }
+components:
+  securitySchemes:
+    session: { type: apiKey, in: cookie, name: cc_session }
+    runnerIdentity: { type: http, scheme: bearer, description: "per-agent runner identity; may only touch its own attempts" }
+    webhookBearer: { type: http, scheme: bearer }
+    gitlabToken: { type: apiKey, in: header, name: X-Gitlab-Token }
+    metricsToken: { type: http, scheme: bearer }
+  parameters:
+    ProjectId: { name: projectId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
+    TaskId: { name: taskId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
+    AttemptId: { name: attemptId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
+    RevisionId: { name: revisionId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
+    Cursor: { name: cursor, in: query, schema: { type: string, maxLength: 512 } }
+    Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+    IdempotencyKey: { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 8, maxLength: 128 } }
+  responses:
+    Error: { description: error, content: { application/json: { schema: { $ref: '../schemas/error.schema.json' } } } }
+  schemas:
+    Uuid: { type: string, format: uuid }
+    Sha: { type: string, pattern: '^[0-9a-f]{40}$' }
+    Digest: { type: string, pattern: '^[0-9a-f]{64}$' }
+    ProjectSummary:
+      type: object
+      required: [id, name, progress, counts, last_updated]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        name: { type: string }
+        progress: { description: 'DONE approved items / approved non-canceled scope; null when denominator is 0 (UI shows N/A)', type: [number, 'null'], minimum: 0, maximum: 1 }
+        counts: { type: object, additionalProperties: { type: integer, minimum: 0 } }
+        last_updated: { type: string, format: date-time }
+    ProjectPage: { type: object, required: [items, snapshot_version], properties: { items: { type: array, items: { $ref: '#/components/schemas/ProjectSummary' } }, next_cursor: { type: [string, 'null'] }, snapshot_version: { type: integer } } }
+    Dashboard: { type: object, required: [projects, agents, attention, snapshot_version], properties: { projects: { type: array, items: { $ref: '#/components/schemas/ProjectSummary' } }, agents: { type: array, items: { $ref: '#/components/schemas/Agent' } }, attention: { type: array, items: { $ref: '#/components/schemas/Attention' } }, snapshot_version: { type: integer } } }
+    Attention: { type: object, required: [id, dedup_key, severity, state], properties: { id: { $ref: '#/components/schemas/Uuid' }, dedup_key: { type: string }, severity: { enum: [info, warning, critical] }, state: { enum: [open, acked, resolved] }, links: { type: object }, message: { type: string }, created_at: { type: ['string', 'null'] }, occurrences: { type: integer, minimum: 1 }, last_seen_at: { type: ['string', 'null'] }, resolution: { type: ['string', 'null'] } } }
+    Control: { type: ['object', 'null'], required: [action, reason], properties: { action: { const: stop }, reason: { enum: [cancel, no_progress, deadline_exceeded] } } }
+    RecoveryReport: { type: object, required: [epoch, fencing_token, stopped, tree_clear], additionalProperties: false, properties: { epoch: { type: integer }, fencing_token: { type: string }, stopped: { type: boolean }, tree_clear: { type: boolean } } }
+    Deadlines: { type: object, additionalProperties: false, properties: { inactivity_s: { type: integer, minimum: 10 }, total_s: { type: integer, minimum: 20, maximum: 86400 } } }
+    SpecCreate: { type: object, required: [title], additionalProperties: false, properties: { title: { type: string, minLength: 1, maxLength: 200 } } }
+    Spec: { type: object, required: [id, project_id, title], properties: { id: { $ref: '#/components/schemas/Uuid' }, project_id: { $ref: '#/components/schemas/Uuid' }, title: { type: string } } }
+    SpecRevisionCreate: { type: object, required: [content_markdown], additionalProperties: false, properties: { content_markdown: { type: string, maxLength: 1000000 }, attachment_ids: { type: array, items: { $ref: '#/components/schemas/Uuid' } }, proposal: { $ref: '#/components/schemas/Proposal' } } }
+    Proposal: { type: object, required: [tasks], additionalProperties: false, properties: { tasks: { type: array, maxItems: 50, items: { type: object, required: [key, title, capability, priority, requirement_ids, depends_on], additionalProperties: false, properties: { key: { type: string, pattern: '^[A-Za-z0-9_-]{1,40}$' }, title: { type: string }, capability: { type: string }, priority: { type: integer, minimum: 0, maximum: 4 }, requirement_ids: { type: array, items: { type: string } }, depends_on: { type: array, items: { type: string } }, parent: { type: string } } } } } }
+    SpecMessageCreate: { type: object, required: [body_markdown], additionalProperties: false, properties: { body_markdown: { type: string, maxLength: 20000 }, attachment_ids: { type: array, maxItems: 10, items: { $ref: '#/components/schemas/Uuid' } } } }
+    SpecMessage: { type: object, required: [id, seq, author_kind, body_markdown], properties: { id: { $ref: '#/components/schemas/Uuid' }, seq: { type: integer }, author_kind: { enum: [user, agent] }, author: { type: string }, body_markdown: { type: string }, attachment_ids: { type: array, items: { type: string } }, proposal: { type: ['object', 'null'] }, created_at: { type: string } } }
+    Attachment: { type: object, required: [id, filename, content_type, bytes, sha256, sensitivity], properties: { id: { $ref: '#/components/schemas/Uuid' }, project_id: { $ref: '#/components/schemas/Uuid' }, filename: { type: string }, content_type: { type: string }, bytes: { type: integer }, sha256: { $ref: '#/components/schemas/Digest' }, sensitivity: { enum: [normal, secret] }, created_at: { type: string } } }
+    SpecRevision: { type: object, required: [id, spec_id, revision, content_digest, status], properties: { id: { $ref: '#/components/schemas/Uuid' }, spec_id: { $ref: '#/components/schemas/Uuid' }, revision: { type: integer }, content_digest: { $ref: '#/components/schemas/Digest' }, status: { enum: [draft, approved, superseded] }, approval_id: { type: ['string', 'null'] }, content_markdown: { type: string }, attachment_ids: { type: array, items: { type: string } }, proposal: { $ref: '#/components/schemas/Proposal' }, proposal_digest: { $ref: '#/components/schemas/Digest' }, version: { type: integer } } }
+    DigestBoundDecision: { type: object, required: [decision, digest, expected_version], additionalProperties: false, properties: { decision: { enum: [approve, reject] }, digest: { $ref: '#/components/schemas/Digest' }, expected_version: { type: integer }, reason: { type: string, maxLength: 2000 } } }
+    Approval: { type: object, required: [id, subject, digest, policy_version, decision, version, created_at], properties: { id: { $ref: '#/components/schemas/Uuid' }, subject: { type: string }, digest: { $ref: '#/components/schemas/Digest' }, policy_version: { type: string }, approver: { type: string }, approver_role: { enum: [owner, operator, fleet_admin] }, decision: { enum: [pending, approve, reject, canceled, superseded] }, version: { type: integer, minimum: 1 }, reason: { type: ['string', 'null'] }, created_at: { type: string, format: date-time }, superseded_at: { type: ['string', 'null'] } } }
+    MaterializeRequest: { type: object, required: [proposal_digest, expected_version], additionalProperties: false, properties: { proposal_digest: { $ref: '#/components/schemas/Digest' }, expected_version: { type: integer } } }
+    TaskCreate: { type: object, required: [title, capability, acceptance_policy], additionalProperties: false, properties: { title: { type: string, minLength: 1, maxLength: 300 }, priority: { type: integer, minimum: 0, maximum: 4, default: 2 }, capability: { type: string }, pinned_agent: { type: ['string', 'null'] }, requirement_ids: { type: array, items: { type: string } }, retry_budget: { type: integer, minimum: 1, maximum: 3, default: 3 }, acceptance_policy: { type: string }, deadlines: { $ref: '#/components/schemas/Deadlines' } } }
+    Task:
+      type: object
+      required: [id, project_id, state, version, priority]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        project_id: { $ref: '#/components/schemas/Uuid' }
+        planka_card_id: { type: ['string', 'null'] }
+        spec_revision_id: { type: ['string', 'null'] }
+        requirement_ids: { type: array, items: { type: string } }
+        state: { $ref: '../schemas/common.schema.json#/$defs/taskState' }
+        priority: { type: integer }
+        version: { type: integer, minimum: 1 }
+        block_reasons: { type: array, items: { type: string } }
+        approval_id: { type: ['string', 'null'] }
+        release_policy: { enum: [manual, auto], default: manual }
+        pinned_agent: { type: ['string', 'null'] }
+        retry_budget: { type: integer }
+        deadlines: { $ref: '#/components/schemas/Deadlines' }
+        wait_reason: { description: "READY but not dispatchable now (ADR-0011 §5)", enum: [capability_unavailable, pinned_agent_unavailable, project_concurrency_limit, retry_backoff, no_idle_agent, null] }
+        not_before: { description: "READY: earliest retry time (backoff)", type: ['string', 'null'] }
+        proposal_key: { description: "key of the proposal item this task was materialized from (ADR-0012 §3)", type: ['string', 'null'] }
+        parent_task_id: { type: ['string', 'null'] }
+        card_state: { description: "deleted: the managed Planka card is gone, waiting for an owner decision (ADR-0012 §10)", enum: [ok, deleted] }
+        merge_approval_id: { type: ['string', 'null'] }
+        merge_result: { description: "protected merge read back from git + post-merge smoke (ADR-0013 §1)", type: ['object', 'null'] }
+        candidate_sha: { description: "exact commit that would be merged (ADR-0013 §1)", type: ['string', 'null'] }
+        target_sha: { description: "main the candidate was built on", type: ['string', 'null'] }
+        candidate_tree: { type: ['string', 'null'] }
+    TaskList: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/Task' } }, next_cursor: { type: ['string', 'null'] } } }
+    TaskCommand: { type: object, required: [command, expected_version], additionalProperties: false, properties: { command: { enum: [submit, ready, hold, assign, cancel, retry, replan, restore_card] }, expected_version: { type: integer, minimum: 1 }, agent_id: { $ref: '#/components/schemas/Uuid' }, reason: { type: string, maxLength: 2000 } } }
+    CommandResult: { type: object, required: [accepted, version], properties: { accepted: { type: boolean }, version: { type: integer }, state: { type: string }, status: { enum: [requested, confirmed] } } }
+    DependencySet: { type: object, required: [prerequisite_ids, expected_version], additionalProperties: false, properties: { prerequisite_ids: { type: array, items: { $ref: '#/components/schemas/Uuid' }, uniqueItems: true }, expected_version: { type: integer } } }
+    Graph: { type: object, required: [nodes, edges], properties: { nodes: { type: array, items: { $ref: '#/components/schemas/Task' } }, edges: { type: array, items: { type: object, required: [task_id, prerequisite_id], properties: { task_id: { $ref: '#/components/schemas/Uuid' }, prerequisite_id: { $ref: '#/components/schemas/Uuid' } } } }, critical_path: { type: array, items: { $ref: '#/components/schemas/Uuid' } } } }
+    Agent: { type: object, required: [id, unix_user, provider, state], properties: { id: { $ref: '#/components/schemas/Uuid' }, unix_user: { enum: [claude-ai01, claude-ai02, claude-mis, claude-alarmchang, codex-ai01, codex-ai02, codex-mis, codex-alarmchang] }, provider: { enum: [claude, codex] }, runtime_version: { type: ['string', 'null'] }, capabilities: { type: array, items: { type: string } }, state: { enum: [online, idle, busy, draining, offline, auth_required, quarantined, disabled] }, heartbeat_at: { type: ['string', 'null'] }, remaining_budget: { description: "unknown when provider does not report", type: ['number', 'null'] }, current_attempt_id: { type: ['string', 'null'] } } }
+    AgentCommand: { type: object, required: [command], additionalProperties: false, properties: { command: { enum: [drain, enable, disable, quarantine] }, reason: { type: string } } }
+    Fence: { type: object, required: [epoch, fencing_token, seq], additionalProperties: false, properties: { epoch: { type: integer, minimum: 1 }, fencing_token: { type: string }, seq: { type: integer, minimum: 0 } } }
+    Claim: { type: object, required: [attempt_id, epoch, fencing_token, expires_at, envelope], properties: { attempt_id: { $ref: '#/components/schemas/Uuid' }, epoch: { type: integer }, fencing_token: { type: string }, expires_at: { type: string, format: date-time }, envelope: { $ref: '../schemas/runner-envelope.schema.json' } } }
+    Finish: { type: object, required: [epoch, fencing_token, exit_code, head_sha], additionalProperties: false, properties: { epoch: { type: integer }, fencing_token: { type: string }, exit_code: { type: integer }, head_sha: { type: ['string', 'null'] }, failure_class: { type: ['string', 'null'] }, tree_clear: { description: "runner confirmed nothing of the provider process group is left", type: ['boolean', 'null'] }, verdict: { description: "review/validation stage verdict (ADR-0012 §5)", enum: [accept, changes_requested, pass, fail, null] }, findings: { type: array, maxItems: 50, items: { type: object } }, bundle_b64: { description: "dev: commits base..head as a git bundle (ADR-0013 §1)", type: string }, bundle_sha256: { $ref: '#/components/schemas/Digest' }, candidate_sha: { description: "review/validation: commit the stage checked", type: ['string', 'null'] }, workspace_untouched: { type: boolean } } }
+    Attempt: { type: object, required: [id, task_id, stage_kind, seq, state], properties: { id: { $ref: '#/components/schemas/Uuid' }, task_id: { $ref: '#/components/schemas/Uuid' }, stage_kind: { enum: [dev, review, validation, spec_discussion] }, seq: { type: integer, minimum: 1 }, agent_id: { type: ['string', 'null'] }, lease_epoch: { type: ['integer', 'null'] }, state: { enum: [queued, leased, running, succeeded, failed, canceled, recovery_pending] }, lease_active: { type: boolean }, exit_code: { type: ['integer', 'null'] }, failure_class: { type: ['string', 'null'] }, started_at: { type: ['string', 'null'] }, finished_at: { type: ['string', 'null'] } } }
+    SyncStatus: { type: object, required: [state, last_reconciled_at], properties: { state: { enum: [live, stale, offline] }, last_reconciled_at: { type: ['string', 'null'], format: date-time }, lag_seconds: { type: ['number', 'null'] } } }
+    TestRunRequest: { type: object, required: [case_ids, commit_sha, env], additionalProperties: false, description: "whitelisted case IDs only; no shell", properties: { case_ids: { type: array, items: { type: string, pattern: '^[A-Z][0-9]-[0-9]{3}$' }, minItems: 1 }, commit_sha: { $ref: '#/components/schemas/Sha' }, env: { enum: [fake, sandbox, live] } } }
+    TestRun: { type: object, required: [run_id, status, commit_sha], properties: { run_id: { $ref: '#/components/schemas/Uuid' }, case_ids: { type: array, items: { type: string } }, status: { $ref: '../schemas/common.schema.json#/$defs/testStatus' }, commit_sha: { $ref: '#/components/schemas/Sha' }, candidate_sha: { type: ['string', 'null'] }, retry_index: { type: integer } } }

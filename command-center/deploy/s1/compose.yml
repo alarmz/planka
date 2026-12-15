@@ -1,0 +1,131 @@
+# S1 isolated stack (ADR-0004, ADR-0010): S0 services + Engine PostgreSQL (separate database/role, SPEC §2).
+# engine = Engine API + same-origin web (W1/W4/W5/W7); runners are host processes started by scripts/runner-ctl.sh. Test-only: synthetic users, loopback-bound,
+# its own named volumes and network. It never touches production Planka/Kandev/Paperclip/Archon.
+# Images pinned by digest (SPEC §2: no "latest").
+name: ${CC_STACK_NAME:-ccs1}
+
+services:
+  planka:
+    image: ghcr.io/plankanban/planka:2.3.1@sha256:f767ab97b878265ea1fff826867718d6ffa95dac04cd979fb5db82489806fb51
+    restart: "no"
+    volumes:
+      - planka-data:/app/data
+    ports:
+      - "127.0.0.1:${CC_PLANKA_PORT:-47110}:1337"
+    environment:
+      - BASE_URL=http://127.0.0.1:${CC_PLANKA_PORT:-47110}
+      - DATABASE_URL=postgresql://postgres@postgres/planka
+      - SECRET_KEY=${CC_SECRET_KEY:?run scripts/env-up.sh, which generates it}
+      - DEFAULT_ADMIN_EMAIL=${CC_ADMIN_EMAIL:-admin@cc-test.invalid}
+      - DEFAULT_ADMIN_PASSWORD=${CC_ADMIN_PASSWORD:?run scripts/env-up.sh}
+      - DEFAULT_ADMIN_NAME=CC Test Admin
+      - DEFAULT_ADMIN_USERNAME=cc_admin
+      - DEFAULT_LANGUAGE=zh-TW
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node healthcheck.js"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  postgres:
+    image: postgres:16@sha256:1beaa3084eee2676f20a9cd9928f0bf2c5bf674f8e49f81017912183d377c61c
+    restart: "no"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_DB=planka
+      - POSTGRES_HOST_AUTH_METHOD=trust # loopback-only test DB, not exposed on host
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d planka"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  engine-db:
+    image: postgres:16@sha256:1beaa3084eee2676f20a9cd9928f0bf2c5bf674f8e49f81017912183d377c61c
+    restart: "no"
+    volumes:
+      - engine-db-data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${CC_ENGINE_DB_PORT:-47211}:5432"   # loopback only; tests use the read-only role
+    environment:
+      - POSTGRES_PASSWORD=${CC_ENGINE_DB_PASSWORD:?run CC_STAGE=S1 scripts/env-up.sh}
+      - CC_ENGINE_DB_PASSWORD=${CC_ENGINE_DB_PASSWORD}
+      - CC_ENGINE_RO_PASSWORD=${CC_ENGINE_RO_PASSWORD:?run CC_STAGE=S1 scripts/env-up.sh}
+    configs:
+      - source: engine-db-init
+        target: /docker-entrypoint-initdb.d/10-engine.sh
+        mode: 0555
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d cc_engine"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  engine:
+    build:
+      context: ../..
+      dockerfile: deploy/s1/engine/Dockerfile
+    image: ${CC_ENGINE_IMAGE:-cc-engine:s1-local}
+    restart: "no"
+    ports:
+      - "127.0.0.1:${CC_ENGINE_PORT:-47210}:8000"   # loopback only
+    environment:
+      - CC_ENGINE_DB_DSN=postgresql://cc_engine:${CC_ENGINE_DB_PASSWORD:?run CC_STAGE=S1 scripts/env-up.sh}@engine-db:5432/cc_engine
+      - CC_PLANKA_INTERNAL_URL=http://planka:1337
+      - CC_PLANKA_SERVICE_API_KEY=${CC_PLANKA_SERVICE_API_KEY:-}
+      - CC_WEBHOOK_TOKEN=${CC_WEBHOOK_TOKEN:?run CC_STAGE=S1 scripts/env-up.sh}
+      - CC_TEST_CLOCK=1      # ADR-0011 §2: injected clock, isolated test stack only
+      - CC_HEARTBEAT_S=5     # ADR-0011 §2: shorter heartbeat in the test stack (production default 15)
+      - CC_SPEC_AGENT=fixture   # ADR-0012 §2: fake-profile discussion agent (fixture replies), test stack only
+      - CC_SPEC_FIXTURE=/app/fixtures/spec_conversation/default.json
+      - CC_ATTACHMENT_DIR=/data/attachments
+      - CC_PUBLIC_URL=http://127.0.0.1:${CC_ENGINE_PORT:-47210}   # SPEC §3.2: Planka cards link to the task page
+      - CC_GIT_ROOT=/data/git        # ADR-0013 §1: bare repos of the local Git broker (engine is the only writer)
+      - CC_EVIDENCE_STORE=/evidence  # ADR-0016 §2: content-addressed evidence store (host-side importer writes, engine reads)
+    depends_on:
+      engine-db:
+        condition: service_healthy
+      planka:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - engine-data:/data   # ADR-0012 §8: attachment bytes (0600, uid 10001); ADR-0013: /data/git bare repos
+      - ${CC_EVIDENCE_DIR:-../../.state/evidence-s1}:/evidence:ro   # ADR-0016 §2: read-only; blobs 0444 addressed by sha256
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=3).status == 200 else 1)"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+configs:
+  engine-db-init:
+    # Owner role cc_engine (migrations, used only by the Engine) and read-only cc_engine_ro (tests' invariant checks).
+    content: |
+      #!/bin/sh
+      set -eu
+      psql -v ON_ERROR_STOP=1 -U postgres -v ow="$$CC_ENGINE_DB_PASSWORD" -v ro="$$CC_ENGINE_RO_PASSWORD" <<'SQL'
+      CREATE ROLE cc_engine LOGIN PASSWORD :'ow';
+      CREATE ROLE cc_engine_ro LOGIN PASSWORD :'ro';
+      CREATE DATABASE cc_engine OWNER cc_engine;
+      \connect cc_engine
+      CREATE SCHEMA engine AUTHORIZATION cc_engine;
+      REVOKE ALL ON DATABASE cc_engine FROM PUBLIC;
+      GRANT CONNECT ON DATABASE cc_engine TO cc_engine, cc_engine_ro;
+      GRANT USAGE ON SCHEMA engine TO cc_engine_ro;
+      ALTER DEFAULT PRIVILEGES FOR ROLE cc_engine IN SCHEMA engine GRANT SELECT ON TABLES TO cc_engine_ro;
+      ALTER ROLE cc_engine_ro SET default_transaction_read_only = on;
+      SQL
+
+volumes:
+  planka-data:
+  db-data:
+  engine-db-data:
+  engine-data:
