@@ -8,6 +8,7 @@ import { GitPanel } from './git';
 import { GraphPage } from './graph';
 import { AttentionTable, Overview } from './overview';
 import { SpecsPage, SpecStudio } from './specs';
+import { ProjectRepositoryPage, RepoSettingsPage } from './repos';
 import { CasePage, RunEvidence, TestCenter } from './tests';
 const ATTEMPT_LABEL: Record<string, string> = {
   queued: '排隊中', leased: '已指派', running: '執行中', succeeded: '成功', failed: '失敗', canceled: '已取消', recovery_pending: '復原中',
@@ -65,6 +66,7 @@ function SyncStatus() {
 }
 
 function Shell({ children, go }: { children: ReactNode; go: (p: string) => void }) {
+  const me = usePoll(() => api<{ username: string; roles: string[] }>('/me'), 0, []);
   const logout = async () => { await api('/auth/logout', { method: 'POST' }).catch(() => undefined); window.location.assign('/login'); };
   return (
     <div className="app">
@@ -75,6 +77,9 @@ function Shell({ children, go }: { children: ReactNode; go: (p: string) => void 
           <a href="/projects" onClick={(e) => { e.preventDefault(); go('/projects'); }}>專案</a>
           <a href="/agents" onClick={(e) => { e.preventDefault(); go('/agents'); }}>Agent 群組</a>
           <a href="/tests" data-testid="nav-tests" onClick={(e) => { e.preventDefault(); go('/tests'); }}>測試中心</a>
+          {me.data?.roles.includes('repo_admin') && (
+            <a href="/settings/repos" data-testid="nav-repos" onClick={(e) => { e.preventDefault(); go('/settings/repos'); }}>Repo 設定</a>
+          )}
         </nav>
         <div className="top-right"><SyncStatus /><button className="link" onClick={logout}>登出</button></div>
       </header>
@@ -374,12 +379,15 @@ export default function App() {
   const specList = path.match(/^\/projects\/([0-9a-f-]{36})\/specs\/?$/);
   const spec = path.match(/^\/specs\/([0-9a-f-]{36})\/?$/);
   const tcase = path.match(/^\/tests\/cases\/([A-Z][0-9]-[0-9]{3})\/?$/);
+  const repo = path.match(/^\/projects\/([0-9a-f-]{36})\/repository\/?$/);
   let page: ReactNode;
   if (task) page = <TaskPage key={task[2]} taskId={task[2]} go={go} />;
   else if (run) page = <RunPage key={run[1]} runId={run[1]} go={go} />;
   else if (graph) page = <GraphPage key={graph[1]} projectId={graph[1]} go={go} />;
   else if (specList) page = <SpecsPage key={specList[1]} projectId={specList[1]} go={go} />;
   else if (spec) page = <SpecStudio key={spec[1]} specId={spec[1]} go={go} />;
+  else if (repo) page = <ProjectRepositoryPage key={repo[1]} projectId={repo[1]} go={go} />;
+  else if (path === '/settings/repos') page = <RepoSettingsPage />;
   else if (path === '/') page = <Overview go={go} />;
   else if (path === '/projects') page = <Projects go={go} />;
   else if (path === '/agents') page = <AgentsPage go={go} />;

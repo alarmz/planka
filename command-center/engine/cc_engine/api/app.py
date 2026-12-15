@@ -11,6 +11,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import time
 import urllib.parse
 import uuid
@@ -32,7 +33,22 @@ from cc_engine.adapters.planka.client import Planka
 from cc_engine.adapters.planka.sync import PlankaSync
 from cc_engine.config import Settings, from_env
 from cc_engine.db.conn import Conn, must, tx
-from cc_engine.domain import access, attachments, deps, events, fleet, gitflow, gitlab_flow, overview, pipeline, runner_gateway, service, specs, testcenter
+from cc_engine.domain import (
+    access,
+    attachments,
+    deps,
+    events,
+    fleet,
+    gitflow,
+    gitlab_flow,
+    overview,
+    pipeline,
+    repos,
+    runner_gateway,
+    service,
+    specs,
+    testcenter,
+)
 from cc_engine.domain.canonical import sha256_hex
 from cc_engine.domain.errors import ApiError, conflict, not_found
 from cc_engine.evidence import store as evstore
@@ -333,8 +349,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ci = gitlab_flow.ci_status(conn, t) if kind == "gitlab" else None
             ops = conn.execute("""select op_key, kind, state, tries, last_error, result, created_at, updated_at from engine.git_ops
                                   where task_id = %s order by seq""", [t["id"]]).fetchall() if kind == "gitlab" else []
-        public = os.environ.get("CC_GITLAB_PUBLIC_URL", "").rstrip("/")
-        path = os.environ.get("CC_GITLAB_PROJECT_PATH", "cc-sandbox/app")
+            tg = repos.target_of_project(conn, t["project_id"]) if kind == "gitlab" else None
+        public = str((tg or {}).get("public_url") or "").rstrip("/")
+        path = str((tg or {}).get("project_path") or "")
         mr = t.get("mr_iid")
         return {"binding": kind, "candidate_sha": t.get("candidate_sha"), "target_sha": t.get("target_sha"),
                 "candidate_ref": t.get("candidate_ref"), "mr_iid": mr,
@@ -736,13 +753,166 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
+    # ------------------------------------------------------------ Repo 設定 (ADR-0019)
+    @app.get(f"{api}/me")
+    def me(request: Request) -> JSON_T:
+        with tx(cfg.db_dsn) as conn:
+            u = _user(conn, request)
+            roles = [r["role"] for r in conn.execute("select role from engine.user_roles where user_id = %s order by role", [u["id"]]).fetchall()]
+            owns = conn.execute("select 1 from engine.project_grants where user_id = %s and role = 'owner' limit 1", [u["id"]]).fetchone()
+        return {"username": u["username"], "roles": roles, "owns_projects": owns is not None}
+
+    def _repo_admin(conn: Conn, request: Request) -> JSON_T:
+        u = _user(conn, request)
+        if not repos.is_repo_admin(conn, u):
+            raise ApiError(403, "forbidden", "repo_admin role required")
+        return u
+
+    @app.get(f"{api}/repo-settings")
+    def repo_settings(request: Request) -> JSON_T:
+        with tx(cfg.db_dsn) as conn:
+            _repo_admin(conn, request)
+            return repos.settings_view(conn)
+
+    @app.post(f"{api}/repo-connections", status_code=201)
+    def create_repo_connection(request: Request, body: Any = Body(...)) -> JSON_T:
+        b = _shape(body, {"name": str, "base_url": str, "secret_ref": str}, {"public_url": (str, type(None))})
+        if not repos.valid_name(b["name"]):
+            raise _bad("name: lowercase letters, digits and '-', at most 40", field="name")
+        if not repos.valid_name(b["secret_ref"]):
+            raise _bad("secret_ref is a name (a directory under the server's secrets dir), not a path", field="secret_ref")
+        base = repos.validate_url(b["base_url"], "base_url", required=True)
+        public = repos.validate_url(b.get("public_url"), "public_url", required=False)
+        with tx(cfg.db_dsn) as conn:
+            u = _repo_admin(conn, request)
+            row = conn.execute("""insert into engine.repo_connections (name, base_url, public_url, secret_ref, created_by)
+                                  values (%s,%s,%s,%s,%s) on conflict (name) do nothing returning *""",
+                               [b["name"], base, public, b["secret_ref"], f"user:{u['username']}"]).fetchone()
+            if row is None:
+                raise conflict("name_taken", "a connection with this name already exists")
+            service.audit(conn, f"user:{u['username']} (role repo_admin)", "repo.connection_create", f"repo_connection:{row['id']}",
+                          f"{b['name']} {base} secret_ref={b['secret_ref']}", request.state.cid)
+            return repos.connection_json(row, [])
+
+    @app.patch(f"{api}/repo-connections/{{connection_id}}")
+    def update_repo_connection(connection_id: str, request: Request, body: Any = Body(...)) -> JSON_T:
+        b = _shape(body, {"expected_version": int}, {"base_url": str, "public_url": (str, type(None)), "secret_ref": str})
+        if "secret_ref" in b and not repos.valid_name(b["secret_ref"]):
+            raise _bad("secret_ref is a name, not a path", field="secret_ref")
+        base = repos.validate_url(b["base_url"], "base_url", required=True) if "base_url" in b else None
+        public = repos.validate_url(b.get("public_url"), "public_url", required=False)
+        with tx(cfg.db_dsn) as conn:
+            u = _repo_admin(conn, request)
+            cur = conn.execute("select * from engine.repo_connections where id = %s for update", [_uuid(connection_id, "connection")]).fetchone()
+            if cur is None:
+                raise not_found("connection")
+            if cur["version"] != b["expected_version"]:
+                raise ApiError(409, "version_conflict", "the connection changed; reload", {"version": cur["version"]})
+            row = must(conn.execute("""update engine.repo_connections set base_url = %s, public_url = %s, secret_ref = %s,
+                                       version = version + 1, updated_at = now() where id = %s returning *""",
+                                    [base or cur["base_url"], public if "public_url" in b else cur["public_url"],
+                                     b.get("secret_ref", cur["secret_ref"]), cur["id"]]).fetchone())
+            # the connection changed: every target's last check is void until it is checked again (ADR-0019 §2.4)
+            conn.execute("update engine.repo_targets set last_check = null, version = version + 1 where connection_id = %s", [cur["id"]])
+            service.audit(conn, f"user:{u['username']} (role repo_admin)", "repo.connection_update", f"repo_connection:{cur['id']}",
+                          f"{row['base_url']} secret_ref={row['secret_ref']}", request.state.cid)
+            tg = conn.execute("select * from engine.repo_targets where connection_id = %s order by created_at", [cur["id"]]).fetchall()
+            return repos.connection_json(row, [repos.target_json(x) for x in tg])
+
+    @app.post(f"{api}/repo-connections/{{connection_id}}/targets", status_code=201)
+    def create_repo_target(connection_id: str, request: Request, body: Any = Body(...)) -> JSON_T:
+        b = _shape(body, {"gitlab_project_id": int, "project_path": str})
+        if b["gitlab_project_id"] <= 0:
+            raise _bad("gitlab_project_id must be positive", field="gitlab_project_id")
+        path = b["project_path"]
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*(/[A-Za-z0-9][A-Za-z0-9_.-]*)+", path) or ".." in path or len(path) > 255:
+            raise _bad("project_path must look like group/project", field="project_path")
+        with tx(cfg.db_dsn) as conn:
+            u = _repo_admin(conn, request)
+            c = conn.execute("select id from engine.repo_connections where id = %s", [_uuid(connection_id, "connection")]).fetchone()
+            if c is None:
+                raise not_found("connection")
+            tid = uuid.uuid4()
+            row = conn.execute("""insert into engine.repo_targets (id, connection_id, gitlab_project_id, project_path, mirror_key, created_by)
+                                  values (%s,%s,%s,%s,%s,%s) on conflict (connection_id, gitlab_project_id) do nothing returning *""",
+                               [tid, c["id"], b["gitlab_project_id"], path, f"gl-{tid}", f"user:{u['username']}"]).fetchone()
+            if row is None:
+                raise conflict("target_exists", "this GitLab project is already a target of the connection")
+            service.audit(conn, f"user:{u['username']} (role repo_admin)", "repo.target_create", f"repo_target:{tid}",
+                          f"{b['gitlab_project_id']} {path}", request.state.cid)
+            return repos.target_json(row, 0)
+
+    @app.post(f"{api}/repo-targets/{{target_id}}/check")
+    def check_repo_target(target_id: str, request: Request) -> JSON_T:
+        tid = _uuid(target_id, "repo target")
+        with tx(cfg.db_dsn) as conn:
+            u = _repo_admin(conn, request)
+            row = conn.execute(f"{repos.TARGET_SQL} where t.id = %s", [tid]).fetchone()  # noqa: S608 - constant SQL
+            if row is None:
+                raise not_found("repo target")
+        res = repos.run_check(row)   # network: no transaction open
+        with tx(cfg.db_dsn) as conn:
+            # only if nobody changed the target or its connection meanwhile (a stale result never turns a target green)
+            conn.execute("update engine.repo_targets set last_check = %s, updated_at = now() where id = %s and version = %s",
+                         [Jsonb(res), tid, row["version"]])
+            service.audit(conn, f"user:{u['username']} (role repo_admin)", "repo.check", f"repo_target:{tid}",
+                          "ok" if res["ok"] else "fail: " + ",".join(c["name"] for c in res["checks"] if c["status"] == "fail"), request.state.cid)
+        return res
+
+    @app.get(f"{api}/repo-targets")
+    def list_repo_targets(request: Request) -> JSON_T:
+        """Choices for a project owner's binding: only to users who own a project or administer repos."""
+        with tx(cfg.db_dsn) as conn:
+            u = _user(conn, request)
+            owns = conn.execute("select 1 from engine.project_grants where user_id = %s and role = 'owner' limit 1", [u["id"]]).fetchone()
+            if owns is None and not repos.is_repo_admin(conn, u):
+                raise ApiError(403, "forbidden", "project owner or repo_admin role required")
+            rows = conn.execute(f"{repos.TARGET_SQL} order by c.name, t.project_path").fetchall()  # noqa: S608 - constant SQL
+        return {"items": [{"id": str(r["id"]), "connection_name": r["connection_name"], "project_path": r["project_path"],
+                           "gitlab_project_id": r["gitlab_project_id"], "check_ok": repos.check_ok(r),
+                           "checked_at": (r.get("last_check") or {}).get("checked_at")} for r in rows]}
+
+    def _repository_view(conn: Conn, u: JSON_T, project_id: str) -> JSON_T:
+        role = _grant(conn, u, project_id, "viewer")
+        p = must(conn.execute("select repo_binding, repo_target_id from engine.projects where id = %s", [project_id]).fetchone())
+        busy = conn.execute("select 1 from engine.attempts x join engine.tasks t on t.id = x.task_id where t.project_id = %s limit 1",
+                            [project_id]).fetchone() is not None
+        tg = repos.target_of_project(conn, project_id) if p["repo_binding"] == "gitlab" else None
+        return {"project_id": project_id, "repo_binding": p["repo_binding"], "locked": busy, "can_change": role == "owner" and not busy,
+                "target": ({"id": str(tg["id"]), "connection_name": tg["connection_name"], "project_path": tg["project_path"],
+                            "gitlab_project_id": tg["gitlab_project_id"], "check_ok": repos.check_ok(tg),
+                            "web_url": f"{str(tg['public_url']).rstrip('/')}/{tg['project_path']}" if tg.get("public_url") else None}
+                           if tg else None)}
+
+    @app.get(f"{api}/projects/{{project_id}}/repository")
+    def project_repository(project_id: str, request: Request) -> JSON_T:
+        pid = _uuid(project_id, "project")
+        with tx(cfg.db_dsn) as conn:
+            return _repository_view(conn, _user(conn, request), pid)
+
+    @app.put(f"{api}/projects/{{project_id}}/repository")
+    def bind_project_repository(project_id: str, request: Request, body: Any = Body(...)) -> JSON_T:
+        b = _shape(body, {"kind": (str, type(None))}, {"target_id": (str, type(None))})
+        pid = _uuid(project_id, "project")
+        target = _valid_uuid(b["target_id"], "target_id") if b.get("target_id") else None
+        with tx(cfg.db_dsn) as conn:
+            u = _user(conn, request)
+            _grant(conn, u, pid, "owner")
+            repos.bind(conn, pid, b["kind"], target, f"user:{u['username']} (role owner)", request.state.cid, require_check=True)
+            return _repository_view(conn, u, pid)
+
     # ------------------------------------------------------------ Planka webhook / sync
     @app.post(f"{api}/integrations/gitlab/webhook", status_code=202)
     async def gitlab_webhook(request: Request, x_gitlab_token: str | None = Header(None),
                              x_gitlab_event_uuid: str | None = Header(None)) -> JSON_T:
         """ADR-0018 §4 (G4-009): secret token compared in constant time; duplicates by event UUID; pipeline status monotonic."""
-        secret = os.environ.get("CC_GITLAB_WEBHOOK_TOKEN", "")
-        if not secret or not hmac.compare_digest((x_gitlab_token or "").encode(), secret.encode()):
+        def who() -> dict[str, Any] | None:   # ADR-0019 §2.5: the token selects its connection (constant-time, every one)
+            with tx(cfg.db_dsn) as conn:
+                conns = conn.execute("select id, secret_ref from engine.repo_connections").fetchall()
+            return repos.match_webhook(conns, x_gitlab_token or "", repos.secrets_dir())
+
+        source = await run_in_threadpool(who)
+        if source is None:
             raise ApiError(401, "unauthenticated", "invalid webhook credentials")
         raw = await request.body()
         if len(raw) > 2_000_000:
@@ -756,7 +926,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         def store() -> JSON_T:
             with tx(cfg.db_dsn) as conn:
-                return gitlab_flow.webhook(conn, x_gitlab_event_uuid, body)
+                return gitlab_flow.webhook(conn, x_gitlab_event_uuid, body, source["id"])
 
         return await run_in_threadpool(store)
 

@@ -7,17 +7,19 @@ services:
       default: {}
       sandbox:
         aliases: [cc-engine-ccs1]
+    # ADR-0019 §2.2: no secret in the environment. URL/project id seed the `sandbox` repo connection once; token, CA and
+    # webhook secret are files under /run/cc/secrets/gitlab/sandbox/ (scripts/lib.sh sync_gitlab_secrets).
     environment:
       - CC_GITLAB_INTERNAL_URL=${CC_GITLAB_INTERNAL_URL:?run scripts/gitlab-up.sh}
       - CC_GITLAB_PUBLIC_URL=https://127.0.0.1:${CC_GITLAB_PORT:-47343}
       - CC_GITLAB_PROJECT_ID=${CC_GITLAB_PROJECT_ID:?run scripts/gitlab-up.sh}
       - CC_GITLAB_PROJECT_PATH=cc-sandbox/app
-      - CC_GITLAB_BROKER_TOKEN=${CC_GITLAB_BROKER_TOKEN:?run scripts/gitlab-up.sh}
-      - CC_GITLAB_WEBHOOK_TOKEN=${CC_GITLAB_WEBHOOK_TOKEN:?run scripts/gitlab-up.sh}
-      - CC_GITLAB_CA_FILE=/run/cc/gitlab-ca.crt
       - CC_GITLAB_ALLOWED_HOSTS=gitlab.ccs4.test
+      - CC_SECRETS_DIR=/run/cc/secrets
+    group_add:
+      - "${CC_HOST_GID:?set by scripts/lib.sh}"
     volumes:
-      - ${CC_GITLAB_CA_FILE:?run scripts/gitlab-up.sh}:/run/cc/gitlab-ca.crt:ro
+      - ${CC_SECRETS_HOST_DIR:?set by scripts/lib.sh}:/run/cc/secrets:ro
 
 networks:
   sandbox:
