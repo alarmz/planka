@@ -58,7 +58,8 @@ def test_sandbox_connection_is_bootstrapped_with_secrets_present_and_never_shown
     adm = st.engine_as("viewer")
     s = sandbox(adm)
     assert s["secrets"] == {"token": "present", "ca": "present", "webhook": "present"}
-    assert [t["gitlab_project_id"] for t in s["targets"]] == [int(glenv["CC_GITLAB_PROJECT_ID"])]
+    boot = [t for t in s["targets"] if t["gitlab_project_id"] == int(glenv["CC_GITLAB_PROJECT_ID"])]
+    assert len(boot) == 1 and boot[0]["project_path"] == "cc-sandbox/app", s["targets"]
     no_secret(adm.get("/api/v1/repo-settings").body, glenv)
 
 

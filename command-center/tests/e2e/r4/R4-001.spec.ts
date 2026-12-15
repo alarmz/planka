@@ -9,8 +9,10 @@ import { glEnv, noSecretIn, sandboxMainHealthy } from '../support/s4';
 
 test('R4-001 | Repo 設定：連線、GitLab project、測試連線', {
   annotation: [{ type: 'case_id', description: 'R4-001' }, { type: 'requirement_id', description: 'ADR-0019' }],
-}, async ({ page, request, browser }, info) => {
+}, async ({ page, request, browser, consoleGuard }, info) => {
   test.setTimeout(300_000);
+  consoleGuard.allow(/Failed to load resource: the server responded with a status of 400/,
+    'the step that submits a GitLab host outside the server allowlist expects the Engine to answer 400');
   sandboxMainHealthy();
   makeRepoAdmin();
   const stamp = Date.now().toString(36);
