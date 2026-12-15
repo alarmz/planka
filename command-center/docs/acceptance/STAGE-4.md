@@ -14,7 +14,7 @@
   - main 受保護：只有 Maintainer 能 push，禁止 force push。
 - 這**不是** SPEC §8 禁止的「本機 bare Git 代替 GitLab」：它是真的 GitLab，有真的 MR、pipeline、webhook、protected branch 和 runner。
   但它是否可以作為 D-02 的代替品，**由 owner 決定**。
-  - gate 的 `approval:gitlab_sandbox` 目前是 blocked。
+  - gate 的 `approval:gitlab_sandbox` 已在 2026-12-15 由 owner 核准（`approvals.json`），重跑 gate `gate-20261215T003215Z.json` 該項 pass。
   - owner 核准 ADR-0018（或 D-02 定案後改接公司 sandbox 重跑）之前，G4 不會 GO。
 
 ## 2. Candidate 與 gate
@@ -84,7 +84,7 @@
 `e0a8be0c` 的 runs 保留不刪（SPEC §10）：那次 gate 的 FAIL 只有 B0-005，已在 `daf648c8` 修正。
 
 ## 6. 待 owner 決定
-1. **ADR-0018**：本機 GitLab CE 能不能作為 D-02 的 sandbox 代替（`approval:gitlab_sandbox`）。
+1. **ADR-0018**：本機 GitLab CE 能不能作為 D-02 的 sandbox 代替（`approval:gitlab_sandbox`）。 → **2026-12-15 已核准**：先用本機 GitLab CE，之後改接公司 GitLab 時重跑 G4。
 2. **Q-S4-01**：S3 local 專案在 target race 後要不要也重新 review？
    - SPEC §5 表格字面上是要的。
    - 目前維持 ADR-0013 的「只重驗」，避免影響 S3 已收集的證據。
