@@ -32,6 +32,8 @@ test('G4-008 | 核准與 merge 確認', {
     expect(byOp.status, 'operator approval refused').toBe(403);
     expect(branchSha('main')).toBe(mainBefore);
 
+    // switch user with no app page open: a background poll racing the cleared cookie would log a 401 (seen in G4-010, f248ad17)
+    await page.goto('about:blank');
     await page.context().clearCookies();
     await webLogin(page, 'owner');
     await page.goto(taskPageUrl(seeded.projectId, t.id));

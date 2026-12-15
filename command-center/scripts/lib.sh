@@ -46,13 +46,20 @@ sync_gitlab_secrets() {
   local d="$STATE_DIR/secrets/gitlab/sandbox"
   mkdir -p "$d"; chmod 750 "$STATE_DIR/secrets" "$STATE_DIR/secrets/gitlab" "$d"
   (
+    set -e
     set -a; . "$STATE_DIR/gitlab.env"; set +a
     umask 027
-    printf '%s\n' "$CC_GITLAB_BROKER_TOKEN" > "$d/.token.tmp" && mv -f "$d/.token.tmp" "$d/token"
-    printf '%s\n' "$CC_GITLAB_WEBHOOK_TOKEN" > "$d/.webhook.tmp" && mv -f "$d/.webhook.tmp" "$d/webhook"
-    cp -f "$CC_GITLAB_CA_FILE" "$d/.ca.tmp" && mv -f "$d/.ca.tmp" "$d/ca.crt"
+    # dc() may run several times at once (C1-003 starts two schedulers): every writer uses its own temp file and an
+    # atomic rename, and an unchanged file is left alone, so readers never see a partial or missing secret.
+    put() {   # put <name>  (content on stdin)
+      local t; t="$(mktemp "$d/.$1.XXXXXX")"
+      cat > "$t"; chmod 640 "$t"
+      if cmp -s "$t" "$d/$1" && [ "$(stat -c %a "$d/$1")" = 640 ]; then rm -f "$t"; else mv -f "$t" "$d/$1"; fi
+    }
+    printf '%s\n' "$CC_GITLAB_BROKER_TOKEN" | put token
+    printf '%s\n' "$CC_GITLAB_WEBHOOK_TOKEN" | put webhook
+    put ca.crt < "$CC_GITLAB_CA_FILE"
   )
-  chmod 640 "$d/token" "$d/webhook" "$d/ca.crt"
 }
 dc() {
   if gitlab_overlay; then

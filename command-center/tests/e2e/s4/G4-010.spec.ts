@@ -43,6 +43,8 @@ test('G4-010 | 合併後 smoke 失敗', {
     await expect(page.getByTestId('git-release-blocked')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('git-revert'), 'no revert for an operator').toHaveCount(0);
     expect((await op.post(`/tasks/${t.id}/git/revert`, {})).status, 'operator revert refused').toBe(403);
+    // switch user with no app page open: a background poll racing the cleared cookie would log a 401 (seen in G4-010, f248ad17)
+    await page.goto('about:blank');
     await page.context().clearCookies();
     await webLogin(page, 'owner');
     await page.goto(taskPageUrl(seeded.projectId, t.id));
