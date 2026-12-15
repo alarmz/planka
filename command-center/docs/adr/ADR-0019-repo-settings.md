@@ -74,3 +74,26 @@ ACCEPTANCE／`acceptance-cases.json` 是凍結規格（72 個案例），registr
 
 ## 4. 不做
 - 網頁輸入 token／CA；GitLab 以外的 forge；自動在 GitLab 端建立 webhook 或保護規則（只檢查、提示）。
+
+## 5. 之後接公司正式 GitLab 的步驟
+
+1. 維運（伺服器上）
+   - 在 engine 主機建立 `$CC_SECRETS_DIR/gitlab/<名稱>/`（目錄 0750），放三個檔案，0640 或 0600，不可 world-readable，
+     engine container 要讀得到（擁有者／群組對應 engine 身分）：
+     - `token`：公司 GitLab 上 broker 帳號的 token（scope `api`、`write_repository`），該帳號要是目標 project 的 Maintainer。
+     - `ca.crt`：公司 GitLab 的 CA 憑證（engine 只信這個 CA，不會關掉 TLS 驗證）。
+     - `webhook`：一段隨機字串，等一下也要填到 GitLab 的 webhook secret token。
+   - 把公司 GitLab 主機名稱加進 engine 的 `CC_GITLAB_ALLOWED_HOSTS`，重啟 engine。
+2. GitLab 上（每個 project）
+   - `main` 設成受保護：只有 Maintainer 能推、禁止 force push。
+   - Webhook：URL `https://<Command Center>/api/v1/integrations/gitlab/webhook`、secret token = 上面的 `webhook` 檔內容、
+     只勾 Pipeline events。
+   - `main` 上要有 `.gitlab-ci.yml`。
+3. Command Center（`repo_admin` 帳號）
+   - Repo 設定 → 新增連線：名稱、GitLab 網址、Secret 名稱（= 步驟 1 的 `<名稱>`）。三個 secret 應顯示「已設定」。
+   - 加入 GitLab project（ID 與 group/project 路徑）→ 測試連線，8 項全部通過。
+4. 專案 Owner：專案的 Repository 頁選這個 GitLab project → 儲存（只能在開工前改）。
+5. 依 ADR-0018 §7，改接公司 GitLab 後要對它重跑 G4-001..010 的 sandbox 驗收（目前測試工具讀的是本機 sandbox 的
+   `gitlab.env`，屆時要再調整成讀公司環境）。
+
+`repo_admin` 角色授予：`scripts/engine-admin.sh grant --username <帳號> --role repo_admin`。
