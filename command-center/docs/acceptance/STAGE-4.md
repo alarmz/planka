@@ -47,6 +47,34 @@
   - gate 同時讀 `S4` 和 `S4-sandbox`。
 - 預設 `PROFILE=fake` 的選案結果不變。
 
+### 2.1 新 candidate `7f9c6698`（2026-12-15，取代 `daf648c8`）
+
+`daf648c8` 之後改了兩件事，所以 S3、S4 都在新 candidate 重跑（舊 run 保留不刪）：
+
+- `13423fbd` **Q-S4-01（owner 同意）**：本機 Git 專案 target race 後也重審重驗（`MERGE_PENDING → REVIEW_QUEUED`）。
+  RED：`tests/integration/test_q_s4_01_local_target_race.py` 在舊 engine 回 `VALIDATION_QUEUED`。
+- `7f9c6698` **reconcile 太慢（C1-004 會偶發 FAIL）**：1352 個 board 逐一讀＋每個 board 一個 transaction，一輪 50 秒，超過
+  30 秒的 live 窗口，Engine 正常卻顯示「資料可能過期」。改成 8 路並行讀 board、task 一次查；發現不一致時先重讀那張卡再動
+  （避免用舊快照把人剛拖的卡拉回去）。一輪約 12～17 秒。RED：`tests/unit/engine/test_reconcile_reads.py`。
+  13423fbd 那輪的 S3 e2e（run `d9a96963`）C1-004 就是這個原因 FAIL，證據保留。
+
+| Run | 結果 |
+|---|---|
+| S3 e2e `1d6c2ab3` | 28/28 PASS |
+| S3 terminal `f0c32c90` | 8 PASS，B0-004／F2-012 BLOCKED |
+| S3 contract `552dfce4`／negative `195ca5a5` | PASS／FAIL（預期） |
+| S4 e2e `77244e3a` | 28/28 PASS |
+| S4 terminal `231cf04b` | 8 PASS，B0-004／F2-012 BLOCKED |
+| S4 contract `03da2ef2`／negative `037ca150` | PASS／FAIL（預期） |
+| S4-sandbox e2e `995c69c4` | G4 8/8 PASS |
+| S4-sandbox terminal `121444be` | G4-005、G4-007 PASS |
+| 開發用整合測試 | ccs1 20/20、integration_s4 29/29 |
+
+- Gate S4 `gate-20261215T023246Z.json`：**BLOCKED**，failed 無、evidence_errors 無；`approval:gitlab_sandbox` pass。
+  剩下：B0-004／F2-012、review、contracts_freeze／independent_verifier／license／security_plan。
+- Gate S3 `gate-20261215T023234Z.json`：**BLOCKED**，同樣沒有 FAIL。另外 gate 把同一 candidate 的 S4 run 列成
+  「later than gate stage; ignored」的 blocked 項；這是既有 gate 規則（受保護的 gate 程式，我沒改），先跑 S3 gate 再跑 S4 run 就不會出現。
+
 ## 3. 案例對照
 | Case | 怎麼驗 | 重點證據 |
 |---|---|---|
