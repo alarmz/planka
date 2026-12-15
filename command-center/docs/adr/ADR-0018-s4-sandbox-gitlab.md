@@ -70,8 +70,10 @@ D-02（公司 sandbox 專案、公司 CA、token scope、tier、branch protectio
 - **target race 後重審重驗（G4-006）**：ACCEPTANCE 寫「新 candidate 重審重驗」，SPEC §5 表格要求 MERGE_PENDING 時
   「approvals、review、test、CI、evidence 對準同一 candidate」。舊 review 綁的是舊 candidate，所以 GitLab 專案 retarget 後改走
   `MERGE_PENDING → REVIEW_QUEUED`（狀態機新增這一條邊，`_ADR_0018`），再經 validation 才回 MERGE_PENDING。
-  - **S3 local 專案維持 ADR-0013 的 `MERGE_PENDING → VALIDATION_QUEUED`**，不動已收集的 S3 證據。依 SPEC 字面，local 也應重審；
-    是否一併改成重審，**待 owner 決定**（Q-S4-01）。
+  - **Q-S4-01（owner 2026-12-15 同意）**：S3 local 專案也改成 retarget 後 `MERGE_PENDING → REVIEW_QUEUED`，和 GitLab 一致
+    （取代 ADR-0013 的只重驗）。`MERGE_PENDING → VALIDATION_QUEUED` 這條邊保留在狀態機（SPEC 圖），只是 retarget 不再用。
+    測試：`tests/integration/test_q_s4_01_local_target_race.py`（RED：舊 engine 回 `VALIDATION_QUEUED`）。程式改了，
+    candidate SHA 跟著變，S1–S4 證據在新 candidate 重跑（SPEC §11）。
 - **merge 進行中不算 unrecorded**：worker 推上 main、還沒記錄的那幾秒，sweeper（每 2 秒）會看到「main 已含 candidate、task 仍
   MERGE_PENDING」，誤發 `merge_unrecorded`（這個 attention 原本是給 DB commit 遺失用的，E7）。現在 merge op 還在 pending
   時 sweeper 跳過。
@@ -90,4 +92,4 @@ D-02（公司 sandbox 專案、公司 CA、token scope、tier、branch protectio
 - Owner 核准本 ADR 暫代 D-02：先用本機 GitLab CE，之後再接公司正式 GitLab。
 - 紀錄在 `docs/acceptance/approvals.json` 的 `gitlab_sandbox`。
 - 改接公司 GitLab 時（D-02 定案），要換 CA／token／project，並重跑 G4-001..010 的 sandbox run。
-- Q-S4-01 仍待 owner 決定。
+- Q-S4-01：owner 同意 local 也重審（見 §6）。

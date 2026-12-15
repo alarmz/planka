@@ -210,7 +210,7 @@ def record_merge(conn: Conn, t: dict[str, Any], result: dict[str, Any], actor: s
 
 
 def retarget(conn: Conn, t: dict[str, Any], a: dict[str, Any], r: Path, current: str, actor: str, cid: str) -> tuple[int, dict[str, Any]]:
-    """main moved since validation: the old candidate is never merged. Build a new one and validate it again."""
+    """main moved since validation: the old candidate is never merged. Build a new one; review and validate it again."""
     conn.execute("update engine.approvals set decision = 'superseded', version = version + 1, decided_at = now(), approver = %s, "
                  "reason = 'target moved before the merge' where id = %s", [actor, a["id"]])
     try:
@@ -223,13 +223,11 @@ def retarget(conn: Conn, t: dict[str, Any], a: dict[str, Any], r: Path, current:
     conn.execute("""update engine.tasks set candidate_sha = %s, target_sha = %s, candidate_tree = %s, merge_approval_id = null where id = %s""",
                  [c["candidate_sha"], c["target_sha"], c["tree"], t["id"]])
     if is_gitlab(conn, t["project_id"]):
-        # ADR-0018 §6: the new candidate gets its own branch and pipeline, and is reviewed AND validated again (G4-006): the old
-        # review is bound to the old candidate (SPEC §5 table). Local (S3) projects keep ADR-0013's re-validation.
+        # ADR-0018 §6: the new candidate gets its own branch and pipeline (G4-006).
         gitlab_flow.enqueue_candidate(conn, t, None, t["candidate_head_sha"], c["candidate_sha"])
-        service.transition(conn, t, "REVIEW_QUEUED", actor, cid, f"target moved to {current[:12]}: new candidate must be reviewed and validated")
-        return 409, {"code": "target_moved", "message": "main moved: a new candidate was built and must be reviewed and validated again",
-                     "details": {"state": "REVIEW_QUEUED", "candidate_sha": c["candidate_sha"]}}
-    service.transition(conn, t, "VALIDATION_QUEUED", actor, cid, f"target moved to {current[:12]}: new candidate must be validated")
-    return 409, {"code": "target_moved", "message": "main moved: a new candidate was built and must be validated again",
-                 "details": {"state": "VALIDATION_QUEUED", "candidate_sha": c["candidate_sha"]}}
+    # ADR-0018 §6 / Q-S4-01 (owner 2026-12-15): local and GitLab projects alike review AND validate the new candidate again:
+    # the old review is bound to the old candidate (SPEC §5 table).
+    service.transition(conn, t, "REVIEW_QUEUED", actor, cid, f"target moved to {current[:12]}: new candidate must be reviewed and validated")
+    return 409, {"code": "target_moved", "message": "main moved: a new candidate was built and must be reviewed and validated again",
+                 "details": {"state": "REVIEW_QUEUED", "candidate_sha": c["candidate_sha"]}}
 
