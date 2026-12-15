@@ -1,6 +1,6 @@
 # ADR-0018：S4 sandbox GitLab（本機 GitLab CE，代替尚未定案的 D-02）
 
-狀態：Proposed（agent 草擬，待 owner 核准）｜日期：2026-12-14｜Stage：S4｜Workstream：W6
+狀態：Accepted（owner 2026-12-15 核准：「可以 先上線之後我在串公司正式板的gitlab」）｜日期：2026-12-14｜Stage：S4｜Workstream：W6
 依據：SPEC §6.2（Git broker、TLS、protected main、candidate、webhook）、§8（S4 不得以 local bare Git 代替 sandbox GitLab）、
 ADR-0008（candidate 策略）、ADR-0013 §1（local broker）；決策 D-02（公司 sandbox GitLab，open）。
 
@@ -84,3 +84,10 @@ D-02（公司 sandbox 專案、公司 CA、token scope、tier、branch protectio
 - **一個 GitLab 專案一個 mirror**：原本每個綁定的 CC 專案各有一個 mirror，worker 每輪逐一 fetch；試跑時 47 個專案讓每輪
   變成 40–90 秒，broker 動作（例如 review 留言）都在排隊。所有綁定都指向同一個設定的 GitLab 專案，mirror 裡的 ref 也都以
   task id 區分，所以改成共用 `gl-<GitLab project id>`，每輪只 fetch 一次。舊的逐專案 mirror 只有測試資料，留在原地不刪。
+
+## 7. Owner 核准（2026-12-15）
+
+- Owner 核准本 ADR 暫代 D-02：先用本機 GitLab CE，之後再接公司正式 GitLab。
+- 紀錄在 `docs/acceptance/approvals.json` 的 `gitlab_sandbox`。
+- 改接公司 GitLab 時（D-02 定案），要換 CA／token／project，並重跑 G4-001..010 的 sandbox run。
+- Q-S4-01 仍待 owner 決定。
