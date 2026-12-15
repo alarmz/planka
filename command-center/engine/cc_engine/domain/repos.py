@@ -117,6 +117,13 @@ def bound_targets(conn: Any) -> list[dict[str, Any]]:
     return rows
 
 
+def sandbox_target(conn: Any) -> str | None:
+    """The `sandbox` connection's first target (created by the Engine's env bootstrap); the admin CLI default."""
+    row = conn.execute("""select t.id from engine.repo_targets t join engine.repo_connections c on c.id = t.connection_id
+                          where c.name = 'sandbox' order by t.created_at, t.id limit 1""").fetchone()
+    return str(row["id"]) if row else None
+
+
 def bootstrap_from_env(conn: Any, env: dict[str, str] | None = None) -> str | None:
     """ADR-0019 §2.1: the S4 sandbox configured by env (scripts/gitlab-up.sh) becomes the `sandbox` connection + target, once.
     Its mirror key stays `gl-<project id>` so tasks in flight keep their refs. Unbound-target GitLab projects point at it."""

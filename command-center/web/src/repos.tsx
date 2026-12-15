@@ -169,10 +169,10 @@ export function RepoSettingsPage() {
       <article className="card">
         <h3>新增 GitLab 連線</h3>
         <form className="grid-form" data-testid="connection-add-form" onSubmit={create}>
-          <label>名稱（英文小寫、數字、-）<input name="name" required pattern="[a-z0-9][a-z0-9-]{0,39}" /></label>
+          <label>名稱（英文小寫、數字、-）<input name="name" required pattern="[a-z0-9][a-z0-9\-]{0,39}" /></label>
           <label>GitLab 網址（https）<input name="base_url" required placeholder="https://gitlab.example.com" /></label>
           <label>瀏覽器用網址（可空白）<input name="public_url" /></label>
-          <label>Secret 名稱<input name="secret_ref" required pattern="[a-z0-9][a-z0-9-]{0,39}" /></label>
+          <label>Secret 名稱<input name="secret_ref" required pattern="[a-z0-9][a-z0-9\-]{0,39}" /></label>
           <button type="submit">新增連線</button>
         </form>
         {data && <p className="muted small">伺服器允許的 GitLab 主機：{data.allowed_hosts.join('、')}</p>}

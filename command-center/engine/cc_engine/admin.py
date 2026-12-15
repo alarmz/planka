@@ -306,7 +306,7 @@ def cmd_repo_bind(a: argparse.Namespace) -> int:
     with tx(dsn()) as conn:
         target = a.target
         if a.kind == "gitlab" and not target:
-            target = repos.bootstrap_from_env(conn)
+            target = repos.bootstrap_from_env(conn) or repos.sandbox_target(conn)
             if target is None:
                 print("no repo target: pass --target or configure the sandbox GitLab", file=sys.stderr)
                 return 2
