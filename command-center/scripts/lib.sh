@@ -40,8 +40,24 @@ gitlab_overlay() {
   [ "$COMPOSE_FILE" = "$CC_ROOT/deploy/s1/compose.yml" ] && [ "$CC_STACK_NAME" = ccs1 ] && [ "$_lc" != trial ] \
     && [ -f "$STATE_DIR/gitlab.env" ] && docker network inspect ccs4-sandbox >/dev/null 2>&1
 }
+# ADR-0019 §2.2: the Engine reads GitLab secrets only from files. The sandbox's are written from gitlab.env into
+# secrets/gitlab/sandbox/ (dir 0750, files 0640; the Engine container joins the host user's group to read them).
+sync_gitlab_secrets() {
+  local d="$STATE_DIR/secrets/gitlab/sandbox"
+  mkdir -p "$d"; chmod 750 "$STATE_DIR/secrets" "$STATE_DIR/secrets/gitlab" "$d"
+  (
+    set -a; . "$STATE_DIR/gitlab.env"; set +a
+    umask 027
+    printf '%s\n' "$CC_GITLAB_BROKER_TOKEN" > "$d/.token.tmp" && mv -f "$d/.token.tmp" "$d/token"
+    printf '%s\n' "$CC_GITLAB_WEBHOOK_TOKEN" > "$d/.webhook.tmp" && mv -f "$d/.webhook.tmp" "$d/webhook"
+    cp -f "$CC_GITLAB_CA_FILE" "$d/.ca.tmp" && mv -f "$d/.ca.tmp" "$d/ca.crt"
+  )
+  chmod 640 "$d/token" "$d/webhook" "$d/ca.crt"
+}
 dc() {
   if gitlab_overlay; then
+    sync_gitlab_secrets
+    CC_SECRETS_HOST_DIR="$STATE_DIR/secrets" CC_HOST_GID="$(id -g)" \
     docker compose -f "$COMPOSE_FILE" -f "$CC_ROOT/deploy/s4/engine-gitlab.yml" --env-file "$ENV_FILE" --env-file "$STATE_DIR/gitlab.env" "$@"
   else
     docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Planka AI Command Center Engine API
-  version: 1.0.0-draft.9
+  version: 1.0.0-draft.10
   description: |
     Engine API v1 (SPEC §4.1). DRAFT pending owner freeze (ADR-0007). This is the Engine API, not Planka's.
     draft.4 (ADR-0011, S2): /attentions, /attentions/{id}/ack, /attempts/{id}/recovery-report; heartbeat/events answer
@@ -21,6 +21,10 @@ info:
     /tasks/{id}/git/revert (owner, 202: controlled revert after a failed post-merge smoke); /integrations/gitlab/webhook
     implemented (X-Gitlab-Token, X-Gitlab-Event-UUID dedup); decideApproval answers 202 when a GitLab merge is queued for the
     broker, 409 ci_not_passed (exact candidate pipeline not successful) / merge_in_progress; Project repo_binding gitlab.
+    draft.10 (ADR-0019, additive): /me (global roles); Repo 設定 — /repo-settings, /repo-connections, /repo-connections/{id},
+    /repo-connections/{id}/targets, /repo-targets, /repo-targets/{id}/check (repo_admin; secrets are server files, reported
+    present/missing/bad_mode only); /projects/{id}/repository GET (viewer) / PUT (owner; 409 target_not_checked / binding_locked).
+    The GitLab webhook token selects its connection; several GitLab projects per Engine.
     All state changes go through the domain transition service. Errors use error.schema.json.
 servers:
   - url: /api/v1
@@ -37,6 +41,7 @@ tags:
   - { name: tests }
   - { name: events }
   - { name: health }
+  - { name: repos }
 paths:
   /auth/login:
     post: { tags: [health], operationId: login, security: [],
@@ -193,6 +198,39 @@ paths:
     post: { tags: [integrations], operationId: gitlabWebhook, security: [{ gitlabToken: [] }],
       requestBody: { required: true, content: { application/json: { schema: { type: object } } } },
       responses: { '202': { description: accepted or duplicate }, '401': { $ref: '#/components/responses/Error' } } }
+  /me:
+    get: { tags: [repos], operationId: getMe,
+      responses: { '200': { description: "the session user and global roles", content: { application/json: { schema: { type: object, required: [username, roles, owns_projects], properties: { username: { type: string }, roles: { type: array, items: { enum: [fleet_admin, repo_admin] } }, owns_projects: { type: boolean } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /repo-settings:
+    get: { tags: [repos], operationId: getRepoSettings, description: "ADR-0019: repo_admin only. Secret files are reported present/missing/bad_mode, never their content.",
+      responses: { '200': { description: connections with their targets, content: { application/json: { schema: { type: object, required: [connections, allowed_hosts], properties: { connections: { type: array, items: { $ref: '#/components/schemas/RepoConnection' } }, allowed_hosts: { type: array, items: { type: string } } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /repo-connections:
+    post: { tags: [repos], operationId: createRepoConnection,
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name, base_url, secret_ref], additionalProperties: false, properties: { name: { type: string, pattern: '^[a-z0-9][a-z0-9-]{0,39}$' }, base_url: { type: string }, public_url: { type: ['string', 'null'] }, secret_ref: { type: string, pattern: '^[a-z0-9][a-z0-9-]{0,39}$' } } } } } },
+      responses: { '201': { description: created, content: { application/json: { schema: { $ref: '#/components/schemas/RepoConnection' } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /repo-connections/{connectionId}:
+    patch: { tags: [repos], operationId: updateRepoConnection, parameters: [{ name: connectionId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }],
+      description: "Changing a connection voids the last check of every target of it.",
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [expected_version], additionalProperties: false, properties: { expected_version: { type: integer }, base_url: { type: string }, public_url: { type: ['string', 'null'] }, secret_ref: { type: string } } } } } },
+      responses: { '200': { description: updated, content: { application/json: { schema: { $ref: '#/components/schemas/RepoConnection' } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /repo-connections/{connectionId}/targets:
+    post: { tags: [repos], operationId: createRepoTarget, parameters: [{ name: connectionId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }],
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [gitlab_project_id, project_path], additionalProperties: false, properties: { gitlab_project_id: { type: integer, minimum: 1 }, project_path: { type: string } } } } } },
+      responses: { '201': { description: created, content: { application/json: { schema: { $ref: '#/components/schemas/RepoTarget' } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /repo-targets:
+    get: { tags: [repos], operationId: listRepoTargets, description: "binding choices; project owners and repo_admin only",
+      responses: { '200': { description: targets, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { type: object } } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /repo-targets/{targetId}/check:
+    post: { tags: [repos], operationId: checkRepoTarget, parameters: [{ name: targetId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }],
+      description: "測試連線: read-only checks (secrets, tls, token, project, permission, main_protected, webhook, ci); the result is stored as the target's last_check.",
+      responses: { '200': { description: check result, content: { application/json: { schema: { $ref: '#/components/schemas/RepoCheck' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /projects/{projectId}/repository:
+    get: { tags: [repos], operationId: getProjectRepository, parameters: [{ name: projectId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }],
+      responses: { '200': { description: binding, content: { application/json: { schema: { $ref: '#/components/schemas/ProjectRepository' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+    put: { tags: [repos], operationId: bindProjectRepository, parameters: [{ name: projectId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }],
+      description: "Project Owner only. 409 target_not_checked (the target's last check did not pass) / binding_locked (the project already has work).",
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [kind], additionalProperties: false, properties: { kind: { enum: [local, gitlab, null] }, target_id: { type: ['string', 'null'] } } } } } },
+      responses: { '200': { description: binding, content: { application/json: { schema: { $ref: '#/components/schemas/ProjectRepository' } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
   /test-cases:
     get: { tags: [tests], operationId: listTestCases,
       responses: { '200': { description: registry entries, content: { application/json: { schema: { $ref: '../schemas/test-registry.schema.json' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
@@ -316,6 +354,11 @@ components:
     Claim: { type: object, required: [attempt_id, epoch, fencing_token, expires_at, envelope], properties: { attempt_id: { $ref: '#/components/schemas/Uuid' }, epoch: { type: integer }, fencing_token: { type: string }, expires_at: { type: string, format: date-time }, envelope: { $ref: '../schemas/runner-envelope.schema.json' } } }
     Finish: { type: object, required: [epoch, fencing_token, exit_code, head_sha], additionalProperties: false, properties: { epoch: { type: integer }, fencing_token: { type: string }, exit_code: { type: integer }, head_sha: { type: ['string', 'null'] }, failure_class: { type: ['string', 'null'] }, tree_clear: { description: "runner confirmed nothing of the provider process group is left", type: ['boolean', 'null'] }, verdict: { description: "review/validation stage verdict (ADR-0012 §5)", enum: [accept, changes_requested, pass, fail, null] }, findings: { type: array, maxItems: 50, items: { type: object } }, bundle_b64: { description: "dev: commits base..head as a git bundle (ADR-0013 §1)", type: string }, bundle_sha256: { $ref: '#/components/schemas/Digest' }, candidate_sha: { description: "review/validation: commit the stage checked", type: ['string', 'null'] }, workspace_untouched: { type: boolean }, evidence_refs: { description: "draft.9 (ADR-0018 §5): evidence a review/validation verdict cites", type: array, maxItems: 20, items: { type: string, maxLength: 200 } } } }
     Attempt: { type: object, required: [id, task_id, stage_kind, seq, state], properties: { id: { $ref: '#/components/schemas/Uuid' }, task_id: { $ref: '#/components/schemas/Uuid' }, stage_kind: { enum: [dev, review, validation, spec_discussion] }, seq: { type: integer, minimum: 1 }, agent_id: { type: ['string', 'null'] }, lease_epoch: { type: ['integer', 'null'] }, state: { enum: [queued, leased, running, succeeded, failed, canceled, recovery_pending] }, lease_active: { type: boolean }, exit_code: { type: ['integer', 'null'] }, failure_class: { type: ['string', 'null'] }, started_at: { type: ['string', 'null'] }, finished_at: { type: ['string', 'null'] } } }
+    SecretStatus: { enum: [present, missing, bad_mode] }
+    RepoCheck: { type: object, required: [ok, checks, checked_at], properties: { ok: { type: boolean }, checked_at: { type: string, format: date-time }, checks: { type: array, items: { type: object, required: [name, status, detail], properties: { name: { enum: [secrets, tls, token, project, permission, main_protected, webhook, ci] }, status: { enum: [pass, fail, skipped] }, detail: { type: string } } } } } }
+    RepoTarget: { type: object, required: [id, connection_id, gitlab_project_id, project_path, check_ok, version], properties: { id: { $ref: '#/components/schemas/Uuid' }, connection_id: { $ref: '#/components/schemas/Uuid' }, gitlab_project_id: { type: integer }, project_path: { type: string }, last_check: { oneOf: [{ $ref: '#/components/schemas/RepoCheck' }, { type: 'null' }] }, check_ok: { type: boolean }, version: { type: integer }, bound_projects: { type: integer } } }
+    RepoConnection: { type: object, required: [id, name, base_url, secret_ref, secrets, version, targets], properties: { id: { $ref: '#/components/schemas/Uuid' }, name: { type: string }, base_url: { type: string }, public_url: { type: ['string', 'null'] }, secret_ref: { type: string }, secrets: { type: object, required: [token, ca, webhook], properties: { token: { $ref: '#/components/schemas/SecretStatus' }, ca: { $ref: '#/components/schemas/SecretStatus' }, webhook: { $ref: '#/components/schemas/SecretStatus' } } }, version: { type: integer }, created_by: { type: string }, created_at: { type: ['string', 'null'] }, targets: { type: array, items: { $ref: '#/components/schemas/RepoTarget' } } } }
+    ProjectRepository: { type: object, required: [project_id, repo_binding, locked, can_change, target], properties: { project_id: { $ref: '#/components/schemas/Uuid' }, repo_binding: { enum: [local, gitlab, null] }, locked: { type: boolean }, can_change: { type: boolean }, target: { oneOf: [{ type: 'null' }, { type: object, required: [id, connection_name, project_path, gitlab_project_id, check_ok], properties: { id: { $ref: '#/components/schemas/Uuid' }, connection_name: { type: string }, project_path: { type: string }, gitlab_project_id: { type: integer }, check_ok: { type: boolean }, web_url: { type: ['string', 'null'] } } }] } } }
     SyncStatus: { type: object, required: [state, last_reconciled_at], properties: { state: { enum: [live, stale, offline] }, last_reconciled_at: { type: ['string', 'null'], format: date-time }, lag_seconds: { type: ['number', 'null'] } } }
     TestRunRequest: { type: object, required: [case_ids, commit_sha, env], additionalProperties: false, description: "whitelisted case IDs only; no shell", properties: { case_ids: { type: array, items: { type: string, pattern: '^[A-Z][0-9]-[0-9]{3}$' }, minItems: 1 }, commit_sha: { $ref: '#/components/schemas/Sha' }, env: { enum: [fake, sandbox, live] } } }
     TestRun: { type: object, required: [run_id, status, commit_sha], properties: { run_id: { $ref: '#/components/schemas/Uuid' }, case_ids: { type: array, items: { type: string } }, status: { $ref: '../schemas/common.schema.json#/$defs/testStatus' }, commit_sha: { $ref: '#/components/schemas/Sha' }, candidate_sha: { type: ['string', 'null'] }, retry_index: { type: integer } } }

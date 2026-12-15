@@ -48,7 +48,7 @@ def is_gitlab(conn: Conn, project_id: Any) -> bool:
 def repo(project_id: Any, conn: Conn | None = None) -> Path:
     """The broker's repository of the project: its own bare repo (local) or its mirror of GitLab (ADR-0018 §4)."""
     if conn is not None and is_gitlab(conn, project_id):
-        return gitlab_flow.mirror(git_root(), project_id)
+        return gitlab_flow.mirror(git_root(), conn, project_id)
     return git_local.ensure_repo(git_root(), str(project_id))
 
 
@@ -69,7 +69,7 @@ def pin_attempt(conn: Conn, att: dict[str, Any], t: dict[str, Any]) -> dict[str,
 def envelope_fields(conn: Conn, att: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:
     if not bound(conn, t["project_id"]):
         return {"allowed_repo": NO_REPO}
-    where = f"gitlab/{gitlab_flow.config().project_path}" if is_gitlab(conn, t["project_id"]) else f"local/{t['project_id']}"
+    where = f"gitlab/{gitlab_flow.target(conn, t['project_id'])['project_path']}" if is_gitlab(conn, t["project_id"]) else f"local/{t['project_id']}"
     f: dict[str, Any] = {"allowed_repo": where, "base_sha": att.get("base_sha")}
     if att["stage_kind"] != "dev":
         f["candidate_sha"] = att.get("candidate_sha")

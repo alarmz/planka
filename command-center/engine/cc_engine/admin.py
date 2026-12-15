@@ -207,17 +207,17 @@ def cmd_agent_state(a: argparse.Namespace) -> int:
 
 
 def cmd_grant(a: argparse.Namespace) -> int:
-    if a.role == "fleet_admin":  # global role (ADR-0011 §4): no project
+    if a.role in ("fleet_admin", "repo_admin"):  # global roles (ADR-0011 §4, ADR-0019 §2.3): no project
         if a.project_id:
-            print("fleet_admin is global: omit --project-id", file=sys.stderr)
+            print(f"{a.role} is global: omit --project-id", file=sys.stderr)
             return 2
         with tx(dsn()) as conn:
             u = conn.execute("select id from engine.users where username = %s", [a.username]).fetchone()
             if not u:
                 print("unknown user", file=sys.stderr)
                 return 2
-            conn.execute("insert into engine.user_roles (user_id, role) values (%s, 'fleet_admin') on conflict do nothing", [u["id"]])
-            service.audit(conn, "admin", "role.grant", f"user:{a.username}", "fleet_admin", None)
+            conn.execute("insert into engine.user_roles (user_id, role) values (%s, %s) on conflict do nothing", [u["id"], a.role])
+            service.audit(conn, "admin", "role.grant", f"user:{a.username}", a.role, None)
         return out({"granted": True})
     if not a.project_id:
         print("--project-id is required for project roles", file=sys.stderr)
@@ -297,24 +297,25 @@ def cmd_project_limit(a: argparse.Namespace) -> int:
 
 
 def cmd_repo_bind(a: argparse.Namespace) -> int:
-    """ADR-0013 §1 / ADR-0018 §4: bind the project to its repository: `local` (the Engine's own bare repo) or `gitlab` (the
-    sandbox GitLab project; the Engine's gitlab worker creates its mirror). Only while no task of the project has started:
-    a binding never changes under running work."""
-    kind = a.kind
+    """ADR-0013 §1 / ADR-0018 §4 / ADR-0019: bind the project to `local` (the Engine's own bare repo) or `gitlab` (a repo target;
+    the Engine's gitlab worker creates its mirror). Only while no task of the project has started. `--target` names the repo
+    target (id); without it the env-bootstrapped `sandbox` target is used."""
+    from cc_engine.domain import repos
+    from cc_engine.domain.errors import ApiError
+
     with tx(dsn()) as conn:
-        p = conn.execute("select id, repo_binding from engine.projects where id = %s for update", [a.project_id]).fetchone()
-        if p is None:
-            print("unknown project", file=sys.stderr)
-            return 2
-        if p["repo_binding"] != kind:
-            busy = conn.execute("""select 1 from engine.attempts x join engine.tasks t on t.id = x.task_id where t.project_id = %s limit 1""",
-                                [a.project_id]).fetchone()
-            if busy:
-                print("project already has attempts: bind a repository before any work starts", file=sys.stderr)
+        target = a.target
+        if a.kind == "gitlab" and not target:
+            target = repos.bootstrap_from_env(conn) or repos.sandbox_target(conn)
+            if target is None:
+                print("no repo target: pass --target or configure the sandbox GitLab", file=sys.stderr)
                 return 2
-            conn.execute("update engine.projects set repo_binding = %s where id = %s", [kind, a.project_id])
-            service.audit(conn, "admin", "project.repo_bind", f"project:{a.project_id}", kind, None)
-    return out({"project_id": a.project_id, "repo_binding": kind})
+        try:
+            res = repos.bind(conn, a.project_id, a.kind, target, "admin", None, require_check=False)
+        except ApiError as e:
+            print(e.message, file=sys.stderr)
+            return 2
+    return out(res)
 
 
 def cmd_import_run(a: argparse.Namespace) -> int:
@@ -426,7 +427,7 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("grant")
     s.add_argument("--username", required=True)
     s.add_argument("--project-id")
-    s.add_argument("--role", required=True, choices=("owner", "operator", "viewer", "fleet_admin"))
+    s.add_argument("--role", required=True, choices=("owner", "operator", "viewer", "fleet_admin", "repo_admin"))
     s.set_defaults(fn=cmd_grant)
     s = sub.add_parser("revoke")
     s.add_argument("--username", required=True)
@@ -445,7 +446,8 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_project_limit)
     s = sub.add_parser("repo-bind")
     s.add_argument("--project-id", required=True)
-    s.add_argument("--kind", choices=["local", "gitlab"], default="local")   # ADR-0018: gitlab = the sandbox GitLab project
+    s.add_argument("--kind", choices=["local", "gitlab"], default="local")   # ADR-0018: gitlab = a GitLab repo target
+    s.add_argument("--target")   # ADR-0019: repo target id (default: the env-bootstrapped sandbox target)
     s.set_defaults(fn=cmd_repo_bind)
     s = sub.add_parser("import-run")
     s.add_argument("--run-dir", required=True)

@@ -6,9 +6,7 @@ pipeline poll) runs in the `gitlab` worker loop with NO database lock held; its 
 from __future__ import annotations
 
 import logging
-import os
 import re
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +14,7 @@ from psycopg.types.json import Jsonb
 
 from cc_engine.adapters import git_gitlab, git_local
 from cc_engine.db.conn import Conn, must, tx
-from cc_engine.domain import fleet, service
+from cc_engine.domain import fleet, repos, service
 from cc_engine.domain.errors import conflict
 
 log = logging.getLogger("cc_engine.gitlab")
@@ -26,29 +24,23 @@ _RANK = {"created": 0, "waiting_for_resource": 1, "preparing": 1, "pending": 2, 
 ACTOR = "git-broker"
 
 
-@lru_cache(maxsize=1)
-def config() -> git_gitlab.GitLabConfig:
-    return git_gitlab.GitLabConfig.from_env(dict(os.environ))
+def client_for(cfg: git_gitlab.GitLabConfig) -> git_gitlab.GitLabClient:
+    return git_gitlab.GitLabClient(cfg)
 
 
-def configured() -> bool:
-    return bool(os.environ.get("CC_GITLAB_INTERNAL_URL") and os.environ.get("CC_GITLAB_BROKER_TOKEN"))
+def target(conn: Conn, project_id: Any) -> dict[str, Any]:
+    row = repos.target_of_project(conn, project_id)
+    if row is None:
+        raise conflict("repo_not_ready", "the project is bound to GitLab but to no repo target (Repo 設定)")
+    return row
 
 
-def client() -> git_gitlab.GitLabClient:
-    return git_gitlab.GitLabClient(config())
-
-
-def mirror_key(project_id: Any) -> str:
-    """ADR-0018 §6: every bound project mirrors the one configured GitLab project, so they share its mirror (one fetch per
-    worker round). Refs inside are task-scoped (refs/cc/...<task id>...), so projects never collide."""
-    return f"gl-{config().project_id}"
-
-
-def mirror(root: Path, project_id: Any) -> Path:
-    r = git_local.repo_path(root, mirror_key(project_id))
+def mirror(root: Path, conn: Conn, project_id: Any) -> Path:
+    """ADR-0018 §6 / ADR-0019 §2.5: every project bound to one repo target shares that target's mirror (one fetch per worker
+    round). Refs inside are task-scoped (refs/cc/...<task id>...), so projects never collide."""
+    r = git_local.repo_path(root, str(target(conn, project_id)["mirror_key"]))
     if not (r / "HEAD").is_file():
-        raise conflict("repo_not_ready", "the GitLab mirror of this project is not initialised yet (engine-admin repo-bind --kind gitlab)")
+        raise conflict("repo_not_ready", "the GitLab mirror of this project is not initialised yet")
     return r
 
 
@@ -207,7 +199,8 @@ def ci_gate(conn: Conn, task_id: Any) -> None:
     service.transition(conn, t, "NEEDS_ATTENTION", ACTOR, None, "candidate pipeline failed")
 
 
-def webhook(conn: Conn, event_uuid: str | None, body: dict[str, Any]) -> dict[str, Any]:
+def webhook(conn: Conn, event_uuid: str | None, body: dict[str, Any], connection_id: Any) -> dict[str, Any]:
+    """`connection_id`: the connection whose webhook secret the request carried (ADR-0019 §2.5)."""
     if event_uuid:
         seen = conn.execute("insert into engine.gitlab_events (event_uuid, kind) values (%s,%s) on conflict do nothing returning event_uuid",
                             [event_uuid[:100], str(body.get("object_kind"))[:40]]).fetchone()
@@ -217,9 +210,13 @@ def webhook(conn: Conn, event_uuid: str | None, body: dict[str, Any]) -> dict[st
         return {"accepted": False, "reason": "ignored"}
     attrs = body.get("object_attributes") or {}
     ref, sha, status, pid = str(attrs.get("ref") or ""), str(attrs.get("sha") or ""), str(attrs.get("status") or ""), attrs.get("id")
-    if not isinstance(pid, int) or (body.get("project") or {}).get("id") != config().project_id:
+    gl_project = (body.get("project") or {}).get("id")
+    tg = conn.execute("select id from engine.repo_targets where connection_id = %s and gitlab_project_id = %s",
+                      [connection_id, gl_project]).fetchone() if isinstance(gl_project, int) else None
+    if not isinstance(pid, int) or tg is None:
         return {"accepted": False, "reason": "ignored"}
-    t = conn.execute("select id from engine.tasks where candidate_ref = %s and candidate_sha = %s", [ref, sha]).fetchone()
+    t = conn.execute("""select t.id from engine.tasks t join engine.projects p on p.id = t.project_id
+                        where p.repo_target_id = %s and t.candidate_ref = %s and t.candidate_sha = %s""", [tg["id"], ref, sha]).fetchone()
     if t is None:   # a pipeline of an older candidate of the task (or none of ours): never applied to the current one
         return {"accepted": False, "reason": "not_current_candidate"}
     changed = record_pipeline(conn, t["id"], sha, ref, pid, status, "webhook", None)
@@ -228,18 +225,20 @@ def webhook(conn: Conn, event_uuid: str | None, body: dict[str, Any]) -> dict[st
 
 # -- worker (network outside transactions) ---------------------------------------------------------------------------------
 def work(dsn: str, root: Path) -> None:
-    if not configured():
-        return
     sync_mirrors(dsn, root)
     run_ops(dsn, root)
     poll_ci(dsn)
 
 
 def sync_mirrors(dsn: str, root: Path) -> None:
+    """One fetch per bound repo target. A target with a missing secret or an unreachable server never stops the others."""
     with tx(dsn) as conn:
-        bound = conn.execute("select id from engine.projects where repo_binding = 'gitlab' limit 1").fetchall()
-    if bound:
-        git_gitlab.ensure_mirror(root, mirror_key(bound[0]["id"]), config())
+        targets = repos.bound_targets(conn)
+    for row in targets:
+        try:
+            git_gitlab.ensure_mirror(root, str(row["mirror_key"]), repos.config_for_row(row))
+        except (repos.SecretUnavailable, ValueError, git_local.GitError) as e:
+            log.warning("mirror %s not synced: %s", row["mirror_key"], type(e).__name__)
 
 
 def _claim(dsn: str, limit: int = 20) -> list[dict[str, Any]]:
@@ -296,12 +295,18 @@ def _fail(dsn: str, op: dict[str, Any], err: str) -> None:
 
 
 def _execute(dsn: str, root: Path, op: dict[str, Any]) -> dict[str, Any] | None:
-    cfg, p = config(), op["payload"]
-    r = mirror(root, op["project_id"])
+    p = op["payload"]
+    with tx(dsn) as conn:
+        row = target(conn, op["project_id"])
+        r = mirror(root, conn, op["project_id"])
+    try:
+        cfg = repos.config_for_row(row)
+    except repos.SecretUnavailable as e:   # an operator fixes the file; the op waits (same key), never runs with other credentials
+        raise git_gitlab.Unavailable(str(e)) from None
     if op["kind"] in ("push_agent", "push_candidate"):
         return {"sha": git_gitlab.push(r, cfg, p["sha"], p["ref"])}
     if op["kind"] == "ensure_mr":
-        mr, how = client().ensure_mr(p["source"], "main", p["title"], op_key=op["op_key"], body=p.get("body", ""))
+        mr, how = client_for(cfg).ensure_mr(p["source"], "main", p["title"], op_key=op["op_key"], body=p.get("body", ""))
         with tx(dsn) as conn:
             conn.execute("update engine.tasks set mr_iid = %s where id = %s", [mr["iid"], op["task_id"]])
             service.audit(conn, ACTOR, "git.mr", f"task:{op['task_id']}", f"!{mr['iid']} {how}", None)
@@ -310,11 +315,11 @@ def _execute(dsn: str, root: Path, op: dict[str, Any]) -> dict[str, Any] | None:
         iid = p.get("mr_iid")
         if iid is None:
             with tx(dsn) as conn:
-                row = conn.execute("select mr_iid from engine.tasks where id = %s", [op["task_id"]]).fetchone()
-            iid = row["mr_iid"] if row else None
+                mr_row = conn.execute("select mr_iid from engine.tasks where id = %s", [op["task_id"]]).fetchone()
+            iid = mr_row["mr_iid"] if mr_row else None
         if iid is None:
             raise git_gitlab.Unavailable("the task has no MR yet")
-        return {"id": client().add_note(int(iid), p["body"])["id"], "mr_iid": iid}
+        return {"id": client_for(cfg).add_note(int(iid), p["body"])["id"], "mr_iid": iid}
     if op["kind"] == "merge":
         return _merge(dsn, r, cfg, op)
     if op["kind"] == "revert":
@@ -370,14 +375,26 @@ def _revert(dsn: str, r: Path, cfg: git_gitlab.GitLabConfig, op: dict[str, Any])
 def poll_ci(dsn: str) -> None:
     """Reconcile (G4-009): a lost webhook is recovered by polling the current candidate's latest pipeline."""
     with tx(dsn) as conn:
-        rows = conn.execute("""select t.id, t.candidate_sha, t.candidate_ref from engine.tasks t join engine.projects p on p.id = t.project_id
+        rows = conn.execute("""select t.id, t.candidate_sha, t.candidate_ref, p.id as project_id from engine.tasks t
+                               join engine.projects p on p.id = t.project_id
                                left join engine.ci_pipelines c on c.task_id = t.id and c.candidate_sha = t.candidate_sha
                                where p.repo_binding = 'gitlab' and t.candidate_ref is not null and t.state = any(%s)
                                and (c.status is null or c.status not in ('success', 'failed', 'canceled', 'skipped'))""", [list(ACTIVE)]).fetchall()
-    if not rows:
-        return
-    cl = client()
+        targets = {str(r["project_id"]): repos.target_of_project(conn, r["project_id"]) for r in rows}
+    clients: dict[str, git_gitlab.GitLabClient | None] = {}
     for row in rows:
+        tg = targets.get(str(row["project_id"]))
+        if tg is None:
+            continue
+        key = str(tg["id"])
+        if key not in clients:
+            try:
+                clients[key] = client_for(repos.config_for_row(tg))
+            except (repos.SecretUnavailable, ValueError):
+                clients[key] = None
+        cl = clients[key]
+        if cl is None:
+            continue
         pl = cl.latest_pipeline(row["candidate_ref"], row["candidate_sha"])
         if pl is None:
             continue

@@ -61,6 +61,10 @@ export function put<T>(path: string, body: unknown): Promise<T> {
   return api<T>(path, { method: 'PUT', body: JSON.stringify(body), headers: { 'Idempotency-Key': `web-${crypto.randomUUID()}` } });
 }
 
+export function patch<T>(path: string, body: unknown): Promise<T> {
+  return api<T>(path, { method: 'PATCH', body: JSON.stringify(body) });
+}
+
 /** Raw-body upload (ADR-0012 §8): the server decides the type from the bytes; the name is display-only. */
 export async function uploadFile<T>(projectId: string, file: File): Promise<T> {
   let res: Response;

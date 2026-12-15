@@ -183,7 +183,8 @@ export function Overview({ go }: { go: (p: string) => void }) {
                   <td>{fmt(p.last_updated)}</td>
                   <td>
                     <Link to={`/projects/${p.id}/graph`} go={go} testid="open-graph">依賴圖</Link>{' · '}
-                    <Link to={`/projects/${p.id}/specs`} go={go}>規格</Link>
+                    <Link to={`/projects/${p.id}/specs`} go={go}>規格</Link>{' · '}
+                    <Link to={`/projects/${p.id}/repository`} go={go} testid="open-repository">Repository</Link>
                   </td>
                 </tr>
               );

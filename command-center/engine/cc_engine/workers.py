@@ -10,7 +10,7 @@ from collections.abc import Callable
 from cc_engine.adapters.planka.sync import PlankaSync
 from cc_engine.config import Settings
 from cc_engine.db.conn import tx
-from cc_engine.domain import events, gitflow, gitlab_flow, runner_gateway
+from cc_engine.domain import events, gitflow, gitlab_flow, repos, runner_gateway
 from cc_engine.scheduler import claim
 
 log = logging.getLogger("cc_engine.workers")
@@ -36,6 +36,8 @@ def start(settings: Settings, sync: PlankaSync) -> threading.Event:
     # ADR-0011 §2: the injected clock exists only where the stack says so; production starts with it switched off.
     with tx(settings.db_dsn) as conn:
         conn.execute("update engine.test_clock set enabled = %s where id = 1", [settings.test_clock])
+    with tx(settings.db_dsn) as conn:   # ADR-0019 §2.1: the env-configured sandbox GitLab becomes the `sandbox` repo connection
+        repos.bootstrap_from_env(conn)
 
     def sweep() -> None:  # separate transactions: one failing step never blocks the others
         with tx(settings.db_dsn) as conn:

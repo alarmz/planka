@@ -51,16 +51,24 @@ unless group
   raise "group not created" unless group&.persisted?
 end
 
-project = Project.find_by_full_path('cc-sandbox/app')
-unless project
-  project = Projects::CreateService.new(root, name: 'app', path: 'app', namespace_id: group.id,
-                                        visibility_level: Gitlab::VisibilityLevel::PRIVATE,
-                                        initialize_with_readme: false).execute
-  raise "project not created: #{project.errors.full_messages.join(', ')}" unless project.persisted?
+# cc-sandbox/app is the S4 project; cc-sandbox/app2 is a second GitLab project (ADR-0019: several repo targets per Engine).
+def sandbox_project(root, group, broker, reviewer, path)
+  project = Project.find_by_full_path("cc-sandbox/#{path}")
+  unless project
+    project = Projects::CreateService.new(root, name: path, path: path, namespace_id: group.id,
+                                          visibility_level: Gitlab::VisibilityLevel::PRIVATE,
+                                          initialize_with_readme: false).execute
+    raise "project not created: #{project.errors.full_messages.join(', ')}" unless project.persisted?
+  end
+  project.add_member(broker, :maintainer)
+  project.add_member(reviewer, :reporter)
+  project.update!(only_allow_merge_if_pipeline_succeeds: true, remove_source_branch_after_merge: false)
+  project
 end
-project.add_member(broker, :maintainer)
-project.add_member(reviewer, :reporter)
-project.update!(only_allow_merge_if_pipeline_succeeds: true, remove_source_branch_after_merge: false)
+
+project = sandbox_project(root, group, broker, reviewer, 'app')
+project2 = sandbox_project(root, group, broker, reviewer, 'app2')
 
 puts "CC_GITLAB_PROJECT_ID=#{project.id}"
+puts "CC_GITLAB_PROJECT2_ID=#{project2.id}"
 out.each { |l| puts l }

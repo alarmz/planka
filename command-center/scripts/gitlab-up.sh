@@ -54,33 +54,37 @@ grep -q '^CC_GITLAB_BROKER_TOKEN=' "$ENV_FILE" || want+=(broker)
 "${COMPOSE[@]}" cp "$CC_ROOT/scripts/gitlab-bootstrap.rb" gitlab:/tmp/cc-bootstrap.rb >/dev/null
 out="$("${COMPOSE[@]}" exec -T -e CC_WANT="$(IFS=,; echo "${want[*]:-}")" gitlab gitlab-rails runner /tmp/cc-bootstrap.rb)"
 "${COMPOSE[@]}" exec -T gitlab rm -f /tmp/cc-bootstrap.rb
-for k in CC_GITLAB_ROOT_TOKEN CC_GITLAB_BROKER_TOKEN CC_GITLAB_PROJECT_ID; do
+for k in CC_GITLAB_ROOT_TOKEN CC_GITLAB_BROKER_TOKEN CC_GITLAB_PROJECT_ID CC_GITLAB_PROJECT2_ID; do
   line="$(grep "^$k=" <<<"$out" || true)"
   [ -n "$line" ] || continue
   sed -i "/^$k=/d" "$ENV_FILE"; echo "$line" >> "$ENV_FILE"
 done
 set -a; . "$ENV_FILE"; set +a
-P="$CC_GITLAB_PROJECT_ID"
 
-# 4. Seed main (root, via the commits API: no git client config involved): create it, or bring seed files that differ up to
-#    date with one new commit (never a rewrite), then protect it
-has_main=0; api GET "/projects/$P/repository/branches/main" >/dev/null 2>&1 && has_main=1
-actions="$(cd "$CC_ROOT/deploy/s4/seed" && find . -type f | sort | sed 's|^\./||' | while read -r f; do
-  if [ "$has_main" = 1 ]; then
-    enc="$(jq -rn --arg p "$f" '$p|@uri')"
-    if cur="$(api GET "/projects/$P/repository/files/$enc/raw?ref=main" 2>/dev/null)"; then
-      [ "$cur" = "$(cat "$f")" ] && continue; act=update
+# 4. Seed main of each sandbox project (root, via the commits API: no git client config involved): create it, or bring seed
+#    files that differ up to date with one new commit (never a rewrite), then protect it
+seed_project() {
+  local P="$1" has_main=0 actions msg
+  api GET "/projects/$P/repository/branches/main" >/dev/null 2>&1 && has_main=1
+  actions="$(cd "$CC_ROOT/deploy/s4/seed" && find . -type f | sort | sed 's|^\./||' | while read -r f; do
+    if [ "$has_main" = 1 ]; then
+      enc="$(jq -rn --arg p "$f" '$p|@uri')"
+      if cur="$(api GET "/projects/$P/repository/files/$enc/raw?ref=main" 2>/dev/null)"; then
+        [ "$cur" = "$(cat "$f")" ] && continue; act=update
+      else act=create; fi
     else act=create; fi
-  else act=create; fi
-  jq -n --arg p "$f" --arg a "$act" --rawfile c "$f" '{action:$a, file_path:$p, content:$c}'; done | jq -s .)"
-if [ "$(jq length <<<"$actions")" != 0 ]; then
-  msg="seed: sandbox repository (ADR-0018)"; [ "$has_main" = 1 ] && msg="seed: update sandbox seed files (ADR-0018)"
-  jq -n --argjson a "$actions" --arg m "$msg" '{branch:"main", commit_message:$m, actions:$a}' |
-    api POST "/projects/$P/repository/commits" -H 'Content-Type: application/json' -d @- >/dev/null
-fi
-api DELETE "/projects/$P/protected_branches/main" >/dev/null 2>&1 || true
-api POST "/projects/$P/protected_branches" -d name=main -d push_access_level=40 -d merge_access_level=40 \
-  -d allow_force_push=false >/dev/null
+    jq -n --arg p "$f" --arg a "$act" --rawfile c "$f" '{action:$a, file_path:$p, content:$c}'; done | jq -s .)"
+  if [ "$(jq length <<<"$actions")" != 0 ]; then
+    msg="seed: sandbox repository (ADR-0018)"; [ "$has_main" = 1 ] && msg="seed: update sandbox seed files (ADR-0018)"
+    jq -n --argjson a "$actions" --arg m "$msg" '{branch:"main", commit_message:$m, actions:$a}' |
+      api POST "/projects/$P/repository/commits" -H 'Content-Type: application/json' -d @- >/dev/null
+  fi
+  api DELETE "/projects/$P/protected_branches/main" >/dev/null 2>&1 || true
+  api POST "/projects/$P/protected_branches" -d name=main -d push_access_level=40 -d merge_access_level=40 \
+    -d allow_force_push=false >/dev/null
+}
+P="$CC_GITLAB_PROJECT_ID"
+seed_project "$P"
 
 # 5. Project runner (shell executor inside the runner container; registered once)
 "${COMPOSE[@]}" up -d runner
@@ -92,7 +96,21 @@ if ! "${COMPOSE[@]}" exec -T runner sh -c 'grep -q "^\[\[runners\]\]" /etc/gitla
 fi
 # 6. Project webhook to the ccs1 Engine (pipeline events only; secret token; the Engine joins ccs4-sandbox as cc-engine-ccs1)
 hook_url="http://cc-engine-ccs1:8000/api/v1/integrations/gitlab/webhook"
-for id in $(api GET "/projects/$P/hooks" | jq -r --arg u "$hook_url" '.[] | select(.url == $u) | .id'); do api DELETE "/projects/$P/hooks/$id" >/dev/null; done
-api POST "/projects/$P/hooks" -d url="$hook_url" -d token="$CC_GITLAB_WEBHOOK_TOKEN" -d pipeline_events=true -d push_events=false \
-  -d merge_requests_events=false -d enable_ssl_verification=true >/dev/null
+hook_project() {
+  local P="$1" id
+  for id in $(api GET "/projects/$P/hooks" | jq -r --arg u "$hook_url" '.[] | select(.url == $u) | .id'); do api DELETE "/projects/$P/hooks/$id" >/dev/null; done
+  api POST "/projects/$P/hooks" -d url="$hook_url" -d token="$CC_GITLAB_WEBHOOK_TOKEN" -d pipeline_events=true -d push_events=false \
+    -d merge_requests_events=false -d enable_ssl_verification=true >/dev/null
+}
+hook_project "$P"
+# ADR-0019: the second project shares the seed, the runner (enabled for it too) and the webhook
+P2="${CC_GITLAB_PROJECT2_ID:-}"
+if [ -n "$P2" ]; then
+  seed_project "$P2"
+  rid="$(api GET "/projects/$P/runners?type=project_type" | jq -r '.[0].id // empty')"
+  if [ -n "$rid" ] && ! api GET "/projects/$P2/runners?type=project_type" | jq -e --argjson r "$rid" 'any(.[]; .id == $r)' >/dev/null; then
+    api POST "/projects/$P2/runners" -d runner_id="$rid" >/dev/null
+  fi
+  hook_project "$P2"
+fi
 echo "gitlab ready on $CC_GITLAB_URL (stack $CC_GITLAB_STACK, project id $P; env $ENV_FILE)"
