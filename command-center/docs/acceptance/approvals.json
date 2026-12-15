@@ -1,0 +1,9 @@
+{
+  "gitlab_sandbox": {
+    "approved": true,
+    "date": "2026-12-15",
+    "by": "owner",
+    "scope": "ADR-0018: local GitLab CE (ccs4) accepted as the S4 sandbox in place of D-02 for now; the company GitLab will be connected later and G4 must be re-run against it then.",
+    "quote": "可以 先上線之後我在串公司正式板的gitlab"
+  }
+}

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from
 import { api, ApiError, post, put, type Agent, type Approval, type Attempt, type Attention, type Dashboard, type Project, type Sync, type Task,
   type TestRun } from './api';
 import { canWrite, Denied, fmt, STATE_LABEL, usePoll } from './common';
+import { GitPanel } from './git';
 import { GraphPage } from './graph';
 import { AttentionTable, Overview } from './overview';
 import { SpecsPage, SpecStudio } from './specs';
@@ -212,6 +213,7 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
             <span data-testid="retry-at" data-at={t.not_before}>{fmt(t.not_before)}</span></div>}
         </div>
       </div>
+      <GitPanel taskId={taskId} role={role} />
       <h3>執行紀錄</h3>
       <table className="card table">
         <thead><tr><th>#</th><th>階段</th><th>狀態</th><th>Agent</th><th>Epoch</th><th>結束碼</th><th>失敗分類</th><th>開始</th><th>結束</th></tr></thead>
@@ -262,8 +264,12 @@ function TaskControls({ t, role, reload }: { t: Task; role: string | null; reloa
     try {
       const a = await api<Approval>(`/approvals/${t.merge_approval_id}`);
       await post(`/approvals/${a.id}/decision`, { decision: 'approve', digest: a.digest, expected_version: a.version });
-      setMsg('已核准合併。');
-    } catch (e) { setMsg(`操作失敗：${(e as ApiError).message}`); }
+      const now = await api<Task>(`/tasks/${t.id}`);   // ADR-0018: a GitLab merge is queued for the broker (HTTP 202)
+      setMsg(now.state === 'MERGE_PENDING' ? '已核准，Git broker 正在合併並回查（完成後才會 DONE）。' : '已核准合併。');
+    } catch (e) {
+      const err = e as ApiError;
+      setMsg(err.code === 'ci_not_passed' ? '操作失敗：此 candidate 的 CI pipeline 尚未通過，不可合併。' : `操作失敗：${err.message}`);
+    }
     reload();
   };
   const saveDeps = async () => {

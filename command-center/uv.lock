@@ -68,6 +68,7 @@ dev = [
 engine = [
     { name = "alembic" },
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "psycopg", extra = ["binary"] },
     { name = "sqlalchemy" },
     { name = "uvicorn" },
@@ -91,6 +92,7 @@ dev = [
 engine = [
     { name = "alembic", specifier = "==1.16.5" },
     { name = "fastapi", specifier = "==0.118.3" },
+    { name = "httpx", specifier = "==0.29.0" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.2.13" },
     { name = "sqlalchemy", specifier = "==2.0.59" },
     { name = "uvicorn", specifier = "==0.37.0" },

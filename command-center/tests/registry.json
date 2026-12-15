@@ -667,6 +667,146 @@
       "test_nodes": [
         "P3-011 | 刪除 managed card"
       ]
+    },
+    {
+      "case_id": "G4-001",
+      "requirement_id": "FR-G4-001",
+      "executable_path": "tests/e2e/s4/G4-001.spec.ts",
+      "title": "G4-001 | 真 GitLab MR 與保護 main",
+      "required": true,
+      "profile": "sandbox",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "G4-001 | 真 GitLab MR 與保護 main"
+      ]
+    },
+    {
+      "case_id": "G4-002",
+      "requirement_id": "FR-G4-002",
+      "executable_path": "tests/e2e/s4/G4-002.spec.ts",
+      "title": "G4-002 | 跨 agent review",
+      "required": true,
+      "profile": "sandbox",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "G4-002 | 跨 agent review"
+      ]
+    },
+    {
+      "case_id": "G4-003",
+      "requirement_id": "FR-G4-003",
+      "executable_path": "tests/e2e/s4/G4-003.spec.ts",
+      "title": "G4-003 | Review fail-fix-pass",
+      "required": true,
+      "profile": "sandbox",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "G4-003 | Review fail-fix-pass"
+      ]
+    },
+    {
+      "case_id": "G4-004",
+      "requirement_id": "FR-G4-004",
+      "executable_path": "tests/e2e/s4/G4-004.spec.ts",
+      "title": "G4-004 | CI fail-fix-pass",
+      "required": true,
+      "profile": "sandbox",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "G4-004 | CI fail-fix-pass"
+      ]
+    },
+    {
+      "case_id": "G4-005",
+      "requirement_id": "FR-G4-005",
+      "executable_path": "tests/terminal/test_g4_005_git_side_effect_dedup.py",
+      "title": "G4-005 | Git 外部副作用去重",
+      "required": true,
+      "profile": "sandbox",
+      "revision": 1,
+      "mode": "terminal",
+      "runner": "pytest",
+      "test_nodes": [
+        "test_G4_005_lost_mr_response_and_replayed_operation_leave_one_mr_and_no_force_push"
+      ]
+    },
+    {
+      "case_id": "G4-006",
+      "requirement_id": "FR-G4-006",
+      "executable_path": "tests/e2e/s4/G4-006.spec.ts",
+      "title": "G4-006 | target race",
+      "required": true,
+      "profile": "sandbox",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "G4-006 | target race"
+      ]
+    },
+    {
+      "case_id": "G4-007",
+      "requirement_id": "FR-G4-007",
+      "executable_path": "tests/terminal/test_g4_007_broker_acl_ca.py",
+      "title": "G4-007 | broker ACL/CA",
+      "required": true,
+      "profile": "sandbox",
+      "revision": 1,
+      "mode": "terminal",
+      "runner": "pytest",
+      "test_nodes": [
+        "test_G4_007_unauthorized_refs_paths_remotes_and_wrong_ca_are_refused_and_repo_hooks_never_run"
+      ]
+    },
+    {
+      "case_id": "G4-008",
+      "requirement_id": "FR-G4-008",
+      "executable_path": "tests/e2e/s4/G4-008.spec.ts",
+      "title": "G4-008 | 核准與 merge 確認",
+      "required": true,
+      "profile": "sandbox",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "G4-008 | 核准與 merge 確認"
+      ]
+    },
+    {
+      "case_id": "G4-009",
+      "requirement_id": "FR-G4-009",
+      "executable_path": "tests/e2e/s4/G4-009.spec.ts",
+      "title": "G4-009 | GitLab webhook 遺失/重複",
+      "required": true,
+      "profile": "sandbox",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "G4-009 | GitLab webhook 遺失/重複"
+      ]
+    },
+    {
+      "case_id": "G4-010",
+      "requirement_id": "FR-G4-010",
+      "executable_path": "tests/e2e/s4/G4-010.spec.ts",
+      "title": "G4-010 | 合併後 smoke 失敗",
+      "required": true,
+      "profile": "sandbox",
+      "revision": 1,
+      "mode": "ui",
+      "runner": "playwright",
+      "test_nodes": [
+        "G4-010 | 合併後 smoke 失敗"
+      ]
     }
   ]
 }

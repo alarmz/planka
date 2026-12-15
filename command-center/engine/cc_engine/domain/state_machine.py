@@ -49,7 +49,11 @@ _ADR_0015: Final = {
     ("RECOVERY_PENDING", "REVIEW_QUEUED"), ("RECOVERY_PENDING", "VALIDATION_QUEUED"),
 }
 
-ALLOWED: Final[frozenset[tuple[str, str]]] = frozenset(_DIAGRAM | _TABLE | _ADR_0010 | _ADR_0013 | _ADR_0015)
+# ADR-0018 §6: SPEC §5 table (MERGE_PENDING: review、test、CI 對準同一 candidate) + G4-006 (新 candidate 重審重驗) — after a target
+# race the rebuilt candidate is reviewed again before it is validated again
+_ADR_0018: Final = {("MERGE_PENDING", "REVIEW_QUEUED")}
+
+ALLOWED: Final[frozenset[tuple[str, str]]] = frozenset(_DIAGRAM | _TABLE | _ADR_0010 | _ADR_0013 | _ADR_0015 | _ADR_0018)
 TERMINAL: Final = frozenset({"DONE", "CANCELED", "FAILED"})
 
 

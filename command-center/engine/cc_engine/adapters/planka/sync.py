@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 
@@ -22,6 +23,7 @@ from cc_engine.domain.errors import ApiError
 log = logging.getLogger("cc_engine.planka")
 
 MARKER = cardnotes.MARKER
+READ_CONCURRENCY = 8  # parallel Planka board reads per reconcile pass
 DONE_REJECT = ("Command Center：此卡片是受管任務（目前狀態 {state}），尚未通過審查與驗收，不能移到 Done；已移回 {list}。"
                "只有通過驗收與受保護合併的任務才會由系統移到 Done。")
 
@@ -238,17 +240,29 @@ class PlankaSync:
         return str(row["state"])
 
     # ------------------------------------------------------------------ reconcile
+    def read_boards(self, board_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Cards of every board, keyed by board then card id. Reads run concurrently (C1-004: one-by-one reads of ~1300 boards
+        outlasted the 30 s live window). Any failed read raises, so the pass fails and the status never turns live falsely."""
+        def one(board_id: str) -> tuple[str, dict[str, Any]]:
+            return board_id, {c["id"]: c for c in self.pk.board(board_id)["included"]["cards"]}
+        with ThreadPoolExecutor(max_workers=READ_CONCURRENCY) as ex:
+            return dict(ex.map(one, list(dict.fromkeys(board_ids))))
+
     def reconcile(self) -> dict[str, int]:
         stats = {"boards": 0, "restored": 0, "created": 0}
         with tx(self.dsn) as conn:
             bindings = conn.execute("select project_id, board_id, list_mapping from engine.board_bindings").fetchall()
+        boards = self.read_boards([b["board_id"] for b in bindings])
+        by_project: dict[Any, list[dict[str, Any]]] = {}
+        with tx(self.dsn) as conn:  # one read of the tasks, not one transaction per board
+            for row in conn.execute("""select t.* from engine.tasks t join engine.board_bindings b on b.project_id = t.project_id
+                                       where t.card_state is distinct from 'deleted'""").fetchall():
+                by_project.setdefault(row["project_id"], []).append(row)
         now = datetime.now(UTC)
         for b in bindings:
             lists = dict(b["list_mapping"])
-            cards = {c["id"]: c for c in self.pk.board(b["board_id"])["included"]["cards"]}
-            with tx(self.dsn) as conn:
-                tasks = conn.execute("select * from engine.tasks where project_id = %s", [b["project_id"]]).fetchall()
-            for t in tasks:
+            cards = boards[b["board_id"]]
+            for t in by_project.get(b["project_id"], []):
                 if t["card_state"] == "deleted":
                     continue
                 if t["planka_card_id"] is None:
@@ -260,6 +274,15 @@ class PlankaSync:
                     self.project_task(t["id"])
                     continue
                 if c["listId"] == lists[projected_list(t["state"])]:
+                    continue
+                try:  # the board read may be seconds old (concurrent pass): decide on the card as it is now
+                    c = self.pk.card(c["id"])
+                except PlankaError as e:
+                    if e.status != 404:
+                        raise
+                    self.project_task(t["id"])
+                    continue
+                if c["listId"] == lists[projected_list(self._fresh_state(t["id"]))]:
                     continue
                 moved_at = _parse(c.get("listChangedAt")) or _parse(c.get("updatedAt"))
                 if moved_at and (now - moved_at).total_seconds() < self.grace_s:

@@ -1,0 +1,9 @@
+# Protected path (agents cannot change it; ADR-0013 §1). Runs every tests/*.sh; any non-zero exit fails the pipeline.
+stages: [test]
+test:
+  stage: test
+  script:
+    - sh ci/run-tests.sh
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^cc\/candidate\//'
+    - if: '$CI_COMMIT_BRANCH == "main"'

@@ -64,11 +64,12 @@ def load_approvals() -> dict[str, bool]:
 SUITE_GLOBS = {"terminal": ("tests/terminal", "test_*.py"), "e2e": ("tests/e2e", "*.spec.ts")}
 
 
-def select_tests(stage: str, suite: str) -> list[str]:
+def select_tests(stage: str, suite: str, profile: str = "fake") -> list[str]:
     """Cumulative stage regression: files named after a case of this or an earlier stage (SPEC §8).
-    The negative-control project is excluded here; it has its own suite/bucket."""
+    The negative-control project is excluded here; it has its own suite/bucket. One profile per run (ADR-0018): the gate
+    checks the run's profile per case, so sandbox cases run in their own run."""
     upto = set(gate.STAGES[: gate.STAGES.index(stage) + 1])
-    ids = {c["case_id"].lower().replace("-", "_") for c in catalog() if c["stage"] in upto}
+    ids = {c["case_id"].lower().replace("-", "_") for c in catalog() if c["stage"] in upto and c.get("profile", "fake") == profile}
     base, pattern = SUITE_GLOBS[suite]
     out = []
     for f in sorted((CC_ROOT / base).rglob(pattern)):
@@ -82,7 +83,7 @@ def select_tests(stage: str, suite: str) -> list[str]:
 
 
 def cmd_select(a: argparse.Namespace) -> int:
-    files = select_tests(a.stage, a.suite)
+    files = select_tests(a.stage, a.suite, a.profile)
     if not files:
         print(f"no {a.suite} tests for stage {a.stage}", file=sys.stderr)
         return 4
@@ -115,7 +116,8 @@ def cmd_verify(a: argparse.Namespace) -> int:
 def cmd_gate(a: argparse.Namespace) -> int:
     sha = a.candidate or _git("rev-parse", "HEAD")
     # every run directory, with or without manifest: crashed runs must surface (review of 7ca18511)
-    runs = sorted(d for st in gate.STAGES if (ARTIFACTS / st / sha).is_dir() for d in (ARTIFACTS / st / sha).iterdir() if d.is_dir())
+    buckets = [b for st in gate.STAGES for b in (st, f"{st}-sandbox")]   # ADR-0018: sandbox-profile runs have their own bucket
+    runs = sorted(d for b in buckets if (ARTIFACTS / b / sha).is_dir() for d in (ARTIFACTS / b / sha).iterdir() if d.is_dir())
     review_file = CC_ROOT / "docs" / "acceptance" / "reviews" / f"{sha}.json"
     inp = gate.GateInputs(stage=a.stage, candidate_sha=sha, catalog=catalog(), registry=registry(), run_dirs=runs, key=verifier_key(),
                           review=json.loads(review_file.read_text()) if review_file.exists() else None,
@@ -152,6 +154,7 @@ def main(argv: list[str] | None = None) -> int:
     sl = sub.add_parser("select")
     sl.add_argument("--stage", required=True, choices=gate.STAGES)
     sl.add_argument("--suite", required=True, choices=sorted(SUITE_GLOBS))
+    sl.add_argument("--profile", default="fake", choices=["fake", "sandbox", "live"])
     sl.set_defaults(fn=cmd_select)
     g = sub.add_parser("gate")
     g.add_argument("--stage", required=True)

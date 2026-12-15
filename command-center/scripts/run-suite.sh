@@ -10,6 +10,12 @@ case "$CC_STAGE" in S[0-7]) ;; *) echo "run-suite: $CC_STAGE is not an acceptanc
 guard_not_production
 suite="${1:?suite}"; shift || true
 STAGE="$CC_STAGE"
+# ADR-0018: one profile per run. PROFILE=sandbox runs only the sandbox-profile cases (S4 GitLab), needs the ccs4 overlay.
+PROFILE="${PROFILE:-fake}"
+case "$PROFILE" in fake|sandbox) ;; *) echo "run-suite: profile $PROFILE not supported here" >&2; exit 3 ;; esac
+if [ "$PROFILE" = sandbox ] && ! gitlab_overlay; then
+  echo "INFRA: PROFILE=sandbox needs the sandbox GitLab (scripts/gitlab-up.sh) and ccs1 started while it was up" >&2; exit 2
+fi
 export PYTHONPATH="$CC_ROOT/tools${PYTHONPATH:+:$PYTHONPATH}"
 cd "$CC_ROOT"
 if [ -n "$(git -C "$CC_ROOT/.." status --porcelain --untracked-files=no -- command-center docs)$(git -C "$CC_ROOT/.." status --porcelain -- command-center)" ] && [ "${ALLOW_DIRTY:-0}" != 1 ]; then
@@ -18,6 +24,7 @@ fi
 SHA="$(git rev-parse HEAD)"
 RUN_ID="${RUN_ID:-$(cat /proc/sys/kernel/random/uuid)}"
 case "$suite" in negative) BUCKET="$STAGE-negative-control" ;; *) BUCKET="$STAGE" ;; esac
+[ "$PROFILE" = sandbox ] && [ "$suite" != negative ] && BUCKET="$STAGE-sandbox"
 [ "${ALLOW_DIRTY:-0}" = 1 ] && BUCKET="dev-dirty"
 # Any extra runner arguments (-k, file filters, --grep...) may select a subset of tests: never gate-eligible.
 [ "$#" -gt 0 ] && BUCKET="dev-partial"
@@ -49,10 +56,10 @@ fi
 
 rc=0
 case "$suite" in
-  e2e)      selout="$(PYTHONPATH=tools .venv/bin/python -m cc_evidence.cli select --stage "$STAGE" --suite e2e)" || exit 4; mapfile -t sel <<<"$selout"
+  e2e)      selout="$(PYTHONPATH=tools .venv/bin/python -m cc_evidence.cli select --stage "$STAGE" --suite e2e --profile "$PROFILE")" || exit 4; mapfile -t sel <<<"$selout"
             cmd=(npx playwright test --project=chromium "${sel[@]}" "$@") ;;
   negative) cmd=(npx playwright test --project=negative-control "$@") ;;
-  terminal) selout="$(PYTHONPATH=tools .venv/bin/python -m cc_evidence.cli select --stage "$STAGE" --suite terminal)" || exit 4; mapfile -t sel <<<"$selout"
+  terminal) selout="$(PYTHONPATH=tools .venv/bin/python -m cc_evidence.cli select --stage "$STAGE" --suite terminal --profile "$PROFILE")" || exit 4; mapfile -t sel <<<"$selout"
             cmd=(.venv/bin/pytest "${sel[@]}" -p no:cacheprovider -v --junitxml="$RUN_DIR/raw-terminal/junit.xml" "$@") ;;
   contract) cmd=(.venv/bin/pytest tests/contract -p no:cacheprovider -v --junitxml="$RUN_DIR/raw-terminal/junit.xml" "$@") ;;
   *) echo "unknown suite $suite" >&2; exit 2 ;;
@@ -91,7 +98,7 @@ fi
 extra=()
 [ "$suite" = contract ] && extra+=(--case-override B0-006 --terminal)
 [ "$suite" = terminal ] && extra+=(--terminal)
-.venv/bin/python -m cc_evidence.cli collect --run-dir "$RUN_DIR" --stage "$STAGE" --expected "${CASES:-}" \
+.venv/bin/python -m cc_evidence.cli collect --run-dir "$RUN_DIR" --stage "$STAGE" --profile "$PROFILE" --expected "${CASES:-}" \
   --env-digest "$ENV_DIGEST" --command-ref "run-suite.sh $suite $*" --started-at "$STARTED" --finished-at "$FINISHED" --runner-exit "$rc" "${extra[@]}" \
   | tee "$RUN_DIR/collect.out"
 echo "RUN_DIR=$RUN_DIR"

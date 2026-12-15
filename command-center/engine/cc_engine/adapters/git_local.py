@@ -130,7 +130,7 @@ def b64decode_bounded(text: str, max_bytes: int) -> bytes:
     return data
 
 
-def _check_commits(repo: Path, base: str, head_sha: str) -> None:
+def _check_commits(repo: Path, base: str, head_sha: str, protected: tuple[str, ...] = PROTECTED) -> None:
     commits = _git(repo, "rev-list", f"{base}..{head_sha}").split()
     if not commits:
         raise Rejected("no_changes")
@@ -140,7 +140,7 @@ def _check_commits(repo: Path, base: str, head_sha: str) -> None:
         parts = _git(repo, "diff-tree", "-r", "-z", "--no-commit-id", "--root" if not parents else "-m", c).split("\0")
         for meta, path in zip(parts[0::2], parts[1::2], strict=False):
             new_mode = meta.split()[1] if len(meta.split()) > 1 else ""
-            if path.startswith(PROTECTED) or path in PROTECTED:
+            if path.startswith(protected) or path in protected:
                 raise Rejected("protected_path", path)
             if new_mode == "160000":
                 raise Rejected("gitlink", path)
@@ -149,7 +149,7 @@ def _check_commits(repo: Path, base: str, head_sha: str) -> None:
 
 
 def import_bundle(repo: Path, *, task_id: str, attempt_id: str, data: bytes, sha256: str, base_sha: str, head_sha: str,
-                  max_bytes: int = MAX_BUNDLE_BYTES) -> str:
+                  max_bytes: int = MAX_BUNDLE_BYTES, protected: tuple[str, ...] = PROTECTED) -> str:
     """Verify a dev attempt's bundle in quarantine; on success it becomes refs/heads/agent/<task>/<attempt>."""
     if not (_NAME.match(task_id) and _NAME.match(attempt_id)):
         raise Rejected("bad_ref_name")
@@ -184,7 +184,7 @@ def import_bundle(repo: Path, *, task_id: str, attempt_id: str, data: bytes, sha
             raise Rejected("head_mismatch")
         if not _ok(repo, "merge-base", "--is-ancestor", base_sha, head_sha):
             raise Rejected("not_descendant")
-        _check_commits(repo, base_sha, head_sha)
+        _check_commits(repo, base_sha, head_sha, protected)
         ref = f"refs/heads/agent/{task_id}/{attempt_id}"
         _git(repo, "update-ref", ref, head_sha)
         return ref
@@ -231,6 +231,20 @@ def merge(repo: Path, candidate_sha: str, target_sha: str, tree: str) -> dict[st
     if head(repo) != candidate_sha or tree_of(repo, "refs/heads/main") != tree:
         raise GitError("read-back after merge does not match the candidate")
     return {"merged_sha": candidate_sha, "tree": tree, "target_before": target_sha, "already_merged": already}
+
+
+def revert_commit(repo: Path, current: str, merged_sha: str, target_before: str, message: str) -> dict[str, str]:
+    """Controlled revert (G4-010): a NEW commit on top of `current` that removes what `merged_sha` brought relative to
+    `target_before` (3-way: base = merged, ours = current, theirs = target_before). History is never rewritten."""
+    p = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-C", str(repo), "merge-tree", "--write-tree",  # noqa: S603,S607
+                        f"--merge-base={merged_sha}", current, target_before], capture_output=True, env=_env(), check=False, timeout=60)
+    if p.returncode == 1:
+        raise Conflict(p.stdout.decode(errors="replace").strip()[:500])
+    if p.returncode != 0:
+        raise GitError(f"merge-tree failed: {p.stderr.decode(errors='replace')[:300]}")
+    tree = p.stdout.decode().split()[0]
+    sha = _git(repo, "commit-tree", tree, "-p", current, "-m", message)
+    return {"sha": sha, "tree": tree}
 
 
 def smoke(repo: Path, target_before: str) -> dict[str, Any]:

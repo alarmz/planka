@@ -15,7 +15,10 @@ Stdlib only, so any runner Unix account can execute it. Selection:
   env CC_FAKE_RETRY_AFTER=<s>  rate_limit: Retry-After seconds in the 429 message (default 30)
   env CC_FAKE_CANARY=<string>  auth: a synthetic credential printed in the error, to prove nobody stores or shows it
 Scenarios: success exit_error hang hang_ignore_term auth rate_limit malformed malformed_then_success unknown_event
-           child_procs barrier long_task crash
+           child_procs barrier long_task crash; S3: review_* validate_* smoke_break protected_change;
+           S4 (ADR-0018): ci_break (adds a failing tests/*.sh), ci_break_once (only the first run per runner HOME),
+           smoke_break_release (removes docs/RELEASE.md: CI passes, post-merge smoke fails),
+           review_changes_once (first review per runner HOME requests changes), review_bad_schema (findings without the SPEC fields)
 """
 from __future__ import annotations
 
@@ -30,9 +33,13 @@ import uuid
 
 SCENARIOS = ("success", "exit_error", "hang", "hang_ignore_term", "auth", "rate_limit", "malformed", "malformed_then_success",
              "unknown_event", "child_procs", "barrier", "long_task", "crash",
-             "review_accept", "review_changes", "validate_pass", "validate_fail", "smoke_break", "protected_change")
+             "review_accept", "review_changes", "validate_pass", "validate_fail", "smoke_break", "protected_change",
+             "ci_break", "ci_break_once", "smoke_break_release", "review_changes_once", "review_bad_schema")
 # S3 review/validation stages (ADR-0012 §5): the verdict is a structured agent message, the same in both dialects
-VERDICTS = {"review_accept": ("accept", []), "review_changes": ("changes_requested", [{"severity": "major", "title": "missing test"}]),
+# ADR-0018 §5: review findings also carry the SPEC §6.2 review schema fields (path, line, reason, test_gap)
+_FINDING = {"severity": "major", "title": "missing test", "path": "work", "line": None, "reason": "the change has no test", "test_gap": True}
+VERDICTS = {"review_accept": ("accept", []), "review_changes": ("changes_requested", [_FINDING]),
+            "review_changes_once": ("changes_requested", [_FINDING]), "review_bad_schema": ("changes_requested", [{"severity": "major", "title": "x"}]),
             "validate_pass": ("pass", []), "validate_fail": ("fail", [{"severity": "major", "title": "E2E assertion failed"}])}
 
 
@@ -196,6 +203,12 @@ def main() -> int:
         return 0
     if s in VERDICTS:
         verdict, findings = VERDICTS[s]
+        if s == "review_changes_once":   # G4-003: changes requested on the first review per runner HOME, accepted after the fix
+            marker = os.path.join(os.path.expanduser("~"), ".cc_fake_review_changes_once")
+            if os.path.exists(marker):
+                verdict, findings = "accept", []
+            else:
+                open(marker, "w").close()
         d.tool("make test-unit", "3 passed")
         d.message(json.dumps({"cc_verdict": verdict, "findings": findings, "candidate_sha": checked_out()}))
         d.result(True, f"verdict {verdict}")
@@ -204,6 +217,24 @@ def main() -> int:
         if in_git() and os.path.exists("README.md"):
             os.remove("README.md")
         d.result(True, "removed README.md")
+        return 0
+    if s == "smoke_break_release":  # ADR-0018 (G4-010): CI does not cover docs/RELEASE.md, the post-merge smoke requires it
+        work_change(d.session)
+        if in_git() and os.path.exists(os.path.join("docs", "RELEASE.md")):
+            os.remove(os.path.join("docs", "RELEASE.md"))
+        d.result(True, "removed docs/RELEASE.md")
+        return 0
+    if s in ("ci_break", "ci_break_once"):  # ADR-0018 (G4-004): a change whose test fails in the sandbox pipeline
+        marker = os.path.join(os.path.expanduser("~"), ".cc_fake_ci_broken_once")
+        broken = s == "ci_break" or not os.path.exists(marker)
+        work_change(d.session)
+        if in_git() and broken:
+            os.makedirs("tests", exist_ok=True)
+            with open(os.path.join("tests", f"fail_{d.session}.sh"), "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\n# written by the fake provider: fails on purpose\necho 'assertion failed' >&2\nexit 1\n")
+            if s == "ci_break_once":
+                open(marker, "w").close()
+        d.result(True, "added a failing test" if broken else "fixed: no failing test")
         return 0
     if s == "protected_change":  # a change to a path only the owner may change (broker must reject it)
         if in_git():

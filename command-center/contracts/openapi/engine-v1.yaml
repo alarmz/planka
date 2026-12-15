@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Planka AI Command Center Engine API
-  version: 1.0.0-draft.8
+  version: 1.0.0-draft.9
   description: |
     Engine API v1 (SPEC §4.1). DRAFT pending owner freeze (ADR-0007). This is the Engine API, not Planka's.
     draft.4 (ADR-0011, S2): /attentions, /attentions/{id}/ack, /attempts/{id}/recovery-report; heartbeat/events answer
@@ -17,6 +17,10 @@ info:
     draft.8 (ADR-0016, S5, additive): /test-catalog (catalog + coverage + FLAKY), /test-catalog/{caseId} (full history),
     /test-runs/{runId}/evidence-items (evidence ids for /evidence/{id}/content, EVIDENCE_INCOMPLETE). createTestRun answers
     with the pre-allocated run (status NOT_RUN); env sandbox/live 409 env_unavailable until approved environments exist.
+    draft.9 (ADR-0018, S4, additive): /tasks/{id}/git (MR, candidate branch, CI of the exact candidate, broker outbox ops),
+    /tasks/{id}/git/revert (owner, 202: controlled revert after a failed post-merge smoke); /integrations/gitlab/webhook
+    implemented (X-Gitlab-Token, X-Gitlab-Event-UUID dedup); decideApproval answers 202 when a GitLab merge is queued for the
+    broker, 409 ci_not_passed (exact candidate pipeline not successful) / merge_in_progress; Project repo_binding gitlab.
     All state changes go through the domain transition service. Errors use error.schema.json.
 servers:
   - url: /api/v1
@@ -108,6 +112,13 @@ paths:
   /tasks/{taskId}/test-runs:
     get: { tags: [tests], operationId: listTaskTestRuns, parameters: [{ $ref: '#/components/parameters/TaskId' }],
       responses: { '200': { description: test runs linked to the task, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/TestRun' } } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /tasks/{taskId}/git:
+    get: { tags: [tasks], operationId: getTaskGit, parameters: [{ $ref: '#/components/parameters/TaskId' }],
+      responses: { '200': { description: "Git broker view (ADR-0018 §4): binding, candidate_ref, mr_iid/mr_url, ci {pipeline_id,status,source,candidate_sha}, ops, merge_result", content: { application/json: { schema: { type: object, required: [binding, ops] } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /tasks/{taskId}/git/revert:
+    post: { tags: [tasks], operationId: revertTaskMerge, parameters: [{ $ref: '#/components/parameters/TaskId' }],
+      description: "Owner only. Allowed only after a failed post-merge smoke of a GitLab merge (else 409 revert_not_allowed). Queues a new revert commit on main; history is never rewritten.",
+      responses: { '202': { description: revert queued, content: { application/json: { schema: { type: object, required: [op_key, state] } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
   /tasks/{taskId}/commands:
     post: { tags: [tasks], operationId: commandTask, parameters: [{ $ref: '#/components/parameters/TaskId' }, { $ref: '#/components/parameters/IdempotencyKey' }],
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/TaskCommand' } } } },
@@ -172,7 +183,7 @@ paths:
   /approvals/{approvalId}/decision:
     post: { tags: [approvals], operationId: decideApproval, parameters: [{ name: approvalId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }, { $ref: '#/components/parameters/IdempotencyKey' }],
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/DigestBoundDecision' } } } },
-      responses: { '200': { description: decision recorded, content: { application/json: { schema: { $ref: '#/components/schemas/Approval' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+      responses: { '200': { description: decision recorded, content: { application/json: { schema: { $ref: '#/components/schemas/Approval' } } } }, '202': { description: "approve recorded; GitLab merge queued for the broker (ADR-0018)", content: { application/json: { schema: { $ref: '#/components/schemas/Approval' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
   /integrations/planka/webhook:
     post: { tags: [integrations], operationId: plankaWebhook, security: [{ webhookBearer: [] }],
       description: "Planka 2.3.1 sends a static Bearer token, no signature (ADR-0003). Dedup via inbox; always re-fetch authoritative state.",
@@ -303,7 +314,7 @@ components:
     AgentCommand: { type: object, required: [command], additionalProperties: false, properties: { command: { enum: [drain, enable, disable, quarantine] }, reason: { type: string } } }
     Fence: { type: object, required: [epoch, fencing_token, seq], additionalProperties: false, properties: { epoch: { type: integer, minimum: 1 }, fencing_token: { type: string }, seq: { type: integer, minimum: 0 } } }
     Claim: { type: object, required: [attempt_id, epoch, fencing_token, expires_at, envelope], properties: { attempt_id: { $ref: '#/components/schemas/Uuid' }, epoch: { type: integer }, fencing_token: { type: string }, expires_at: { type: string, format: date-time }, envelope: { $ref: '../schemas/runner-envelope.schema.json' } } }
-    Finish: { type: object, required: [epoch, fencing_token, exit_code, head_sha], additionalProperties: false, properties: { epoch: { type: integer }, fencing_token: { type: string }, exit_code: { type: integer }, head_sha: { type: ['string', 'null'] }, failure_class: { type: ['string', 'null'] }, tree_clear: { description: "runner confirmed nothing of the provider process group is left", type: ['boolean', 'null'] }, verdict: { description: "review/validation stage verdict (ADR-0012 §5)", enum: [accept, changes_requested, pass, fail, null] }, findings: { type: array, maxItems: 50, items: { type: object } }, bundle_b64: { description: "dev: commits base..head as a git bundle (ADR-0013 §1)", type: string }, bundle_sha256: { $ref: '#/components/schemas/Digest' }, candidate_sha: { description: "review/validation: commit the stage checked", type: ['string', 'null'] }, workspace_untouched: { type: boolean } } }
+    Finish: { type: object, required: [epoch, fencing_token, exit_code, head_sha], additionalProperties: false, properties: { epoch: { type: integer }, fencing_token: { type: string }, exit_code: { type: integer }, head_sha: { type: ['string', 'null'] }, failure_class: { type: ['string', 'null'] }, tree_clear: { description: "runner confirmed nothing of the provider process group is left", type: ['boolean', 'null'] }, verdict: { description: "review/validation stage verdict (ADR-0012 §5)", enum: [accept, changes_requested, pass, fail, null] }, findings: { type: array, maxItems: 50, items: { type: object } }, bundle_b64: { description: "dev: commits base..head as a git bundle (ADR-0013 §1)", type: string }, bundle_sha256: { $ref: '#/components/schemas/Digest' }, candidate_sha: { description: "review/validation: commit the stage checked", type: ['string', 'null'] }, workspace_untouched: { type: boolean }, evidence_refs: { description: "draft.9 (ADR-0018 §5): evidence a review/validation verdict cites", type: array, maxItems: 20, items: { type: string, maxLength: 200 } } } }
     Attempt: { type: object, required: [id, task_id, stage_kind, seq, state], properties: { id: { $ref: '#/components/schemas/Uuid' }, task_id: { $ref: '#/components/schemas/Uuid' }, stage_kind: { enum: [dev, review, validation, spec_discussion] }, seq: { type: integer, minimum: 1 }, agent_id: { type: ['string', 'null'] }, lease_epoch: { type: ['integer', 'null'] }, state: { enum: [queued, leased, running, succeeded, failed, canceled, recovery_pending] }, lease_active: { type: boolean }, exit_code: { type: ['integer', 'null'] }, failure_class: { type: ['string', 'null'] }, started_at: { type: ['string', 'null'] }, finished_at: { type: ['string', 'null'] } } }
     SyncStatus: { type: object, required: [state, last_reconciled_at], properties: { state: { enum: [live, stale, offline] }, last_reconciled_at: { type: ['string', 'null'], format: date-time }, lag_seconds: { type: ['number', 'null'] } } }
     TestRunRequest: { type: object, required: [case_ids, commit_sha, env], additionalProperties: false, description: "whitelisted case IDs only; no shell", properties: { case_ids: { type: array, items: { type: string, pattern: '^[A-Z][0-9]-[0-9]{3}$' }, minItems: 1 }, commit_sha: { $ref: '#/components/schemas/Sha' }, env: { enum: [fake, sandbox, live] } } }
