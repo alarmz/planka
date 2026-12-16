@@ -161,7 +161,7 @@ function RunRow({ r, go }: { r: TestRun; go: (p: string) => void }) {
       <td><span className={`pill run-${r.status}`}>{r.status}</span></td>
       <td><code title={r.commit_sha}>{r.commit_sha.slice(0, 12)}</code></td>
       <td>{r.stage ?? '—'}</td>
-      <td className="muted">{r.case_ids.join(', ')}</td>
+      <td className="muted" data-testid="run-cases">{r.case_ids.join(', ')}</td>
     </tr>
   );
 }
@@ -360,7 +360,7 @@ function RunPage({ runId, go }: { runId: string; go: (p: string) => void }) {
   return (
     <section>
       <h2>測試執行 <code>{data.run_id}</code></h2>
-      <table className="card table">
+      <table className="card table" data-testid="run-table">
         <thead><tr><th>Run</th><th>結果</th><th>Commit</th><th>階段</th><th>案例</th></tr></thead>
         <tbody><RunRow r={data} go={go} /></tbody>
       </table>
