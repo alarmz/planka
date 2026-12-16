@@ -37,6 +37,9 @@ export function GraphPage({ projectId, go }: { projectId: string; go: (p: string
   const height = 20 + Math.max(1, ...[...cols.values()].map((v) => v.length)) * (H + GY);
   const title = new Map(data.nodes.map((n) => [n.id, (n as unknown as { title?: string }).title ?? n.id.slice(0, 8)]));
   const critical = new Set(data.critical_path);
+  // the table reads like the picture: left to right (prerequisites first), then by title
+  const ordered = [...data.nodes].sort((a, b) => (depth.get(a.id) ?? 0) - (depth.get(b.id) ?? 0)
+    || String(title.get(a.id)).localeCompare(String(title.get(b.id)), 'zh-Hant'));
   return (
     <section>
       <Crumb projectId={projectId} go={go} trail={[{ label: '依賴圖' }]} />
@@ -72,7 +75,7 @@ export function GraphPage({ projectId, go }: { projectId: string; go: (p: string
       <table className="card table" data-testid="graph-table">
         <thead><tr><th>任務</th><th>狀態</th><th>前置任務</th><th>等待中</th></tr></thead>
         <tbody>
-          {data.nodes.map((n) => (
+          {ordered.map((n) => (
             <tr key={n.id} data-testid="graph-row" data-task-id={n.id}>
               <td><Link to={`/projects/${projectId}/tasks/${n.id}`} go={go}>{title.get(n.id)}</Link></td>
               <td><span className={`pill st-${n.state}`}>{STATE_LABEL[n.state] ?? n.state}</span></td>
