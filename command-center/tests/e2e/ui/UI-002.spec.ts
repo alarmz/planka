@@ -15,7 +15,10 @@ import { request as pwRequest, type Page } from '@playwright/test';
 const PROPOSAL: Proposal = { tasks: [
   { key: 'A', title: 'UI-002 前置任務', capability: 'dev', priority: 1, requirement_ids: ['REQ-1'], depends_on: [] },
   { key: 'B', title: 'UI-002 後續任務', capability: 'dev', priority: 2, requirement_ids: ['REQ-2'], depends_on: ['A'] },
-] };
+  { key: 'C', title: 'UI-002 第三步', capability: 'dev', priority: 2, requirement_ids: ['REQ-3'], depends_on: ['B'] },
+  { key: 'D', title: 'UI-002 第四步', capability: 'dev', priority: 2, requirement_ids: ['REQ-4'], depends_on: ['C'] },
+  { key: 'E', title: 'UI-002 第五步', capability: 'dev', priority: 2, requirement_ids: ['REQ-5'], depends_on: ['D'] },
+] }; // a five-step chain: an unordered table lists it in dependency order by chance only 1 time in 120
 const RAW_STATES = /^(idle|busy|online|offline|draining|disabled|REGISTERED|PLANNED|DEPRECATED)$/;
 
 async function noHorizontalScroll(page: Page, what: string) {
@@ -75,6 +78,12 @@ test('UI-002 | 全站畫面巡檢', {
       await expect.soft(crumb.getByRole('link').first(), `${what}: breadcrumb links back`).toBeVisible();
     }
   }
+
+  // 依賴圖的表格檢視：前置任務排在依賴它的任務前面（和圖由左到右的順序一致）
+  await page.goto(`${engineUrl()}/projects/${seeded.projectId}/graph`);
+  await expect(page.getByTestId('graph-row')).toHaveCount(5);
+  const rowOrder = await page.getByTestId('graph-row').evaluateAll((els) => els.map((e) => e.getAttribute('data-task-id')));
+  expect.soft(rowOrder, 'graph table lists prerequisites first').toEqual(['A', 'B', 'C', 'D', 'E'].map((k) => tasks[k].id));
 
   // 專案列表：每個專案都有依賴圖、規格、Repository 的入口（總覽已有，專案頁沒有）
   await page.goto(`${engineUrl()}/projects`);
