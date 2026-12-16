@@ -371,7 +371,6 @@ Engine 和 Planka 的對帳暫時落後，畫面可能不是最新的。等它�
 - Agent 用模擬 provider；真的接 Claude／Codex 需要 owner 核准（D-03／D-06）。
 - GitLab 目前是本機 GitLab CE sandbox，公司正式 GitLab 尚未接上（ADR-0018）。
 - 只能從主機本身（127.0.0.1）開啟。
-- 測試執行頁的「案例」欄位很長時會超出表格寬度。
 
 ## 附錄
 
