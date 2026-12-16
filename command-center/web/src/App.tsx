@@ -1,6 +1,6 @@
 // Command Center web shell (W5/W7, ADR-0010 §7): login, project list, task detail, test-run page.
 // data-testid / data-state attributes carry raw enums for tests; visible text is zh-TW.
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { api, ApiError, post, put, type Agent, type Approval, type Attempt, type Attention, type Dashboard, type Project, type Sync, type Task,
   type TestRun } from './api';
 import { canWrite, Denied, fmt, STATE_LABEL, usePoll } from './common';
@@ -161,7 +161,8 @@ function RunRow({ r, go }: { r: TestRun; go: (p: string) => void }) {
       <td><span className={`pill run-${r.status}`}>{r.status}</span></td>
       <td><code title={r.commit_sha}>{r.commit_sha.slice(0, 12)}</code></td>
       <td>{r.stage ?? '—'}</td>
-      <td className="muted" data-testid="run-cases">{r.case_ids.join(', ')}</td>
+      <td className="muted wrap" data-testid="run-cases">
+        {r.case_ids.map((c, i) => <Fragment key={c}>{i > 0 && ', '}<span className="nobr">{c}</span></Fragment>)}</td>
     </tr>
   );
 }
