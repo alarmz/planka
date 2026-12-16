@@ -99,3 +99,19 @@ h3.first { margin-top: 0; }
 .inline-form { display: flex; gap: 12px; align-items: end; flex-wrap: wrap; margin-top: 8px; }
 ul.checks { list-style: none; padding: 0; margin: 6px 0; } ul.checks li { padding: 2px 0; white-space: normal; }
 details.check summary { cursor: pointer; }
+/* UI walkthrough (UI-002): breadcrumbs, spacing, secondary actions, narrow screens */
+.crumb { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 6px; }
+.crumb .sep { color: #a0a7b4; } .crumb .crumb-project { color: var(--ink); font-weight: 600; }
+h2 + p.small { margin-bottom: 12px; }
+.proj-head { display: flex; align-items: center; gap: 12px; } .proj-head .row-btn { flex: 1; }
+.proj-links { padding-right: 16px; white-space: nowrap; }
+.task-controls { margin: 12px 0 0; }
+button.secondary { background: #fff; color: var(--ink); border: 1px solid #c9ced8; }
+button.secondary:hover { background: #f3f5f8; }
+input.grow { flex: 1; min-width: 300px; }
+.rerun { margin-top: 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.rerun select { min-width: 280px; }
+@media (max-width: 1200px) {
+  .table td { white-space: normal; }
+  .table td code, .table td .pill { white-space: nowrap; }
+}

@@ -1,6 +1,6 @@
 // Project dependency graph (SPEC §3.3, ADR-0012 §4, §6): layered SVG + an equivalent, keyboard-usable table.
 import { api, type Graph } from './api';
-import { Denied, Link, STATE_LABEL, usePoll } from './common';
+import { Crumb, Denied, Link, STATE_LABEL, usePoll } from './common';
 
 const W = 190;
 const H = 54;
@@ -39,6 +39,7 @@ export function GraphPage({ projectId, go }: { projectId: string; go: (p: string
   const critical = new Set(data.critical_path);
   return (
     <section>
+      <Crumb projectId={projectId} go={go} trail={[{ label: '依賴圖' }]} />
       <h2>依賴圖</h2>
       <p className="muted small" data-testid="critical-path" data-task-ids={data.critical_path.join(',')}>
         關鍵路徑：{data.critical_path.length ? data.critical_path.map((id) => title.get(id)).join(' → ') : '（無未完成的鏈）'}

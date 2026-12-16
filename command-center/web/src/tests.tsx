@@ -22,6 +22,7 @@ const PROBLEM_LABEL: Record<string, string> = { missing: '檔案不存在', hash
 const STAGES = ['S0', 'S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7'];
 const RESULTS = ['PASS', 'FAIL', 'BLOCKED', 'SKIPPED', 'FLAKY', 'INFRA_ERROR', 'NOT_RUN', 'EVIDENCE_INCOMPLETE'];
 const COVERAGE_LABEL: Record<string, string> = { covered: '已通過', failing: '最近一次失敗', untested: '尚未執行', planned: '尚未建立測試' };
+const CASE_STATUS: Record<string, string> = { REGISTERED: '已登錄', DEPRECATED: '已停用' };
 const content = (id: string) => `/api/v1/evidence/${id}/content`;
 
 export function TestCenter({ go }: { go: (p: string) => void }) {
@@ -39,18 +40,12 @@ export function TestCenter({ go }: { go: (p: string) => void }) {
           <option value="">全部</option>{STAGES.map((s) => <option key={s} value={s}>{s}</option>)}</select></label>
         <label>需求 <input data-testid="filter-requirement" value={f.requirement} onChange={set('requirement')} placeholder="FR-P3-004" /></label>
         <label>結果 <select data-testid="filter-status" value={f.status} onChange={set('status')}>
-          <option value="">全部</option><option value="PLANNED">PLANNED（尚未建立）</option>
+          <option value="">全部</option><option value="PLANNED">尚未建立測試</option>
           {RESULTS.map((s) => <option key={s} value={s}>{s}</option>)}</select></label>
         <label>Commit <input data-testid="filter-commit" value={f.commit} onChange={set('commit')} placeholder="SHA 開頭" /></label>
       </div>
       {!data ? <p className="muted">載入中…</p> : (
         <>
-          <h3>未覆蓋的需求（{data.uncovered_requirements.length}）</h3>
-          <ul className="uncovered" data-testid="uncovered-requirements">
-            {data.uncovered_requirements.map((r) => (
-              <li key={r} data-testid="uncovered" data-requirement={r} data-coverage={data.coverage[r]}>
-                <code>{r}</code> <span className="muted">{COVERAGE_LABEL[data.coverage[r]] ?? data.coverage[r]}</span></li>))}
-          </ul>
           <table className="card table" data-testid="case-table">
             <thead><tr><th>案例</th><th>需求</th><th>階段</th><th>必要</th><th>狀態</th><th>最近結果</th><th>Commit</th></tr></thead>
             <tbody>
@@ -61,13 +56,19 @@ export function TestCenter({ go }: { go: (p: string) => void }) {
                   <td><code>{c.requirement_id}</code></td>
                   <td>{c.stage}</td>
                   <td>{c.required ? '必要' : '選用'}</td>
-                  <td>{c.status === 'PLANNED' ? <span className="pill">PLANNED 尚未建立測試</span> : c.status}</td>
+                  <td>{c.status === 'PLANNED' ? <span className="pill">尚未建立測試</span> : CASE_STATUS[c.status] ?? c.status}</td>
                   <td>{c.last ? <span className={`pill run-${c.last.status}`}>{c.last.status}</span> : <span className="muted">尚未執行</span>}
                     {c.flaky === 'FLAKY' && <span className="pill run-FLAKY" data-testid="flaky-badge">FLAKY・阻擋中</span>}</td>
                   <td>{c.last ? <code title={c.last.commit_sha}>{c.last.commit_sha.slice(0, 12)}</code> : '—'}</td>
                 </tr>))}
             </tbody>
           </table>
+          <h3>未覆蓋的需求（{data.uncovered_requirements.length}）</h3>
+          <ul className="uncovered" data-testid="uncovered-requirements">
+            {data.uncovered_requirements.map((r) => (
+              <li key={r} data-testid="uncovered" data-requirement={r} data-coverage={data.coverage[r]}>
+                <code>{r}</code> <span className="muted">{COVERAGE_LABEL[data.coverage[r]] ?? data.coverage[r]}</span></li>))}
+          </ul>
         </>)}
     </section>
   );
@@ -112,8 +113,8 @@ export function CasePage({ caseId, go }: { caseId: string; go: (p: string) => vo
         </tbody>
       </table>
       {data.case.status === 'REGISTERED' && commits.length > 0 && (
-        <div className="card" data-testid="rerun">
-          <h3>重跑已登錄的測試</h3>
+        <div className="card pad rerun" data-testid="rerun">
+          <h3 className="first">重跑已登錄的測試</h3>
           <p className="muted small">只能選擇這個案例、已有執行紀錄的 commit 與核准的環境；不能輸入指令。</p>
           <label>Commit <select data-testid="rerun-commit" value={commit || commits[0]} onChange={(e) => setCommit(e.target.value)}>
             {commits.map((c) => <option key={c} value={c}>{c.slice(0, 12)}</option>)}</select></label>

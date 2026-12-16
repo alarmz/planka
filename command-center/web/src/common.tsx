@@ -1,6 +1,6 @@
 // Shared UI pieces: labels, polling hook, links, error banner. Visible text is zh-TW; data-* attributes carry raw enums.
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { ApiError } from './api';
+import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { api, ApiError, type Project } from './api';
 
 export const STATE_LABEL: Record<string, string> = {
   DRAFT: '草稿', WAIT_APPROVAL: '待核准', BLOCKED: '受阻', READY: '可派工', LEASED: '已指派', RUNNING: '執行中',
@@ -9,6 +9,10 @@ export const STATE_LABEL: Record<string, string> = {
   FAILED: '失敗',
 };
 export const STATES = Object.keys(STATE_LABEL);
+export const AGENT_LABEL: Record<string, string> = {
+  idle: '閒置', online: '在線', busy: '工作中', draining: '排空中', disabled: '已停用', offline: '離線', auth_required: '需重新認證',
+  quarantined: '已隔離',
+};
 
 export const fmt = (ts: string | null | undefined) => (ts ? new Date(ts).toLocaleString('zh-TW', { hour12: false }) : '—');
 
@@ -52,3 +56,15 @@ export function Denied({ error }: { error: ApiError }) {
 }
 
 export const canWrite = (role: string | null | undefined) => role === 'operator' || role === 'owner';
+
+/** 專案 › <project name> › …trail: every project sub-page says which project it belongs to and links back. */
+export function Crumb({ projectId, go, trail = [] }: { projectId: string; go: (p: string) => void; trail?: { label: ReactNode; to?: string }[] }) {
+  const projects = usePoll(() => api<{ items: Project[] }>('/projects'), 0, []);
+  const name = projects.data?.items.find((p) => p.id === projectId)?.name ?? '…';
+  return (
+    <nav className="crumb muted small" data-testid="crumb" data-project-id={projectId}>
+      <Link to="/projects" go={go}>專案</Link><span className="sep">›</span><strong className="crumb-project">{name}</strong>
+      {trail.map((t, i) => <Fragment key={i}><span className="sep">›</span>{t.to ? <Link to={t.to} go={go}>{t.label}</Link> : <span>{t.label}</span>}</Fragment>)}
+    </nav>
+  );
+}

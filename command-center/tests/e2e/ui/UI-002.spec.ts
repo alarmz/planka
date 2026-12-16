@@ -94,6 +94,7 @@ test('UI-002 | 全站畫面巡檢', {
   // 任務頁：先看到任務是什麼，再看到操作；操作區有內距；受阻原因寫前置任務名稱
   await page.goto(taskPageUrl(seeded.projectId, tasks.B.id));
   await expect(page.getByTestId('task-state')).toHaveAttribute('data-state', 'BLOCKED');
+  await expect(page.getByTestId('task-controls'), 'an operator gets the task controls').toBeVisible();
   const order = await page.evaluate(() => {
     const head = document.querySelector('[data-testid="task-head"]');
     const ctl = document.querySelector('[data-testid="task-controls"]');

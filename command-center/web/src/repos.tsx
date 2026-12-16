@@ -2,7 +2,7 @@
 // Secrets are server files: this page only shows 已設定 / 缺少 / 權限錯誤 and never asks for a token.
 import { useState, type FormEvent } from 'react';
 import { api, ApiError, patch, post, put } from './api';
-import { Banner, Denied, fmt, Link, usePoll } from './common';
+import { Banner, Crumb, Denied, fmt, Link, usePoll } from './common';
 
 export type SecretState = 'present' | 'missing' | 'bad_mode';
 export type RepoCheckItem = { name: string; status: 'pass' | 'fail' | 'skipped'; detail: string };
@@ -201,8 +201,8 @@ export function ProjectRepositoryPage({ projectId, go }: { projectId: string; go
   };
   return (
     <section data-testid="project-repository" data-binding={r.repo_binding ?? 'none'} data-locked={r.locked ? 'true' : 'false'}>
+      <Crumb projectId={projectId} go={go} trail={[{ label: 'Repository' }]} />
       <h2>Repository</h2>
-      <p><Link to="/projects" go={go}>← 專案</Link></p>
       <div className="card">
         <p>目前綁定：<strong data-testid="repo-current">
           {r.repo_binding === 'gitlab' && r.target ? `GitLab：${r.target.connection_name} / ${r.target.project_path}`
