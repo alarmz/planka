@@ -115,3 +115,4 @@ input.grow { flex: 1; min-width: 300px; }
   .table td { white-space: normal; }
   .table td code, .table td .pill { white-space: nowrap; }
 }
+.controls > span { display: inline-flex; align-items: center; gap: 8px; }
