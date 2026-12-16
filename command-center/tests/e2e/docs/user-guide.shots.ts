@@ -12,7 +12,7 @@ import path from 'node:path';
 import { boardUrl, dbq, EngineApi, engineAdmin, engineUrl, plankaUiLogin, pollUntil, ROOT, seedBoard, taskPageUrl } from '../support/s1';
 import { command, tmpDir } from '../support/s2';
 import { createSpec, repoBind, saveRevision, startPipeline, stopPipeline, type Pipeline, type Proposal } from '../support/s3';
-import { importCatalog, importRun, runAt, stackHead } from '../support/s5';
+import { importCatalog, importRun, officialRuns, verifiesClean } from '../support/s5';
 
 const OUT = process.env.GUIDE_OUT ?? path.join(ROOT, 'docs', 'user-guide', 'img');
 const DEV = { username: 'guide_dev', password: `${randomBytes(12).toString('hex')}Aa1!` };
@@ -43,6 +43,8 @@ const SPEC_MD = `# 會員登入功能
 
 async function shot(page: Page, name: string, fullPage = false) {
   await page.waitForTimeout(600); // let the poll-driven panels settle
+  const sync = page.getByTestId('sync-status'); // Command Center pages: shoot only once the header says 已同步
+  if (await sync.count()) await expect(sync).toHaveAttribute('data-state', 'live', { timeout: 120_000 });
   await page.screenshot({ path: path.join(OUT, `${name}.png`), fullPage });
 }
 async function apiLogin(u: { username: string; password: string }): Promise<EngineApi> {
@@ -160,8 +162,9 @@ test('user guide screenshots', async ({ page, request, browser }) => {
   // 6. Test & Evidence Center: catalog, a case, and a signed run with its video, trace and screenshots.
   importCatalog();
   const CASE = 'C1-001'; // an e2e case: its run carries video, trace and screenshots
-  const run = runAt(stackHead(), CASE);
-  expect(run, `a clean signed e2e run of ${stackHead().slice(0, 12)} with ${CASE}`).not.toBeNull();
+  // the newest signed official run with this case that passes today's verifier (the guide needs no run of this exact commit)
+  const run = officialRuns().filter((r) => r.manifest.results.some((x) => x.case_id === CASE)).reverse().find(verifiesClean);
+  expect(run, `a clean signed official run with ${CASE}`).toBeTruthy();
   const runId = importRun(run!.dir, seeded.projectId);
   await page.goto(`${engineUrl()}/tests`);
   await shot(page, '13-tests');
