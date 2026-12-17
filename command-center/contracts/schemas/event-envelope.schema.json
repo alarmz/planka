@@ -9,7 +9,7 @@
     "event_id": { "$ref": "common.schema.json#/$defs/uuid" },
     "type": { "enum": ["task.transitioned", "attempt.leased", "attempt.started", "attempt.progress", "attempt.finished",
       "agent.health_changed", "spec.approved", "review.completed", "test.finished", "evidence.finalized",
-      "attention.raised", "attention.resolved"] },
+      "attention.raised", "attention.resolved", "task.question_asked", "task.question_answered"] },
     "schema_version": { "type": "integer", "minimum": 1 },
     "project_id": { "$ref": "common.schema.json#/$defs/uuid" },
     "aggregate_id": { "$ref": "common.schema.json#/$defs/uuid" },

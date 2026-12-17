@@ -225,7 +225,8 @@ def after_stage_failure(conn: Conn, t: dict[str, Any], att: dict[str, Any], fcla
 
 def after_failure(conn: Conn, t: dict[str, Any], att: dict[str, Any], fclass: str | None, actor: str, cid: str | None) -> dict[str, Any]:
     """Apply the retry policy to a locked task whose attempt failed and whose process is confirmed stopped."""
-    used = must(conn.execute("select count(*) n from engine.attempts where task_id = %s and stage_kind = 'dev'", [t["id"]]).fetchone())["n"]
+    used = must(conn.execute("""select count(*) n from engine.attempts
+                                where task_id = %s and stage_kind = 'dev' and state <> 'needs_input'""", [t["id"]]).fetchone())["n"]
     d = policy.retry_decision(fclass, int(used), int(t["retry_budget"]))
     if d.agent_state and att["agent_id"]:
         set_agent_state(conn, att["agent_id"], d.agent_state, actor, f"attempt {att['id']}: {fclass}", cid)

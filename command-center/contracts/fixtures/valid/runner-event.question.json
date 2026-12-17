@@ -1,0 +1,21 @@
+{
+  "attempt_id": "22222222-2222-4222-8222-222222222222",
+  "epoch": 3,
+  "seq": 2,
+  "kind": "question",
+  "at": "2026-12-17T07:00:00Z",
+  "data": {
+    "kind": "single",
+    "prompt": "Choose the output format",
+    "options": [
+      {
+        "key": "1",
+        "label": "CSV"
+      },
+      {
+        "key": "2",
+        "label": "JSON"
+      }
+    ]
+  }
+}
