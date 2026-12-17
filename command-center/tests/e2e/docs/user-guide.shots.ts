@@ -10,7 +10,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { boardUrl, dbq, EngineApi, engineAdmin, engineUrl, plankaUiLogin, pollUntil, ROOT, seedBoard, taskPageUrl } from '../support/s1';
-import { command, tmpDir } from '../support/s2';
+import { command, registerFleetAgent, tmpDir } from '../support/s2';
 import { createSpec, repoBind, saveRevision, startPipeline, stopPipeline, type Pipeline, type Proposal } from '../support/s3';
 import { importCatalog, importRun, officialRuns, verifiesClean } from '../support/s5';
 
@@ -180,4 +180,14 @@ test('user guide screenshots', async ({ page, request, browser }) => {
   await ownerPage.goto(`${engineUrl()}/projects/${seeded.projectId}/repository`);
   await shot(ownerPage, '17-project-repository', true);
   await ownerPage.close();
+
+  // 8. The overview's Agent table with more than one page (20 a page): register idle extra agents on the demo project, last,
+  //    so the earlier overview shots keep the three pipeline agents.
+  for (let i = 0; i < 22; i++) registerFleetAgent(tmpDir('guide-agents'), 'claude-ai01', [seeded.projectId], ['dev']);
+  await page.goto(`${engineUrl()}/`);
+  const pager = page.getByTestId('agent-pager');
+  await expect(pager).toBeVisible({ timeout: 60_000 });
+  await page.waitForTimeout(600);
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await shot(page, '02c-overview-agent-pager');
 });

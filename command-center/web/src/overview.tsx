@@ -7,6 +7,7 @@ import { AGENT_LABEL, Banner, fmt, Link, STATE_LABEL, STATES } from './common';
 type StreamState = 'connecting' | 'live' | 'reconnecting' | 'resync';
 type Filters = { project_id: string; state: string; priority: string; agent_id: string; owner: string };
 const NO_FILTER: Filters = { project_id: '', state: '', priority: '', agent_id: '', owner: '' };
+const AGENT_PAGE = 20; // the overview lists agents a page at a time (UI-003); the Agent 群組 page has the full list
 const STALL_MS = 5000; // server pings every 2 s; silence longer than this means the connection is gone
 
 function query(f: Filters): string {
@@ -196,18 +197,7 @@ export function Overview({ go }: { go: (p: string) => void }) {
       <h3>需要處理</h3>
       <AttentionTable items={snap?.attention ?? []} go={go} act={act} />
       <h3>Agent</h3>
-      <table className="card table">
-        <thead><tr><th>帳號</th><th>狀態</th><th>能力</th><th>目前 attempt</th><th>最後心跳</th></tr></thead>
-        <tbody>
-          {(snap?.agents ?? []).map((a) => (
-            <tr key={a.id} data-testid="overview-agent" data-agent-id={a.id} data-state={a.state}>
-              <td>{a.unix_user} <code className="muted">{a.id.slice(0, 8)}</code></td><td>{AGENT_LABEL[a.state] ?? a.state}</td><td>{a.capabilities.join(', ')}</td>
-              <td><code>{a.current_attempt_id?.slice(0, 8) ?? '—'}</code></td><td>{fmt(a.heartbeat_at)}</td>
-            </tr>
-          ))}
-          {snap && snap.agents.length === 0 && <tr><td colSpan={5} className="muted">沒有可見的 agent</td></tr>}
-        </tbody>
-      </table>
+      <AgentTable agents={snap?.agents ?? null} />
       <h3>最近事件</h3>
       <ol className="card events">
         {log.map((e) => (
@@ -218,6 +208,37 @@ export function Overview({ go }: { go: (p: string) => void }) {
         {log.length === 0 && <li className="muted">連線後的新事件會出現在這裡</li>}
       </ol>
     </section>
+  );
+}
+
+function AgentTable({ agents }: { agents: Dashboard['agents'] | null }) {
+  const [page, setPage] = useState(0);
+  const total = agents?.length ?? 0;
+  const pages = Math.max(1, Math.ceil(total / AGENT_PAGE));
+  const at = Math.min(page, pages - 1); // the list can shrink under a live refresh
+  const shown = (agents ?? []).slice(at * AGENT_PAGE, (at + 1) * AGENT_PAGE);
+  return (
+    <>
+      <table className="card table">
+        <thead><tr><th>帳號</th><th>狀態</th><th>能力</th><th>目前 attempt</th><th>最後心跳</th></tr></thead>
+        <tbody>
+          {shown.map((a) => (
+            <tr key={a.id} data-testid="overview-agent" data-agent-id={a.id} data-state={a.state}>
+              <td>{a.unix_user} <code className="muted">{a.id.slice(0, 8)}</code></td><td>{AGENT_LABEL[a.state] ?? a.state}</td><td>{a.capabilities.join(', ')}</td>
+              <td><code>{a.current_attempt_id?.slice(0, 8) ?? '—'}</code></td><td>{fmt(a.heartbeat_at)}</td>
+            </tr>
+          ))}
+          {agents && total === 0 && <tr><td colSpan={5} className="muted">沒有可見的 agent</td></tr>}
+        </tbody>
+      </table>
+      {total > AGENT_PAGE && (
+        <div className="pager" data-testid="agent-pager">
+          <button className="secondary" data-testid="agent-page-prev" disabled={at === 0} onClick={() => setPage(at - 1)}>上一頁</button>
+          <span className="muted small" data-testid="agent-page-info">第 {at + 1} / {pages} 頁，共 {total} 個</span>
+          <button className="secondary" data-testid="agent-page-next" disabled={at >= pages - 1} onClick={() => setPage(at + 1)}>下一頁</button>
+        </div>
+      )}
+    </>
   );
 }
 
