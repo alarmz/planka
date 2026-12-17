@@ -193,19 +193,26 @@ def _done(conn: Conn, t: dict[str, Any], key: str, digest: str, cmd: str, actor:
 
 
 def _assign(conn: Conn, t: dict[str, Any], key: str, digest: str, body: dict[str, Any], actor: str, cid: str) -> tuple[int, dict[str, Any]]:
-    """Pin a task to one agent (ADR-0011 §5). Allowed before dispatch only; changes no state, bumps the version."""
+    """Set or clear the dev pin before dispatch (ADR-0021)."""
+    from cc_engine.domain import fleet
+
     if t["state"] not in ("HOLD", "READY", "DRAFT", "WAIT_APPROVAL"):
         raise conflict("version_conflict", "a task can be assigned only before it is dispatched", state=t["state"])
     agent_id = body.get("agent_id")
-    if not agent_id or not conn.execute("select 1 from engine.agents where id = %s", [agent_id]).fetchone():
-        raise ApiError(422, "validation_failed", "assign needs an existing agent_id")
+    reasons = ["請提供 agent_id，或以 null 取消指定。"] if "agent_id" not in body else []
+    if agent_id is not None:
+        reasons = fleet.assign_errors(conn, t, agent_id)
+    if reasons:
+        raise ApiError(422, "validation_failed", "無法套用 agent 指定。", {"reasons": reasons})
     new = must(conn.execute("""update engine.tasks set pinned_agent = %s, version = version + 1, updated_at = now()
                                where id = %s returning *""", [agent_id, t["id"]]).fetchone())
-    emit(conn, t["project_id"], t["id"], new["version"], "task.assigned", {"agent_id": str(agent_id), "actor": actor}, cid)
+    if t["pinned_agent"] != new["pinned_agent"]:
+        fleet.clear_pin_wait(conn, t["id"], actor, "已更改或取消指定的 agent。", cid)
+    emit(conn, t["project_id"], t["id"], new["version"], "task.assigned", {"agent_id": _s(new["pinned_agent"]), "actor": actor}, cid)
     resp = {"accepted": True, "version": new["version"], "state": new["state"], "status": "confirmed"}
     conn.execute("""insert into engine.command_results (task_id, idempotency_key, request_digest, command, actor, status_code, response_json)
                     values (%s,%s,%s,%s,%s,%s,%s)""", [t["id"], key, digest, "assign", actor, 200, Jsonb(resp)])
-    audit(conn, actor, "task.assign", f"task:{t['id']}", str(agent_id), cid)
+    audit(conn, actor, "task.assign", f"task:{t['id']}", _s(new["pinned_agent"]) or "auto", cid)
     return 200, resp
 
 
