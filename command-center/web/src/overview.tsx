@@ -242,30 +242,45 @@ function AgentTable({ agents }: { agents: Dashboard['agents'] | null }) {
   );
 }
 
+const ATTENTION_KIND: Record<NonNullable<Attention['kind']>, string> = {
+  fault: '系統異常', question: '等你回答', pin_wait: '指定的 agent 無法接手',
+};
+
 export function AttentionTable({ items, go, act }: { items: Attention[]; go: (p: string) => void; act: (fn: () => Promise<unknown>) => Promise<void> }) {
+  const [kind, setKind] = useState('');
+  const shown = kind ? items.filter((item) => (item.kind ?? 'fault') === kind) : items;
   return (
-    <table className="card table">
-      <thead><tr><th>嚴重度</th><th>內容</th><th>次數</th><th>狀態</th><th>最後發生</th><th>證據</th><th /></tr></thead>
-      <tbody>
-        {items.map((x) => (
-          <tr key={x.id} data-testid="attention-row" data-dedup-key={x.dedup_key} data-state={x.state} data-occurrences={x.occurrences}>
-            <td>{x.severity}</td>
-            <td className="wrap">{x.message}<div className="muted small"><code>{x.dedup_key}</code></div></td>
-            <td>{x.occurrences}</td>
-            <td>{x.state === 'open' ? '未處理' : x.state === 'acked' ? '已確認（尚未解決）' : `已解決${x.resolution ? `：${x.resolution}` : ''}`}</td>
-            <td>{fmt(x.last_seen_at ?? x.created_at)}</td>
-            <td>
-              {x.links.task_id && <Link to={`/tasks/${x.links.task_id}`} go={go} testid="attention-link">任務</Link>}
-              {x.links.agent_id && <>{' '}<Link to="/agents" go={go} testid="attention-link">Agent</Link></>}
-            </td>
-            <td>
-              {x.state === 'open' && <button data-testid="attention-ack" onClick={() => act(() => post(`/attentions/${x.id}/ack`, {}))}>確認</button>}{' '}
-              {x.state !== 'resolved' && <button data-testid="attention-resolve" onClick={() => act(() => post(`/attentions/${x.id}/resolve`, { reason: '已處理' }))}>解決</button>}
-            </td>
-          </tr>
-        ))}
-        {items.length === 0 && <tr><td colSpan={7} className="muted">目前沒有待處理事項</td></tr>}
-      </tbody>
-    </table>
+    <>
+      <div className="controls">
+        <label>類別<select data-testid="attention-kind-filter" value={kind} onChange={(e) => setKind(e.target.value)}>
+          <option value="">全部</option>
+          {Object.entries(ATTENTION_KIND).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select></label>
+      </div>
+      <table className="card table attention-table">
+        <thead><tr><th>嚴重度</th><th>內容</th><th>次數</th><th>狀態</th><th>最後發生</th><th>證據</th><th /><th scope="col">類別</th></tr></thead>
+        <tbody>
+          {shown.map((x) => (
+            <tr key={x.id} data-testid="attention-row" data-dedup-key={x.dedup_key} data-state={x.state} data-occurrences={x.occurrences}>
+              <td>{x.severity}</td>
+              <td className="wrap">{x.message}<div className="muted small"><code>{x.dedup_key}</code></div></td>
+              <td>{x.occurrences}</td>
+              <td>{x.state === 'open' ? '未處理' : x.state === 'acked' ? '已確認（尚未解決）' : `已解決${x.resolution ? `：${x.resolution}` : ''}`}</td>
+              <td>{fmt(x.last_seen_at ?? x.created_at)}</td>
+              <td>
+                {x.links.task_id && <Link to={`/tasks/${x.links.task_id}`} go={go} testid="attention-link">任務</Link>}
+                {x.links.agent_id && <>{' '}<Link to="/agents" go={go} testid="attention-link">Agent</Link></>}
+              </td>
+              <td>
+                {x.state === 'open' && <button data-testid="attention-ack" onClick={() => act(() => post(`/attentions/${x.id}/ack`, {}))}>確認</button>}{' '}
+                {x.state !== 'resolved' && <button data-testid="attention-resolve" onClick={() => act(() => post(`/attentions/${x.id}/resolve`, { reason: '已處理' }))}>解決</button>}
+              </td>
+              <td data-testid="attention-kind" data-kind={x.kind ?? 'fault'}>{ATTENTION_KIND[x.kind ?? 'fault']}</td>
+            </tr>
+          ))}
+          {shown.length === 0 && <tr><td colSpan={8} className="muted">{kind ? '此類別沒有待處理事項' : '目前沒有待處理事項'}</td></tr>}
+        </tbody>
+      </table>
+    </>
   );
 }
