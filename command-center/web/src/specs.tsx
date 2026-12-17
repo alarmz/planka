@@ -2,7 +2,7 @@
 // agent), images, immutable revisions, owner approval bound to the digest, atomic materialization into a task DAG.
 import { useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, post, uploadFile, type AttachmentMeta, type Spec, type SpecMessage, type SpecRevision } from './api';
-import { Banner, canWrite, Denied, fmt, Link, usePoll } from './common';
+import { Banner, canWrite, Crumb, Denied, fmt, Link, usePoll } from './common';
 import { Markdown } from './markdown';
 
 const REV_LABEL: Record<string, string> = { draft: '草稿', approved: '已核准', superseded: '已被取代' };
@@ -38,6 +38,7 @@ export function SpecsPage({ projectId, go }: { projectId: string; go: (p: string
   if (list.error && !list.data) return <Denied error={list.error} />;
   return (
     <section>
+      <Crumb projectId={projectId} go={go} trail={[{ label: '規格' }]} />
       <h2>規格</h2>
       {err && <Banner text={err} />}
       <form className="card controls pad" onSubmit={create}>
@@ -138,7 +139,7 @@ export function SpecStudio({ specId, go }: { specId: string; go: (p: string) => 
   });
   return (
     <section>
-      <p className="muted small"><Link to={`/projects/${s.project_id}/specs`} go={go}>← 規格列表</Link></p>
+      <Crumb projectId={s.project_id} go={go} trail={[{ label: '規格', to: `/projects/${s.project_id}/specs` }, { label: s.title }]} />
       <h2>{s.title}</h2>
       {err && <Banner text={err} />}
       <div className="studio">
@@ -194,7 +195,7 @@ export function SpecStudio({ specId, go }: { specId: string; go: (p: string) => 
           </table>
           {s.role === 'owner' && latest && latest.status === 'draft' && (
             <div className="controls">
-              <input data-testid="approve-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="核准理由" />
+              <input data-testid="approve-reason" className="grow" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="核准理由" />
               <button data-testid="approve-btn" disabled={busy === 'approve'} onClick={approve}>核准第 {latest.revision} 版</button>
             </div>
           )}

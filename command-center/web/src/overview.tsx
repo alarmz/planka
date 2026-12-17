@@ -2,7 +2,7 @@
 // The snapshot is the truth for counts; events only say "something changed after seq N" and are shown in the log once.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, post, type Attention, type Dashboard, type StreamEvent } from './api';
-import { Banner, fmt, Link, STATE_LABEL, STATES } from './common';
+import { AGENT_LABEL, Banner, fmt, Link, STATE_LABEL, STATES } from './common';
 
 type StreamState = 'connecting' | 'live' | 'reconnecting' | 'resync';
 type Filters = { project_id: string; state: string; priority: string; agent_id: string; owner: string };
@@ -201,7 +201,7 @@ export function Overview({ go }: { go: (p: string) => void }) {
         <tbody>
           {(snap?.agents ?? []).map((a) => (
             <tr key={a.id} data-testid="overview-agent" data-agent-id={a.id} data-state={a.state}>
-              <td>{a.unix_user} <code className="muted">{a.id.slice(0, 8)}</code></td><td>{a.state}</td><td>{a.capabilities.join(', ')}</td>
+              <td>{a.unix_user} <code className="muted">{a.id.slice(0, 8)}</code></td><td>{AGENT_LABEL[a.state] ?? a.state}</td><td>{a.capabilities.join(', ')}</td>
               <td><code>{a.current_attempt_id?.slice(0, 8) ?? '—'}</code></td><td>{fmt(a.heartbeat_at)}</td>
             </tr>
           ))}
