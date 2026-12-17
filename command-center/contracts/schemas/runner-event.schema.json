@@ -9,7 +9,7 @@
     "attempt_id": { "$ref": "common.schema.json#/$defs/uuid" },
     "epoch": { "type": "integer", "minimum": 1 },
     "seq": { "type": "integer", "minimum": 0 },
-    "kind": { "enum": ["started", "session", "message", "tool_start", "tool_end", "progress", "error", "finished", "unknown", "malformed"] },
+    "kind": { "enum": ["started", "session", "message", "tool_start", "tool_end", "progress", "error", "finished", "unknown", "malformed", "question"] },
     "at": { "$ref": "common.schema.json#/$defs/timestamp" },
     "data": { "type": "object" },
     "raw_ref": { "type": "string" },
@@ -18,7 +18,36 @@
       "evidence_missing", "artifact_tampered", "security_policy", "secret_detected"] }
   },
   "allOf": [
+    { "if": { "properties": { "kind": { "const": "question" } } },
+      "then": { "required": ["data"], "properties": { "data": { "$ref": "#/$defs/questionPayload" } } } },
     { "if": { "properties": { "kind": { "const": "finished" } } }, "then": { "required": ["data"], "properties": { "data": { "required": ["exit_code"] } } } },
     { "if": { "properties": { "kind": { "enum": ["unknown", "malformed"] } } }, "then": { "required": ["raw_ref"] } }
-  ]
+  ],
+  "$defs": {
+    "questionOption": {
+      "type": "object", "required": ["key", "label"],
+      "properties": { "key": { "type": "string", "pattern": "^[1-8]$" }, "label": { "type": "string", "minLength": 1, "pattern": "\\S" } }
+    },
+    "questionPayload": {
+      "type": "object", "required": ["kind", "prompt"],
+      "properties": {
+        "kind": { "enum": ["single", "multi", "text"] },
+        "prompt": { "type": "string", "minLength": 1, "maxLength": 1000, "pattern": "\\S" },
+        "options": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/questionOption" } },
+        "min_select": { "type": "integer", "minimum": 0, "maximum": 8 },
+        "max_select": { "type": "integer", "minimum": 0, "maximum": 8 },
+        "requires_owner": { "type": "boolean", "default": false }
+      },
+      "allOf": [
+        { "if": { "properties": { "kind": { "const": "text" } } },
+          "then": { "properties": { "options": { "maxItems": 0 }, "min_select": { "const": 0 }, "max_select": { "const": 0 } } },
+          "else": { "required": ["options"], "properties": { "options": { "minItems": 2 } } } },
+        { "if": { "properties": { "kind": { "const": "single" } } },
+          "then": { "properties": { "min_select": { "const": 1 }, "max_select": { "const": 1 } } } },
+        { "if": { "properties": { "kind": { "const": "multi" } } },
+          "then": { "properties": { "min_select": { "minimum": 1 }, "max_select": { "minimum": 1 } } } }
+      ],
+      "description": "Choice keys are consecutive strings starting at 1. Multi-selection bounds must satisfy min_select <= max_select <= option count."
+    }
+  }
 }

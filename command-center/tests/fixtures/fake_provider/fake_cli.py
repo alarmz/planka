@@ -18,7 +18,8 @@ Scenarios: success exit_error hang hang_ignore_term auth rate_limit malformed ma
            child_procs barrier long_task crash; S3: review_* validate_* smoke_break protected_change;
            S4 (ADR-0018): ci_break (adds a failing tests/*.sh), ci_break_once (only the first run per runner HOME),
            smoke_break_release (removes docs/RELEASE.md: CI passes, post-merge smoke fails),
-           review_changes_once (first review per runner HOME requests changes), review_bad_schema (findings without the SPEC fields)
+           review_changes_once (first review per runner HOME requests changes), review_bad_schema (findings without the SPEC fields);
+           F1: ask_single, ask_multi, ask_text, ask_invalid, ask_then_success.
 """
 from __future__ import annotations
 
@@ -30,11 +31,13 @@ import subprocess
 import sys
 import time
 import uuid
+from pathlib import Path
 
 SCENARIOS = ("success", "exit_error", "hang", "hang_ignore_term", "auth", "rate_limit", "malformed", "malformed_then_success",
              "unknown_event", "child_procs", "barrier", "long_task", "crash",
              "review_accept", "review_changes", "validate_pass", "validate_fail", "smoke_break", "protected_change",
-             "ci_break", "ci_break_once", "smoke_break_release", "review_changes_once", "review_bad_schema")
+             "ci_break", "ci_break_once", "smoke_break_release", "review_changes_once", "review_bad_schema",
+             "ask_single", "ask_multi", "ask_text", "ask_invalid", "ask_then_success")
 # S3 review/validation stages (ADR-0012 §5): the verdict is a structured agent message, the same in both dialects
 # ADR-0018 §5: review findings also carry the SPEC §6.2 review schema fields (path, line, reason, test_gap)
 _FINDING = {"severity": "major", "title": "missing test", "path": "work", "line": None, "reason": "the change has no test", "test_gap": True}
@@ -138,6 +141,21 @@ def main() -> int:
         trace()
 
     d.init()
+    if s.startswith("ask_"):
+        path = Path(".cc/question.json")
+        if s == "ask_then_success" and path.with_name("clarifications.json").is_file():
+            s = "success"
+        else:
+            kind = {"ask_multi": "multi", "ask_text": "text"}.get(s, "single")
+            options = [{"key": "1", "label": "CSV"}, {"key": "2", "label": "JSON"}]
+            payload = {"kind": kind, "prompt": "Choose the output format", "options": [] if kind == "text" else options}
+            if s == "ask_multi":
+                payload.update({"min_select": 1, "max_select": 2})
+            if s == "ask_invalid":
+                payload["options"] = []
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            return 0
     if s == "success":
         work_change(d.session)
         d.message("working on the task")
