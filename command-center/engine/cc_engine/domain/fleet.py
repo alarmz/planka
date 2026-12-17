@@ -195,18 +195,18 @@ def set_agent_state(conn: Conn, agent_id: Any, state: str, actor: str, why: str,
 
 # ---------------------------------------------------------------- attentions
 def raise_attention(conn: Conn, dedup_key: str, severity: str, message: str, *, project_id: Any = None, agent_id: Any = None,
-                    task_id: Any = None, attempt_id: Any = None) -> None:
+                    task_id: Any = None, attempt_id: Any = None, kind: str = "fault") -> None:
     """One record per fault key (ADR-0012 §9): a repeat counts an occurrence, refreshes the evidence links and re-opens a
     record that was acked or resolved: ack is not resolution, and a fault that comes back is news."""
-    conn.execute("""insert into engine.attentions (dedup_key, severity, message, project_id, agent_id, task_id, attempt_id)
-                    values (%s, %s, %s, %s, %s, %s, %s)
+    conn.execute("""insert into engine.attentions (dedup_key, severity, message, project_id, agent_id, task_id, attempt_id, kind)
+                    values (%s, %s, %s, %s, %s, %s, %s, %s)
                     on conflict (dedup_key) do update set occurrences = engine.attentions.occurrences + 1, last_seen_at = clock_timestamp(),
-                      message = excluded.message, severity = excluded.severity,
+                      message = excluded.message, severity = excluded.severity, kind = excluded.kind,
                       task_id = coalesce(excluded.task_id, engine.attentions.task_id),
                       attempt_id = coalesce(excluded.attempt_id, engine.attentions.attempt_id),
                       reopened_count = engine.attentions.reopened_count + (engine.attentions.state <> 'open')::int,
                       state = 'open', resolved_at = null, resolved_by = null, resolution = null""",
-                 [dedup_key, severity, message, project_id, agent_id, task_id, attempt_id])
+                 [dedup_key, severity, message, project_id, agent_id, task_id, attempt_id, kind])
 
 
 def condition_active(conn: Conn, x: dict[str, Any]) -> bool:

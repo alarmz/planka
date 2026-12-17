@@ -211,6 +211,17 @@ def cmd_board_add_waiting(a: argparse.Namespace) -> int:
             mapping["waiting"] = a.list_id
             conn.execute("update engine.board_bindings set list_mapping = %s where project_id = %s", [json.dumps(mapping), project_id])
             service.audit(conn, "admin", "board.add_waiting", f"board:{board_id}", "ok", None)
+        waiting = [r["planka_card_id"] for r in conn.execute(
+            """select planka_card_id from engine.tasks where project_id = %s and state = 'NEEDS_ATTENTION'
+               and planka_card_id is not null and card_state is distinct from 'deleted'""", [project_id]).fetchall()]
+    pk = planka_admin()
+    for card_id in waiting:  # move the cards that already wait now; reconcile would get there, but only on its next full pass
+        try:
+            if pk.card(card_id)["listId"] != a.list_id:
+                pk.move_card(card_id, a.list_id)
+        except PlankaError as e:
+            if e.status != 404:
+                raise
     return out({"project_id": str(project_id), "list_id": a.list_id})
 
 

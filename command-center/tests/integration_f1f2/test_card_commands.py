@@ -170,7 +170,7 @@ def test_card_answer_refuses_unmapped_viewer_nonmember_and_invalid_selection(set
     _, result = _reply(stack, planka, card_id, "1999999999999999999")
     assert "帳號尚未對應" in result
 
-    username = f"p2-{uuid.uuid4().hex[:12]}"
+    username = f"p2{uuid.uuid4().hex[:12]}"
     viewer = _item(planka.post("/api/users", {"email": f"{username}@cc-test.invalid", "username": username, "name": "P2 viewer",
                                             "password": secrets.token_urlsafe(24) + "Aa1!", "role": "boardUser"}))
     admin("ensure-user", "--username", username, "--password-env", "CC_VIEWER_PASSWORD")
