@@ -13,6 +13,7 @@ import secrets
 import sys
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from cc_engine import auth
 from cc_engine.adapters.planka.client import Planka, PlankaError, admin_login
@@ -138,10 +139,17 @@ def cmd_bootstrap_planka(a: argparse.Namespace) -> int:
 
 
 def cmd_bind_board(a: argparse.Namespace) -> int:
-    mapping = json.loads(a.list_mapping)
-    ids_ok = all(isinstance(v, str) and re.fullmatch(r"\d{1,30}", v) for v in mapping.values())
-    if set(mapping) != {"backlog", "ready", "running", "review", "done"} or not ids_ok:
-        print("list-mapping must map backlog/ready/running/review/done to Planka list ids", file=sys.stderr)
+    try:
+        mapping = json.loads(a.list_mapping)
+    except ValueError:
+        mapping = None
+    required = {"backlog", "ready", "running", "review", "done"}
+    if (not isinstance(mapping, dict) or set(mapping) not in (required, required | {"waiting"})
+            or not all(isinstance(v, str) and re.fullmatch(r"\d{1,30}", v) for v in mapping.values())):
+        print("list-mapping must map backlog/ready/running/review/done and optional waiting to Planka list ids", file=sys.stderr)
+        return 2
+    if "waiting" in mapping and mapping["waiting"] in {mapping[key] for key in required}:
+        print("waiting must refer to a separate list", file=sys.stderr)
         return 2
     pk = planka_admin()
     board = pk.board(a.planka_board_id)
@@ -168,6 +176,42 @@ def cmd_bind_board(a: argparse.Namespace) -> int:
         b = must(b)
         service.audit(conn, "admin", "board.bind", f"board:{a.planka_board_id}", "ok", None)
     return out({"project_id": str(p["id"]), "binding_id": str(b["id"])})
+
+
+def cmd_board_add_waiting(a: argparse.Namespace) -> int:
+    try:
+        project_id = UUID(a.project_id)
+    except ValueError:
+        print("invalid --project-id", file=sys.stderr)
+        return 2
+    if not re.fullmatch(r"\d{1,30}", a.list_id):
+        print("invalid Planka --list-id", file=sys.stderr)
+        return 2
+    with tx(dsn()) as conn:
+        binding = conn.execute("select board_id from engine.board_bindings where project_id = %s", [project_id]).fetchone()
+    if binding is None:
+        print("project has no board binding", file=sys.stderr)
+        return 2
+    board_id = binding["board_id"]
+    board = planka_admin().board(board_id)
+    if a.list_id not in {lst["id"] for lst in board["included"]["lists"]}:
+        print("waiting list is outside the board", file=sys.stderr)
+        return 2
+    with tx(dsn()) as conn:
+        current = conn.execute("""select list_mapping from engine.board_bindings
+                                  where project_id = %s and board_id = %s for update""", [project_id, board_id]).fetchone()
+        if current is None:
+            print("project board binding changed; retry the command", file=sys.stderr)
+            return 2
+        mapping = current["list_mapping"]
+        if any(value == a.list_id for key, value in mapping.items() if key != "waiting"):
+            print("waiting must refer to a separate list", file=sys.stderr)
+            return 2
+        if mapping.get("waiting") != a.list_id:
+            mapping["waiting"] = a.list_id
+            conn.execute("update engine.board_bindings set list_mapping = %s where project_id = %s", [json.dumps(mapping), project_id])
+            service.audit(conn, "admin", "board.add_waiting", f"board:{board_id}", "ok", None)
+    return out({"project_id": str(project_id), "list_id": a.list_id})
 
 
 def cmd_register_agent(a: argparse.Namespace) -> int:
@@ -413,6 +457,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--planka-board-id", required=True)
     s.add_argument("--list-mapping", required=True)
     s.set_defaults(fn=cmd_bind_board)
+    s = sub.add_parser("board-add-waiting")
+    s.add_argument("--project-id", required=True)
+    s.add_argument("--list-id", required=True)
+    s.set_defaults(fn=cmd_board_add_waiting)
     s = sub.add_parser("register-agent")
     s.add_argument("--unix-user", required=True)
     s.add_argument("--provider", required=True, choices=("claude", "codex"))
