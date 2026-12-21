@@ -126,3 +126,14 @@ def pin_wait_due(conn, cid: str | None = None) -> int     # READY 且 pinned_age
 5. 你不能 commit（沙箱不允許寫 `.git`）。完成後把回報寫到 `.cc-dev/REPORT.md`：改了哪些檔、測試結果、未執行的測試、
    對契約的疑問或需要別的工作包配合的地方。整合者會替你 commit（先測試、後實作，兩個 commit）。
 6. 不得連外部網路、不得讀寫工作目錄以外的檔案、不得輸出任何密碼或 token。
+
+## 8. 複審後補充（2026-12-21，R5–R8）
+
+- **Engine 的上限比 schema 嚴**（R5-N4）：`contracts/` 的 runner-event 與 OpenAPI 沒有收緊（ADR-0007 只允許向後相容的新增），
+  實際由 Engine 驗證：option `label` 1–200 字；question payload 只接受 `kind / prompt / options / min_select / max_select / requires_owner`，
+  多帶欄位回 422；回答與需求變更說明的 `text` 最多 2000 字。runner 讀 `.cc/question.json` 最多 64 KiB。
+- **取消問題的事件**：`service.transition` 離開 `NEEDS_ATTENTION`（到 `READY` 或 `CANCELED`）前呼叫 `questions.cancel_open`，
+  `task.question_canceled` 帶該請求的 correlation id；migration 0016 的 trigger 是其他寫入路徑的保底，兩者不會重複發事件。
+- **reconcile 的說明留言**：reconcile 把卡片移回時不留言，唯一例外是卡片在 Done 而任務未完成（一定是人拖的），照 FR-C1-005 留言說明。
+- **留言 webhook 的預先過濾**：payload 的文字不是 `/cc` 指令、或作者是服務帳號時，不向 Planka 查詢就略過；會執行的指令一律以 Planka 回傳的作者與文字為準。
+- **需求變更說明**：重複送出 `spec_change: true` 而不帶 `text` 時保留原說明。

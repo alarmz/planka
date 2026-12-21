@@ -88,6 +88,11 @@ def transition(conn: Conn, t: dict[str, Any], to: str, actor: str, cid: str | No
         state_machine.check(t["state"], to)
     except state_machine.InvalidTransition:
         raise invalid_transition(t["state"], to) from None
+    if t["state"] == "NEEDS_ATTENTION" and to in ("READY", "CANCELED"):
+        # an open question ends with the task's wait; the event carries this request's correlation id. The 0016 trigger
+        # stays as the backstop for writers that do not come through here and finds nothing left to cancel.
+        from cc_engine.domain import questions
+        questions.cancel_open(conn, t, "task_canceled" if to == "CANCELED" else "retry", cid)
     new = conn.execute("""update engine.tasks set state = %s, version = version + 1, updated_at = now(),
                           ready_at = case when %s = 'READY' then engine.now() else ready_at end,
                           wait_reason = null, not_before = case when %s = 'READY' then not_before end

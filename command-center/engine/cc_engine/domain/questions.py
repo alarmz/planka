@@ -162,9 +162,12 @@ def answer(conn: Conn, user: dict[str, Any], task_id: Any, question_id: Any, bod
     actor = f"user:{user['username']}"
     dedup_key = f"question:{t['id']}"
     if spec_change:
-        changed = must(conn.execute("""update engine.task_questions set spec_change_requested = true, spec_change_note = %s, version = version + 1
+        # a repeat without text keeps the note that is already there (R8-N2)
+        changed = must(conn.execute("""update engine.task_questions set spec_change_requested = true,
+                                       spec_change_note = coalesce(%s, spec_change_note), version = version + 1
                                        where id = %s returning *""", [text, q["id"]]).fetchone())
-        message = "需要修改規格" + (f"：{text[:200]}" if text else "")
+        note = changed["spec_change_note"]
+        message = "需要修改規格" + (f"：{note[:200]}" if note else "")
         conn.execute("""update engine.attentions set state = 'open', message = %s, last_seen_at = clock_timestamp(),
                         resolved_at = null, resolved_by = null, resolution = null where dedup_key = %s""", [message, dedup_key])
         service.audit(conn, actor, "task.question_spec_change", f"question:{q['id']}", f"requested：{text}" if text else "requested", cid)

@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiError, post, type Question } from './api';
 import { fmt } from './common';
 
@@ -42,6 +42,12 @@ export function QuestionPanel({ question: q, reload, error, setError }: {
   const submission = useRef<{ payload: string; key: string } | null>(null);
   const locked = !q.can_answer || pending || q.version === submittedVersion;
   const flagSpecChange = specChange && !q.spec_change_requested;
+
+  // The request went through but its response was lost: the note is stored, so it must not stay in the field where a
+  // second click would send it as the answer (R8-N1).
+  useEffect(() => {
+    if (q.spec_change_requested && q.spec_change_note && text.trim() === q.spec_change_note) setText('');
+  }, [q.spec_change_requested, q.spec_change_note, text]);
 
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();

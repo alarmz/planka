@@ -71,7 +71,7 @@ def test_webhook_restores_cards_dragged_into_or_out_of_waiting(monkeypatch, stat
 
 
 @pytest.mark.parametrize("destination", ["4", "5"])
-def test_reconcile_restores_silently(monkeypatch, destination):
+def test_reconcile_restores_silently_except_out_of_done(monkeypatch, destination):
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -90,4 +90,7 @@ def test_reconcile_restores_silently(monkeypatch, destination):
                          move_card=lambda *args: moves.append(args), comment=lambda *args: notes.append(args))
     assert sync.PlankaSync("", pk).reconcile()["restored"] == 1
     assert moves == [("c", "6")]
-    assert notes == []
+    if destination == "5":  # only a person puts an unfinished card in Done: the refusal is explained even when reconcile is first (R6-N1, FR-C1-005)
+        assert len(notes) == 1 and notes[0][0] == "c" and "不能移到 Done" in notes[0][1]
+    else:
+        assert notes == []

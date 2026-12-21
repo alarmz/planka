@@ -341,3 +341,16 @@ def test_inbox_uses_real_author_and_command(monkeypatch):
     assert sync.PlankaSync("", pk).handle_delivery("key", event) == "comment_replied"
     assert calls == [("hold", "user:real (role operator)")]
     assert notes == [("20", "已暫停任務。\n\ncc-reply:10")]
+
+
+@pytest.mark.parametrize("text, author", [("一般留言", "50"), ("/cc retry", "99")])
+def test_plain_and_own_comments_do_not_call_planka_for_the_comment_list(text, author):
+    """R6-N2: most comment webhooks are plain comments or the service user's own notes; they must not cost Planka requests."""
+    from cc_engine.adapters.planka.sync import PlankaSync
+
+    def comments(_):
+        raise AssertionError("the comment list was fetched")
+
+    sync = PlankaSync("unused", SimpleNamespace(me=lambda: {"id": "99"}, comments=comments))
+    event = {"event": "commentCreate", "data": {"item": {"id": "10", "cardId": "20", "text": text, "userId": author}}}
+    assert sync.handle_delivery("payload-hash", event) in ("ignored_comment", "echo")

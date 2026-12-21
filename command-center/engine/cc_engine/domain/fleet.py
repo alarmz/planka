@@ -222,6 +222,9 @@ def condition_active(conn: Conn, x: dict[str, Any]) -> bool:
                                and t.pinned_agent is not null and not {PINNED_AVAILABLE}""",  # noqa: S608 - constant SQL
                            {"task_id": x["task_id"], "fresh_s": AGENT_FRESH_S}).fetchone()
         return row is not None
+    if x["dedup_key"].startswith("question_limit:") and x["task_id"]:  # 問題過多: stays until a person moves the task on
+        t = conn.execute("select state from engine.tasks where id = %s", [x["task_id"]]).fetchone()
+        return bool(t and t["state"] == "NEEDS_ATTENTION")
     kind = x["dedup_key"].rsplit(":", 1)[-1]
     if kind == "auth_required" and x["agent_id"]:
         a = conn.execute("select state from engine.agents where id = %s", [x["agent_id"]]).fetchone()

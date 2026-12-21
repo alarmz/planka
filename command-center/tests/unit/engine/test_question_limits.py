@@ -98,3 +98,15 @@ def test_question_columns_in_offline_migrations():
     assert columns >= set("id task_id attempt_id agent_id spec_revision_id kind prompt options min_select max_select requires_owner "
                           "state spec_change_requested spec_change_note answer answered_by answered_at asked_at remind_at reminded "
                           "planka_comment_id version".split())
+
+
+@pytest.mark.parametrize(("state", "active"), [("NEEDS_ATTENTION", True), ("READY", False)])
+def test_question_limit_attention_stays_while_the_task_needs_attention(state, active):
+    """R5-N3: 問題過多 cannot be resolved away while the task still waits for a person."""
+    from types import SimpleNamespace
+
+    from cc_engine.domain import fleet
+
+    conn = SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchone=lambda: {"state": state}))
+    x = {"kind": "fault", "dedup_key": "question_limit:6a0f5e0e-0000-4000-8000-000000000001", "task_id": "t", "agent_id": None}
+    assert fleet.condition_active(conn, x) is active

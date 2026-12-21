@@ -241,10 +241,14 @@ def test_question_attention_and_cancellation(task, cmd, reason):
     assert stack.engine_as("owner").post(url + "/resolve", {}).status == 409
     assert command(op, q["task_id"], cmd).status == 200
     assert history(op, base)[0]["state"] == "canceled"
-    event, = query("select payload, aggregate_version from engine.outbox where type = 'task.question_canceled' and aggregate_id = %s",
+    event, = query("select payload, aggregate_version, correlation_id from engine.outbox where type = 'task.question_canceled' and aggregate_id = %s",
                    [q["task_id"]])
     assert event["payload"] == {"task_id": q["task_id"], "question_id": q["id"], "reason": reason}
     assert event["aggregate_version"] == op.get(base).body["version"]
+    # R5-N1: the cancellation is traceable to the command that caused it
+    moved, = query("""select correlation_id from engine.outbox where type = 'task.transitioned' and aggregate_id = %s
+                      and aggregate_version = %s""", [q["task_id"], event["aggregate_version"]])
+    assert event["correlation_id"] == moved["correlation_id"]
 
 
 def test_spec_change_note(task):
@@ -309,3 +313,17 @@ def test_materialize_task_extras(task):
     assert result.status == 200
     item, = result.body["items"]
     assert item["open_question_id"] is None and item["pinned_agent_unix_user"] is None
+
+
+def test_repeated_spec_change_without_text_keeps_the_note(task):
+    """R8-N2: a second spec_change request that carries no text must not erase what the owner has to read."""
+    _, op, runner, _, base = task
+    ask(runner)
+    q, = history(op, base)
+    assert respond(op, base, q, selected=[], spec_change=True, text="匯出格式要再加 XML").status == 200
+    noted, = history(op, base)
+    assert respond(op, base, noted, selected=[], spec_change=True, text=None).status == 200
+    kept, = history(op, base)
+    assert kept["spec_change_note"] == "匯出格式要再加 XML"
+    a = next(a for a in op.get("/api/v1/attentions?state=open").body["items"] if a["dedup_key"] == f"question:{q['task_id']}")
+    assert a["message"] == "需要修改規格：匯出格式要再加 XML"

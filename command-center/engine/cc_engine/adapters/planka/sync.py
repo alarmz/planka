@@ -287,7 +287,14 @@ class PlankaSync:
             return "ignored_comment"
         if not all(re.fullmatch(r"[0-9]{1,30}", v) for v in (comment_id, card_id)):
             return "ignored_comment"
+        # Cheap pre-filter on the payload. It can only decide "do nothing": a forged payload makes one delivery a no-op,
+        # while Planka's own delivery of a real command has another body and is still handled below (R6-N2).
+        claimed_text, claimed_author = item.get("text"), item.get("userId")
+        if isinstance(claimed_text, str) and commands.parse(claimed_text) is None:
+            return "ignored_comment"
         try:
+            if isinstance(claimed_author, str) and claimed_author == self.service_user_id():
+                return "echo"
             comments = self.pk.comments(card_id)
             source = next((c for c in comments if c.get("id") == comment_id and c.get("cardId", card_id) == card_id), None)
             if source is None:
@@ -411,7 +418,9 @@ class PlankaSync:
                 moved_at = _parse(c.get("listChangedAt")) or _parse(c.get("updatedAt"))
                 if moved_at and (now - moved_at).total_seconds() < self.grace_s:
                     continue  # a human just moved it: its webhook decides (e.g. a Ready drag), not reconcile
-                if self._restore(t, c, lists, notify=False) != "noop":
+                # Engine never projects an unfinished task into Done, so a card found there was dragged by a person:
+                # that refusal is explained even when reconcile gets to it before the webhook does (FR-C1-005).
+                if self._restore(t, c, lists, notify=c["listId"] == lists["done"]) != "noop":
                     stats["restored"] += 1
             stats["boards"] += 1
         with tx(self.dsn) as conn:
