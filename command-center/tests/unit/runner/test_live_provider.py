@@ -95,6 +95,8 @@ def test_prompt_never_lets_task_text_close_the_rules_section():
     VERDICT,
     f"```json\n{VERDICT}\n```",
     f"Review finished.\n\n```json\n{VERDICT}\n```\n",
+    f"The checkout was not modified.\n\n{VERDICT}",          # a real Claude validation, 2026-12-21
+    "Two points:\n- a {brace} in prose\n\n" + json.dumps(json.loads(VERDICT), indent=2),
 ])
 def test_a_real_model_may_wrap_its_verdict_in_a_code_fence(text):
     line = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
@@ -104,6 +106,17 @@ def test_a_real_model_may_wrap_its_verdict_in_a_code_fence(text):
 
 def test_prose_that_only_mentions_a_verdict_is_not_a_verdict():
     line = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": 'I would say "cc_verdict": "accept" but let me check.'}]}})
+    ev = normalize.normalize_line("claude", line, {"attempt_id": "a", "epoch": 1, "seq": 1, "at": "2026-12-21T00:00:00Z"})
+    assert "verdict" not in ev["data"]
+
+
+@pytest.mark.parametrize("text", [
+    f"{VERDICT}\n\nBut I am not sure about this.",          # the verdict is not the last thing said
+    f"Here it is: {VERDICT}",                                 # not a paragraph of its own
+    'Summary.\n\n{"cc_verdict": "accept", "findings": [',    # cut off
+])
+def test_a_verdict_counts_only_as_the_complete_last_paragraph(text):
+    line = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
     ev = normalize.normalize_line("claude", line, {"attempt_id": "a", "epoch": 1, "seq": 1, "at": "2026-12-21T00:00:00Z"})
     assert "verdict" not in ev["data"]
 
