@@ -45,6 +45,10 @@ def _body(frm: str, to: str, p: dict[str, Any], facts: dict[str, Any]) -> str | 
         smoke = "smoke 通過" if (m.get("smoke") or {}).get("status") == "pass" else "smoke 未通過"
         return f"**已合併**進 main：`{str(m.get('merged_sha', ''))[:12]}`；{smoke}。"
     if to == "NEEDS_ATTENTION":
+        if p.get("reason") == "question":
+            return None
+        if p.get("reason") == "question_limit":
+            return "**需要處理**：問題過多，請檢查規格"
         return f"**需要處理**：{str(p.get('reason') or '原因見 Command Center')[:300]}"
     if to == "CANCELED":
         return f"**已取消**（{str(p.get('actor') or '')[:80]}）。"
@@ -63,3 +67,48 @@ def note(event: dict[str, Any], facts: dict[str, Any], link: str | None) -> str 
 
 def already_posted(comments: list[dict[str, Any]], event_id: str) -> bool:
     return any(f"cc-event:{event_id}" in str(c.get("text") or "") for c in comments)
+
+
+def _detail(link: str | None) -> str:
+    return f"\n\n[在 Command Center 開啟任務詳情]({link})" if link and len(link) <= MAX_LEN // 2 else ""
+
+
+def plain_text(value: str) -> str:
+    """Escape Markdown, including existing escapes and punctuation used by automatic links."""
+    return "".join("\\" + ch if ch in "\\[]()!`<>:.@" else ch for ch in value)
+
+
+def question_note(event_id: str, question: dict[str, Any], link: str | None) -> str:
+    instruction = {
+        "single": "請用選項編號回答，例如 `/cc answer 2`。",
+        "multi": "請用逗號分隔選項編號，例如 `/cc answer 1,3`。",
+        "text": "請輸入文字回答，例如 `/cc answer 你的答案`。",
+    }[question["kind"]]
+    if question["requires_owner"]:
+        instruction += " 此題限專案 owner 回答。"
+    heading = "**等待回答**\n"
+    tail = f"\n\n{instruction}{_detail(link)}\n\ncc-event:{event_id}\ncc-question:{question['id']}"
+    budget = MAX_LEN - len(heading) - len(tail)
+    options = [f"\n{opt['key']}. {plain_text(opt['label'])}" for opt in question["options"]]
+    prompt = plain_text(question["prompt"])[: budget - sum(min(len(line), 60) for line in options)]
+    width = (budget - len(prompt)) // len(options) if options else 0
+    lines = "".join(line[:width] for line in options)
+    return f"{heading}{prompt}{lines}{tail}"
+
+
+def answered_note(event_id: str, question: dict[str, Any], link: str | None) -> str:
+    answer = question["answer"]
+    summary = "，".join(part for part in (",".join(answer["selected"]), answer["text"]) if part)
+    prefix = "已回答："
+    author = question.get("answered_by_username") or "Command Center 使用者"
+    tail = f"（由 {plain_text(author[:120])}）{_detail(link)}\n\ncc-event:{event_id}"
+    return prefix + plain_text(summary)[: MAX_LEN - len(prefix) - len(tail)] + tail
+
+
+def reply_note(comment_id: str, result: str) -> str:
+    tail = f"\n\ncc-reply:{comment_id}"
+    return result[: MAX_LEN - len(tail)] + tail
+
+
+def marker_comment(comments: list[dict[str, Any]], marker: str, service_user_id: str) -> dict[str, Any] | None:
+    return next((c for c in comments if str(c.get("userId")) == service_user_id and (c.get("text") or "").splitlines()[-1:] == [marker]), None)

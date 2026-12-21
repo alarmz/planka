@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -37,6 +38,10 @@ log = logging.getLogger("cc_runner")
 ENV_ALLOW = ("PATH", "LANG", "LC_ALL", "TZ")
 GRACE_S = 15.0
 REPORT_FOR_S = 900.0  # keep trying to deliver a recovery report this long before giving up (the Engine keeps quarantine)
+QUESTION_BYTES = 64 * 1024
+QUESTION_PATH = ".cc/question.json"
+CLARIFICATIONS_PATH = ".cc/clarifications.json"
+PROTOCOL_PATHS = (QUESTION_PATH, CLARIFICATIONS_PATH)
 CURRENT: list[subprocess.Popen[str]] = []  # provider process of the running attempt (stopped on SIGTERM)
 
 
@@ -119,6 +124,10 @@ class Gateway:
                 return e.code, None
 
 
+def _reject_constant(value: str) -> None:
+    raise ValueError(value)
+
+
 class Attempt:
     def __init__(self, gw: Gateway, claim: dict[str, Any], args: argparse.Namespace) -> None:
         self.gw, self.c, self.a = gw, claim, args
@@ -155,7 +164,7 @@ class Attempt:
         if isinstance(ctl, dict) and ctl.get("action") == "stop":
             self.request_stop(str(ctl.get("reason") or "cancel"))
 
-    def call(self, path: str, body: dict[str, Any], key: str | None = None) -> tuple[int, Any]:
+    def call(self, path: str, body: dict[str, Any], key: str | None = None, *, retries_5xx: int | None = None) -> tuple[int, Any]:
         """POST with retry while the Engine is unreachable; self-fence after lease_s without contact."""
         while True:
             if self.fenced.is_set():
@@ -172,6 +181,10 @@ class Attempt:
                 if time.monotonic() - self.last_ok > self.lease_s:
                     self.self_fence(f"{path}: HTTP {st}")
                     raise Fenced(path)
+                if retries_5xx is not None:
+                    if retries_5xx == 0:
+                        return st, resp
+                    retries_5xx -= 1
                 time.sleep(1)
                 continue
             self.last_ok = time.monotonic()
@@ -277,10 +290,65 @@ class Attempt:
             return False
         return True
 
+    def prepare_question_files(self, cwd: Path) -> None:
+        if (cwd / ".cc").is_symlink() or any(os.path.lexists(cwd / path) for path in PROTOCOL_PATHS):
+            raise OSError("workspace already contains a reserved question path")
+        if self.repo:
+            exclude = cwd / ".git/info/exclude"
+            exclude.parent.mkdir(exist_ok=True)
+            with exclude.open("a", encoding="utf-8") as stream:
+                stream.write("\n" + "".join(f"/{path}\n" for path in PROTOCOL_PATHS))
+        answers = self.c["envelope"].get("clarifications")
+        if answers:
+            path = cwd / CLARIFICATIONS_PATH
+            path.parent.mkdir(exist_ok=True)
+            with path.open("x", encoding="utf-8") as stream:
+                json.dump(answers, stream, ensure_ascii=False)
+
+    def take_question(self, cwd: Path) -> dict[str, Any] | None:
+        question_path = cwd / QUESTION_PATH
+        if question_path.parent.is_symlink():
+            raise OSError("reserved question directory is a symbolic link")
+        payload = None
+        if os.path.lexists(question_path):
+            payload = {}
+            try:
+                info = question_path.lstat()
+                if stat.S_ISREG(info.st_mode) and info.st_size <= QUESTION_BYTES:
+                    fd = os.open(question_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                    with os.fdopen(fd, "rb") as stream:
+                        info = os.fstat(fd)
+                        if stat.S_ISREG(info.st_mode) and info.st_size <= QUESTION_BYTES:
+                            raw = stream.read(QUESTION_BYTES + 1)
+                            if len(raw) <= QUESTION_BYTES:
+                                value = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
+                                if isinstance(value, dict):
+                                    payload = value
+            except (ValueError, OSError, RecursionError, MemoryError):
+                pass  # Invalid question. Never collect a candidate for this attempt.
+            try:
+                question_path.unlink()
+            except IsADirectoryError:
+                question_path.rmdir()
+        (cwd / CLARIFICATIONS_PATH).unlink(missing_ok=True)
+        return payload
+
+    def send_question(self, question: dict[str, Any]) -> bool:
+        event = {**self.ctx(), "kind": "question", "data": question}
+        status, _ = self.call(f"/attempts/{self.id}/events", {"events": [event], "fencing_token": self.token}, retries_5xx=5)
+        if status == 202:
+            self.seq += 1
+            return True
+        return False
+
     def git_result(self, body: dict[str, Any], rc: int) -> None:
         """Hand the work back: dev = commits as a bundle; stages = which candidate was checked and whether it stayed untouched."""
         if self.stage == "dev":
             if rc == 0 and not self.stop_reason:
+                if workspace.git(self.ws, "log", "--full-history", "-m", "--format=%H", f"{self.base_sha}..HEAD", "--", *PROTOCOL_PATHS):
+                    body["failure_class"] = "evidence_missing"
+                    return
+                workspace.git(self.ws, "rm", "--cached", "-f", "--ignore-unmatch", "--", *PROTOCOL_PATHS)
                 got = workspace.collect(self.ws, str(self.base_sha), message=f"cc: task {self.c['envelope']['task_id']} attempt {self.id}")
                 if got:
                     head, bundle = got
@@ -318,7 +386,17 @@ class Attempt:
             self.done.set()
 
     def run_provider(self) -> None:
-        cwd = self.ws if self.repo else self.raw.parent
+        cwd = self.ws if self.repo or self.stage == "dev" else self.raw.parent
+        if self.stage == "dev":
+            try:
+                if not self.repo:
+                    cwd.mkdir(parents=True, exist_ok=False, mode=0o700)
+                self.prepare_question_files(cwd)
+            except OSError:
+                self.call(f"/attempts/{self.id}/finish",
+                          {"epoch": self.epoch, "fencing_token": self.token, "exit_code": 1, "head_sha": None,
+                           "tree_clear": True, "failure_class": "workspace_error"}, key=f"runner-finish-{self.id}")
+                return
         proc = subprocess.Popen(self.provider_cmd(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,  # noqa: S603
                                 text=True, env=self.provider_env(), start_new_session=True, cwd=str(cwd))
         self.proc = proc
@@ -341,10 +419,21 @@ class Attempt:
             rc = proc.wait()
             # whatever the provider left in its group is stopped too; the finish says whether that succeeded
             clear = self.wait_stopped(proc) if self.stop_reason else (stop_group(proc, self.a.grace_s) if pg_members(proc.pid) else True)
+            body = {"epoch": self.epoch, "fencing_token": self.token, "exit_code": rc, "head_sha": None, "tree_clear": clear}
+            if self.stage == "dev" and clear:
+                try:
+                    question = self.take_question(cwd)
+                except OSError:
+                    body["failure_class"] = "evidence_missing"
+                else:
+                    if rc == 0 and not self.stop_reason and question is not None:
+                        if self.send_question(question):
+                            body["outcome"] = "needs_input"
+                        else:
+                            body["failure_class"] = "evidence_missing"
             fin = normalize.finish_event(rc, {**self.ctx(), "raw_ref": None})
             fin["data"]["tree_clear"] = clear
             self.send(fin)
-            body = {"epoch": self.epoch, "fencing_token": self.token, "exit_code": rc, "head_sha": None, "tree_clear": clear}
             if self.stop_reason:
                 body["failure_class"] = "canceled" if self.stop_reason == "cancel" else self.stop_reason
             v = normalize.verdict_of(self.events)
@@ -354,7 +443,7 @@ class Attempt:
                     body["evidence_refs"] = v["evidence_refs"]
                 if self.repo:
                     body["candidate_sha"] = v.get("candidate_sha")
-            if self.repo:
+            if self.repo and clear and "outcome" not in body and "failure_class" not in body:
                 try:
                     self.git_result(body, rc)
                 except workspace.WorkspaceError as e:  # no bundle: the Engine records no_changes / evidence_missing

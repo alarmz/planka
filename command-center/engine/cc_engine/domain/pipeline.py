@@ -18,12 +18,13 @@ MERGE_POLICY = "s3-merge-v2"  # v2: bound to candidate/target/tree, real merge (
 EXPECTED = {"review": frozenset({"accept", "changes_requested"}), "validation": frozenset({"pass", "fail"})}
 
 
-def _dev_attempts(conn: Conn, task_id: Any) -> int:
-    return int(must(conn.execute("select count(*) n from engine.attempts where task_id = %s and stage_kind = 'dev'", [task_id]).fetchone())["n"])
+def dev_attempts(conn: Conn, task_id: Any) -> int:
+    return int(must(conn.execute("""select count(*) n from engine.attempts
+                                    where task_id = %s and stage_kind = 'dev' and state <> 'needs_input'""", [task_id]).fetchone())["n"])
 
 
 def _back_to_dev(conn: Conn, t: dict[str, Any], fclass: str, actor: str, cid: str | None) -> None:
-    if _dev_attempts(conn, t["id"]) >= int(t["retry_budget"]):
+    if dev_attempts(conn, t["id"]) >= int(t["retry_budget"]):
         from cc_engine.domain import fleet
         fleet.raise_attention(conn, f"task:{t['id']}:retry_budget_exhausted", "warning", f"retry budget exhausted ({fclass})",
                               project_id=t["project_id"], task_id=t["id"])

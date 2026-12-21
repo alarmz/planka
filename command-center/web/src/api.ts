@@ -5,11 +5,20 @@ export type Task = { id: string; project_id: string; title: string; state: strin
   parent_task_id: string | null; card_state: 'ok' | 'deleted'; block_reasons: string[]; merge_approval_id: string | null;
   merge_result: { repo: string; merged: boolean; merged_sha?: string; target_before?: string; tree?: string;
     smoke?: { status: string; checks: { name: string; ok: boolean }[] } } | null;
-  candidate_sha?: string | null; target_sha?: string | null; candidate_tree?: string | null; priority: number; requirement_ids: string[] };
+  candidate_sha?: string | null; target_sha?: string | null; candidate_tree?: string | null; priority: number; requirement_ids: string[];
+  open_question_id?: string | null; pinned_agent_unix_user?: string | null };
 export type Agent = { id: string; unix_user: string; provider: string; capabilities: string[]; state: string; heartbeat_at: string | null;
   current_attempt_id: string | null };
+export type EligibleAgents = { items: (Pick<Agent, 'id' | 'unix_user' | 'state' | 'capabilities'> & { busy: boolean })[];
+  pinned_agent: string | null };
+export type Question = { id: string; task_id: string; attempt_id: string; agent_id: string; agent_unix_user: string;
+  kind: 'single' | 'multi' | 'text'; prompt: string; options: { key: string; label: string }[]; min_select: number; max_select: number;
+  requires_owner: boolean; state: 'open' | 'answered' | 'canceled'; spec_change_requested: boolean; spec_change_note?: string | null;
+  answer: { selected: string[]; text: string | null } | null; answered_by_username: string | null; asked_at: string;
+  answered_at: string | null; version: number; can_answer: boolean };
 export type Attention = { id: string; dedup_key: string; severity: string; state: string; message: string; links: Record<string, string>;
-  created_at: string | null; occurrences: number; last_seen_at: string | null; resolution: string | null };
+  created_at: string | null; occurrences: number; last_seen_at: string | null; resolution: string | null;
+  kind?: 'fault' | 'question' | 'pin_wait' };
 export type DashProject = { id: string; name: string; role: string; counts: Record<string, number>; progress: number | null;
   progress_numerator: number; progress_denominator: number; blocked: number; needs_attention: number; last_updated: string | null };
 export type Dashboard = { projects: DashProject[]; agents: Agent[]; attention: Attention[]; snapshot_version: number };
@@ -27,7 +36,8 @@ export type SpecRevision = { id: string; spec_id: string; revision: number; cont
   proposal_digest: string; content_digest: string; status: 'draft' | 'approved' | 'superseded'; approval_id: string | null; version: number;
   created_at: string | null; materialized_task_ids?: string[] };
 export type Approval = { id: string; subject: string; digest: string; decision: string; version: number };
-export type Attempt = { id: string; seq: number; stage_kind: string; agent_id: string | null; lease_epoch: number | null; state: string;
+export type Attempt = { id: string; seq: number; stage_kind: string; agent_id: string | null; lease_epoch: number | null;
+  state: 'queued' | 'leased' | 'running' | 'succeeded' | 'failed' | 'canceled' | 'recovery_pending' | 'needs_input';
   lease_active: boolean; exit_code: number | null; failure_class: string | null; started_at: string | null; finished_at: string | null };
 export type TestRun = { run_id: string; status: string; commit_sha: string; candidate_sha: string | null; case_ids: string[]; stage?: string;
   imported_at?: string | null };
@@ -47,14 +57,19 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(0, 'offline', 'Engine 無法連線');
   }
   const text = await res.text();
-  const body = text ? JSON.parse(text) : null;
+  let body;
+  try {
+    body = !text && (res.status === 204 || res.status === 205) ? null : JSON.parse(text);
+  } catch {
+    throw new ApiError(res.status, 'invalid_json', '伺服器回應格式錯誤');
+  }
   if (!res.ok) throw new ApiError(res.status, body?.code ?? 'internal', body?.message ?? `HTTP ${res.status}`, body?.details);
   return body as T;
 }
 
-/** Mutating call with a fresh Idempotency-Key (SPEC §4). */
-export function post<T>(path: string, body: unknown): Promise<T> {
-  return api<T>(path, { method: 'POST', body: JSON.stringify(body), headers: { 'Idempotency-Key': `web-${crypto.randomUUID()}` } });
+/** Pass the original key when retrying the same submission. */
+export function post<T>(path: string, body: unknown, key = `web-${crypto.randomUUID()}`): Promise<T> {
+  return api<T>(path, { method: 'POST', body: JSON.stringify(body), headers: { 'Idempotency-Key': key } });
 }
 
 export function put<T>(path: string, body: unknown): Promise<T> {

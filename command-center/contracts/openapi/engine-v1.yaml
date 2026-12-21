@@ -111,6 +111,18 @@ paths:
   /tasks/{taskId}:
     get: { tags: [tasks], operationId: getTask, parameters: [{ $ref: '#/components/parameters/TaskId' }],
       responses: { '200': { description: task, content: { application/json: { schema: { $ref: '#/components/schemas/Task' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /tasks/{taskId}/questions:
+    get: { tags: [tasks], operationId: listQuestions, parameters: [{ $ref: '#/components/parameters/TaskId' }],
+      responses: { '200': { description: questions newest first, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/Question' } } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /tasks/{taskId}/questions/{questionId}/answer:
+    post: { tags: [tasks], operationId: answerQuestion, parameters: [{ $ref: '#/components/parameters/TaskId' }, { $ref: '#/components/parameters/QuestionId' }, { $ref: '#/components/parameters/IdempotencyKey' }],
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/QuestionAnswerRequest' } } } },
+      responses: { '200': { description: answer or specification change request recorded, content: { application/json: { schema: { $ref: '#/components/schemas/QuestionAnswerResult' } } } },
+        '403': { $ref: '#/components/responses/Error' }, '404': { $ref: '#/components/responses/Error' }, '409': { $ref: '#/components/responses/Error' }, '422': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /tasks/{taskId}/eligible-agents:
+    get: { tags: [tasks], operationId: listEligibleAgents, parameters: [{ $ref: '#/components/parameters/TaskId' }],
+      responses: { '200': { description: agents eligible for manual assignment, content: { application/json: { schema: { $ref: '#/components/schemas/EligibleAgents' } } } },
+        '4XX': { $ref: '#/components/responses/Error' } } }
   /tasks/{taskId}/attempts:
     get: { tags: [tasks], operationId: listAttempts, parameters: [{ $ref: '#/components/parameters/TaskId' }],
       responses: { '200': { description: "attempts of the task, newest first", content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/Attempt' } } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
@@ -277,6 +289,7 @@ components:
   parameters:
     ProjectId: { name: projectId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
     TaskId: { name: taskId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
+    QuestionId: { name: questionId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
     AttemptId: { name: attemptId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
     RevisionId: { name: revisionId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
     Cursor: { name: cursor, in: query, schema: { type: string, maxLength: 512 } }
@@ -299,7 +312,7 @@ components:
         last_updated: { type: string, format: date-time }
     ProjectPage: { type: object, required: [items, snapshot_version], properties: { items: { type: array, items: { $ref: '#/components/schemas/ProjectSummary' } }, next_cursor: { type: [string, 'null'] }, snapshot_version: { type: integer } } }
     Dashboard: { type: object, required: [projects, agents, attention, snapshot_version], properties: { projects: { type: array, items: { $ref: '#/components/schemas/ProjectSummary' } }, agents: { type: array, items: { $ref: '#/components/schemas/Agent' } }, attention: { type: array, items: { $ref: '#/components/schemas/Attention' } }, snapshot_version: { type: integer } } }
-    Attention: { type: object, required: [id, dedup_key, severity, state], properties: { id: { $ref: '#/components/schemas/Uuid' }, dedup_key: { type: string }, severity: { enum: [info, warning, critical] }, state: { enum: [open, acked, resolved] }, links: { type: object }, message: { type: string }, created_at: { type: ['string', 'null'] }, occurrences: { type: integer, minimum: 1 }, last_seen_at: { type: ['string', 'null'] }, resolution: { type: ['string', 'null'] } } }
+    Attention: { type: object, required: [id, dedup_key, severity, state], properties: { id: { $ref: '#/components/schemas/Uuid' }, dedup_key: { type: string }, kind: { enum: [fault, question, pin_wait] }, severity: { enum: [info, warning, critical] }, state: { enum: [open, acked, resolved] }, links: { type: object }, message: { type: string }, created_at: { type: ['string', 'null'] }, occurrences: { type: integer, minimum: 1 }, last_seen_at: { type: ['string', 'null'] }, resolution: { type: ['string', 'null'] } } }
     Control: { type: ['object', 'null'], required: [action, reason], properties: { action: { const: stop }, reason: { enum: [cancel, no_progress, deadline_exceeded] } } }
     RecoveryReport: { type: object, required: [epoch, fencing_token, stopped, tree_clear], additionalProperties: false, properties: { epoch: { type: integer }, fencing_token: { type: string }, stopped: { type: boolean }, tree_clear: { type: boolean } } }
     Deadlines: { type: object, additionalProperties: false, properties: { inactivity_s: { type: integer, minimum: 10 }, total_s: { type: integer, minimum: 20, maximum: 86400 } } }
@@ -331,6 +344,8 @@ components:
         approval_id: { type: ['string', 'null'] }
         release_policy: { enum: [manual, auto], default: manual }
         pinned_agent: { type: ['string', 'null'] }
+        pinned_agent_unix_user: { type: ['string', 'null'] }
+        open_question_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
         retry_budget: { type: integer }
         deadlines: { $ref: '#/components/schemas/Deadlines' }
         wait_reason: { description: "READY but not dispatchable now (ADR-0011 §5)", enum: [capability_unavailable, pinned_agent_unavailable, project_concurrency_limit, retry_backoff, no_idle_agent, null] }
@@ -343,8 +358,75 @@ components:
         candidate_sha: { description: "exact commit that would be merged (ADR-0013 §1)", type: ['string', 'null'] }
         target_sha: { description: "main the candidate was built on", type: ['string', 'null'] }
         candidate_tree: { type: ['string', 'null'] }
+    Question:
+      type: object
+      required: [id, task_id, attempt_id, agent_id, agent_unix_user, kind, prompt, options, min_select, max_select, requires_owner, state, spec_change_requested, answer, answered_by_username, asked_at, answered_at, version, can_answer]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        task_id: { $ref: '#/components/schemas/Uuid' }
+        attempt_id: { $ref: '#/components/schemas/Uuid' }
+        agent_id: { $ref: '#/components/schemas/Uuid' }
+        agent_unix_user: { type: string }
+        kind: { enum: [single, multi, text] }
+        prompt: { type: string, minLength: 1, maxLength: 1000 }
+        options: { type: array, maxItems: 8, items: { $ref: '#/components/schemas/QuestionOption' } }
+        min_select: { type: integer, minimum: 0, maximum: 8 }
+        max_select: { type: integer, minimum: 0, maximum: 8 }
+        requires_owner: { type: boolean }
+        state: { enum: [open, answered, canceled] }
+        spec_change_requested: { type: boolean }
+        spec_change_note: { type: [string, 'null'], maxLength: 2000 }
+        answer: { oneOf: [{ $ref: '#/components/schemas/QuestionAnswer' }, { type: 'null' }] }
+        answered_by_username: { type: ['string', 'null'] }
+        asked_at: { type: string, format: date-time }
+        answered_at: { type: ['string', 'null'], format: date-time }
+        version: { type: integer, minimum: 1 }
+        can_answer: { type: boolean }
+    QuestionOption:
+      type: object
+      required: [key, label]
+      properties:
+        key: { type: string, pattern: '^[1-8]$' }
+        label: { type: string, minLength: 1 }
+    QuestionAnswer:
+      type: object
+      required: [selected, text]
+      properties:
+        selected: { type: array, uniqueItems: true, items: { type: string, pattern: '^[1-8]$' } }
+        text: { type: ['string', 'null'] }
+    QuestionAnswerRequest:
+      type: object
+      required: [expected_version]
+      additionalProperties: false
+      properties:
+        selected: { type: array, uniqueItems: true, items: { type: string, pattern: '^[1-8]$' }, default: [] }
+        text: { type: ['string', 'null'] }
+        spec_change: { type: boolean, default: false }
+        expected_version: { type: integer, minimum: 1 }
+    QuestionAnswerResult:
+      type: object
+      required: [question, task]
+      properties:
+        question: { $ref: '#/components/schemas/Question' }
+        task: { type: object, required: [state, version], properties: { state: { enum: [READY, NEEDS_ATTENTION] }, version: { type: integer, minimum: 1 } } }
+    EligibleAgents:
+      type: object
+      required: [items, pinned_agent]
+      properties:
+        pinned_agent: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, unix_user, state, busy, capabilities]
+            properties:
+              id: { $ref: '#/components/schemas/Uuid' }
+              unix_user: { type: string }
+              state: { type: string }
+              busy: { type: boolean }
+              capabilities: { type: array, items: { type: string } }
     TaskList: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/Task' } }, next_cursor: { type: ['string', 'null'] } } }
-    TaskCommand: { type: object, required: [command, expected_version], additionalProperties: false, properties: { command: { enum: [submit, ready, hold, assign, cancel, retry, replan, restore_card] }, expected_version: { type: integer, minimum: 1 }, agent_id: { $ref: '#/components/schemas/Uuid' }, reason: { type: string, maxLength: 2000 } } }
+    TaskCommand: { type: object, required: [command, expected_version], additionalProperties: false, properties: { command: { enum: [submit, ready, hold, assign, cancel, retry, replan, restore_card] }, expected_version: { type: integer, minimum: 1 }, agent_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }, reason: { type: string, maxLength: 2000 } } }
     CommandResult: { type: object, required: [accepted, version], properties: { accepted: { type: boolean }, version: { type: integer }, state: { type: string }, status: { enum: [requested, confirmed] } } }
     DependencySet: { type: object, required: [prerequisite_ids, expected_version], additionalProperties: false, properties: { prerequisite_ids: { type: array, items: { $ref: '#/components/schemas/Uuid' }, uniqueItems: true }, expected_version: { type: integer } } }
     Graph: { type: object, required: [nodes, edges], properties: { nodes: { type: array, items: { $ref: '#/components/schemas/Task' } }, edges: { type: array, items: { type: object, required: [task_id, prerequisite_id], properties: { task_id: { $ref: '#/components/schemas/Uuid' }, prerequisite_id: { $ref: '#/components/schemas/Uuid' } } } }, critical_path: { type: array, items: { $ref: '#/components/schemas/Uuid' } } } }
@@ -352,8 +434,8 @@ components:
     AgentCommand: { type: object, required: [command], additionalProperties: false, properties: { command: { enum: [drain, enable, disable, quarantine] }, reason: { type: string } } }
     Fence: { type: object, required: [epoch, fencing_token, seq], additionalProperties: false, properties: { epoch: { type: integer, minimum: 1 }, fencing_token: { type: string }, seq: { type: integer, minimum: 0 } } }
     Claim: { type: object, required: [attempt_id, epoch, fencing_token, expires_at, envelope], properties: { attempt_id: { $ref: '#/components/schemas/Uuid' }, epoch: { type: integer }, fencing_token: { type: string }, expires_at: { type: string, format: date-time }, envelope: { $ref: '../schemas/runner-envelope.schema.json' } } }
-    Finish: { type: object, required: [epoch, fencing_token, exit_code, head_sha], additionalProperties: false, properties: { epoch: { type: integer }, fencing_token: { type: string }, exit_code: { type: integer }, head_sha: { type: ['string', 'null'] }, failure_class: { type: ['string', 'null'] }, tree_clear: { description: "runner confirmed nothing of the provider process group is left", type: ['boolean', 'null'] }, verdict: { description: "review/validation stage verdict (ADR-0012 §5)", enum: [accept, changes_requested, pass, fail, null] }, findings: { type: array, maxItems: 50, items: { type: object } }, bundle_b64: { description: "dev: commits base..head as a git bundle (ADR-0013 §1)", type: string }, bundle_sha256: { $ref: '#/components/schemas/Digest' }, candidate_sha: { description: "review/validation: commit the stage checked", type: ['string', 'null'] }, workspace_untouched: { type: boolean }, evidence_refs: { description: "draft.9 (ADR-0018 §5): evidence a review/validation verdict cites", type: array, maxItems: 20, items: { type: string, maxLength: 200 } } } }
-    Attempt: { type: object, required: [id, task_id, stage_kind, seq, state], properties: { id: { $ref: '#/components/schemas/Uuid' }, task_id: { $ref: '#/components/schemas/Uuid' }, stage_kind: { enum: [dev, review, validation, spec_discussion] }, seq: { type: integer, minimum: 1 }, agent_id: { type: ['string', 'null'] }, lease_epoch: { type: ['integer', 'null'] }, state: { enum: [queued, leased, running, succeeded, failed, canceled, recovery_pending] }, lease_active: { type: boolean }, exit_code: { type: ['integer', 'null'] }, failure_class: { type: ['string', 'null'] }, started_at: { type: ['string', 'null'] }, finished_at: { type: ['string', 'null'] } } }
+    Finish: { type: object, required: [epoch, fencing_token, exit_code, head_sha], additionalProperties: false, properties: { epoch: { type: integer }, fencing_token: { type: string }, exit_code: { type: integer }, head_sha: { type: ['string', 'null'] }, outcome: { const: needs_input }, failure_class: { type: ['string', 'null'] }, tree_clear: { description: "runner confirmed nothing of the provider process group is left", type: ['boolean', 'null'] }, verdict: { description: "review/validation stage verdict (ADR-0012 §5)", enum: [accept, changes_requested, pass, fail, null] }, findings: { type: array, maxItems: 50, items: { type: object } }, bundle_b64: { description: "dev: commits base..head as a git bundle (ADR-0013 §1)", type: string }, bundle_sha256: { $ref: '#/components/schemas/Digest' }, candidate_sha: { description: "review/validation: commit the stage checked", type: ['string', 'null'] }, workspace_untouched: { type: boolean }, evidence_refs: { description: "draft.9 (ADR-0018 §5): evidence a review/validation verdict cites", type: array, maxItems: 20, items: { type: string, maxLength: 200 } } } }
+    Attempt: { type: object, required: [id, task_id, stage_kind, seq, state], properties: { id: { $ref: '#/components/schemas/Uuid' }, task_id: { $ref: '#/components/schemas/Uuid' }, stage_kind: { enum: [dev, review, validation, spec_discussion] }, seq: { type: integer, minimum: 1 }, agent_id: { type: ['string', 'null'] }, lease_epoch: { type: ['integer', 'null'] }, state: { enum: [queued, leased, running, succeeded, failed, canceled, recovery_pending, needs_input] }, lease_active: { type: boolean }, exit_code: { type: ['integer', 'null'] }, failure_class: { type: ['string', 'null'] }, started_at: { type: ['string', 'null'] }, finished_at: { type: ['string', 'null'] } } }
     SecretStatus: { enum: [present, missing, bad_mode] }
     RepoCheck: { type: object, required: [ok, checks, checked_at], properties: { ok: { type: boolean }, checked_at: { type: string, format: date-time }, checks: { type: array, items: { type: object, required: [name, status, detail], properties: { name: { enum: [secrets, tls, token, project, permission, main_protected, webhook, ci] }, status: { enum: [pass, fail, skipped] }, detail: { type: string } } } } } }
     RepoTarget: { type: object, required: [id, connection_id, gitlab_project_id, project_path, check_ok, version], properties: { id: { $ref: '#/components/schemas/Uuid' }, connection_id: { $ref: '#/components/schemas/Uuid' }, gitlab_project_id: { type: integer }, project_path: { type: string }, last_check: { oneOf: [{ $ref: '#/components/schemas/RepoCheck' }, { type: 'null' }] }, check_ok: { type: boolean }, version: { type: integer }, bound_projects: { type: integer } } }

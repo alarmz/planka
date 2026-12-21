@@ -9,7 +9,7 @@
     "event_id": { "$ref": "common.schema.json#/$defs/uuid" },
     "type": { "enum": ["task.transitioned", "attempt.leased", "attempt.started", "attempt.progress", "attempt.finished",
       "agent.health_changed", "spec.approved", "review.completed", "test.finished", "evidence.finalized",
-      "attention.raised", "attention.resolved"] },
+      "attention.raised", "attention.resolved", "task.question_asked", "task.question_answered", "task.question_canceled"] },
     "schema_version": { "type": "integer", "minimum": 1 },
     "project_id": { "$ref": "common.schema.json#/$defs/uuid" },
     "aggregate_id": { "$ref": "common.schema.json#/$defs/uuid" },
@@ -19,6 +19,10 @@
     "payload": { "type": "object" }
   },
   "allOf": [
+    { "if": { "properties": { "type": { "const": "task.question_canceled" } } },
+      "then": { "properties": { "payload": { "type": "object", "required": ["task_id", "question_id", "reason"],
+        "properties": { "task_id": { "$ref": "common.schema.json#/$defs/uuid" }, "question_id": { "$ref": "common.schema.json#/$defs/uuid" },
+          "reason": { "type": "string", "minLength": 1 } } } } } },
     { "if": { "properties": { "type": { "const": "task.transitioned" } } },
       "then": { "properties": { "payload": { "type": "object", "required": ["from", "to", "reason"],
         "properties": { "from": { "$ref": "common.schema.json#/$defs/taskState" }, "to": { "$ref": "common.schema.json#/$defs/taskState" }, "reason": { "type": "string" } } } } } }

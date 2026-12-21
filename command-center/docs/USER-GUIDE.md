@@ -19,7 +19,9 @@
 9. [Repo 設定與專案的 Repository](#9-repo-設定與專案的-repository)
 10. [任務狀態一覽](#10-任務狀態一覽)
 11. [常見問題與已知限制](#11-常見問題與已知限制)
-12. [附錄](#附錄)：指令速查、名詞、重新產生截圖、畫面檢查
+12. [等待處理：agent 提問與回答](#12-等待處理agent-提問與回答)
+13. [人工指定開發 agent](#13-人工指定開發-agent)
+14. [附錄](#附錄)：指令速查、名詞、重新產生截圖、畫面檢查
 
 ---
 
@@ -256,6 +258,8 @@ A 完成後，等待它的 B 會自動被放行、開始執行。
 
 ![Planka 卡片](user-guide/img/03b-planka-card.png)
 
+看板可以再加第六欄「**等待處理**」，agent 有問題要問人時卡片會停在那裡，可以直接在卡片留言回答。見 [§12](#12-等待處理agent-提問與回答)。
+
 Engine 停機時，Planka 看板仍然可以照常使用。Engine 恢復後會自動補抓事件並對帳。
 
 ## 7. Agent 群組
@@ -388,6 +392,83 @@ Engine 和 Planka 的對帳暫時落後，畫面可能不是最新的。等它�
 - GitLab 目前是本機 GitLab CE sandbox，公司正式 GitLab 尚未接上（ADR-0018）。
 - 只能從主機本身（127.0.0.1）開啟。
 
+## 12. 等待處理：agent 提問與回答
+
+開發中的 agent 遇到規格沒講清楚的地方，可以停下來問人，不用自己猜。提問不算失敗，不扣重試次數。
+
+### 12.1 會發生什麼事
+
+1. Agent 提出一個問題（單選、多選或文字題），這次執行以「**等待回答**」結束。
+2. 任務狀態變成「需處理」，總覽的「需要處理」區出現「**等你回答**」。
+3. Planka 卡片移到「**等待處理**」欄，留言區貼出題目和選項。
+4. 有人回答後，卡片離開「等待處理」，任務回到可派工，agent 帶著答案繼續做。
+
+![看板的等待處理欄](user-guide/img/18b-planka-waiting-board.png)
+
+目前只有**開發階段**的 agent 可以提問。同一個任務最多問 5 題，超過會改成一般的「需處理」，請人檢查規格。問題超過一段時間沒人回答，系統會再提醒一次。
+
+### 12.2 在 Command Center 回答
+
+打開任務頁，最上面會有「待回答的問題」：
+
+![待回答的問題](user-guide/img/18-question-panel.png)
+
+- 選一個（或多個）選項，需要的話在「補充說明」多寫幾句（最多 2000 字），按「送出」。
+- 文字題直接在輸入框回答。
+- 如果答案等於改了需求，勾「**這個回答會改變需求**」並寫下要改的內容。任務會留在「需處理」，不會讓 agent 照舊規格繼續做；請修改規格後再放行。
+- Operator 和 owner 可以回答。Agent 標示「需要 owner 決定」的問題只有 owner 能答。
+
+回答過的問題留在任務頁的「問答紀錄」，寫明誰在什麼時候答了什麼：
+
+![問答紀錄](user-guide/img/18d-question-history.png)
+
+### 12.3 在 Planka 卡片上回答
+
+不想切到 Command Center 的話，直接在卡片留言：
+
+![卡片上的問題](user-guide/img/18c-planka-question-card.png)
+
+| 留言 | 作用 |
+|---|---|
+| `/cc answer 2` | 單選題選第 2 項 |
+| `/cc answer 1,3` | 多選題選第 1、3 項 |
+| `/cc answer 用 UTC+8 計算` | 文字題的答案 |
+| `/cc retry`、`/cc hold`、`/cc ready`、`/cc cancel` | 重試、暫停、放行、取消任務 |
+| `/cc assign codex-ai02`、`/cc assign auto` | 指定開發 agent、改回自動派工（見 §13） |
+| `/cc help` | 列出可用指令 |
+
+每則指令系統都會回一則留言，說明做了什麼或為什麼不能做。幾個規則：
+
+- 你的 Planka 帳號要先對應到 Command Center 帳號（附錄 A 的 `link-planka-user`），權限跟在 Command Center 操作時一樣。沒有對應或權限不足，指令會被拒絕。
+- 系統會回 Planka 重新讀取留言的作者和內容，不採信通知裡帶的資料。
+- 回答只對「留言當時開著的那一題」有效。問題貼出之前的舊留言不會被當成答案。
+- 不是 `/cc` 開頭的留言，系統不處理。
+
+### 12.4 替看板加上「等待處理」欄（管理員）
+
+新綁定的看板可以在 `bind-board` 的 `--list-mapping` 多給一個 `waiting`。既有看板用下面的指令補：
+
+```bash
+scripts/engine-admin.sh board-add-waiting --project-id <ID> --create   # 單一看板：沿用或建立「等待處理」欄
+scripts/engine-admin.sh board-add-waiting --project-id <ID> --list-id <清單 ID>   # 指定看板上已有的清單
+scripts/engine-admin.sh board-add-waiting --all                        # 所有還沒有這一欄的看板
+```
+
+新欄會放在 Running 和 Review 之間；已經在等待回答的卡片會立刻移過去。看板沒有這一欄時功能照常運作，卡片留在原欄位，問題一樣會貼在留言裡，也能在 Command Center 回答。
+
+## 13. 人工指定開發 agent
+
+預設由系統自動派工。想指定某個 agent 來做開發，在任務頁的「**指定開發 agent**」選一個，按「套用派工」：
+
+![指定開發 agent](user-guide/img/19-assign-agent.png)
+
+- 下拉選單只列出這個專案裡、有開發能力的 agent，並標示目前是閒置還是工作中。
+- 任務在**草稿、待核准、暫停、可派工**時可以改；派工出去之後選單會鎖定。
+- 選「自動派工」可以取消指定。
+- 指定只影響開發階段。審查和驗證仍由系統挑另一個 agent（不會讓同一個 agent 審自己的東西）。
+- 指定的 agent 只是在忙，任務會等它；如果它離線、被停用或被移出專案，等超過 15 分鐘，總覽會出現提醒，請改指定或改回自動派工。
+- 需要 operator 或 owner 權限。在 Planka 卡片上留言 `/cc assign <帳號>` 效果相同。
+
 ## 附錄
 
 ### A. 管理員指令速查
@@ -399,7 +480,8 @@ Engine 和 Planka 的對帳暫時落後，畫面可能不是最新的。等它�
 | 建立／重設帳號 | `PW=... scripts/engine-admin.sh ensure-user --username alice --password-env PW`（密碼至少 12 字元） |
 | 停用帳號 | `scripts/engine-admin.sh disable-user --username alice` |
 | 綁定 Planka 看板 | `scripts/engine-admin.sh bind-board --planka-board-id <看板 ID> --list-mapping '{"backlog":"…","ready":"…","running":"…","review":"…","done":"…"}'` |
-| 讓 Planka 使用者的拖曳算某個帳號的操作 | `scripts/engine-admin.sh link-planka-user --username alice --planka-identifier <Planka 帳號或 email>` |
+| 替既有看板加「等待處理」欄 | `scripts/engine-admin.sh board-add-waiting --project-id <ID> --create`，或 `--all` 一次處理全部（§12.4） |
+| 讓 Planka 使用者的拖曳和 `/cc` 留言算某個帳號的操作 | `scripts/engine-admin.sh link-planka-user --username alice --planka-identifier <Planka 帳號或 email>` |
 | 授權／撤權 | `grant --username … --project-id … --role owner\|operator\|viewer`、`revoke …` |
 | 專案用哪個 repo | `scripts/engine-admin.sh repo-bind --project-id <ID> --kind local\|gitlab [--target <GitLab target ID>]` |
 | 註冊 agent | `register-agent --unix-user … --provider claude\|codex --capability dev --project-id … --token-out …` |
@@ -427,6 +509,8 @@ CC_STAGE=S1 CC_ENV_FILE=$PWD/.state/s1.env E2E_BASE_URL=http://127.0.0.1:$CC_PLA
   npx playwright test -c tests/e2e/docs/playwright.config.ts
 ```
 
+§12、§13 的截圖（`18*`、`19*`）由 `tests/e2e/docs/f1f2.shots.ts` 產生，指令最後加上 `f1f2` 就只跑這一支。
+
 截圖會寫到 `docs/user-guide/img/`。這不是驗收測試，不產生證據，也不影響 gate。測試中心的截圖會用主機上最新一次、簽章驗證通過、含 C1-001 的正式 run。
 
 ### D. 畫面檢查（開發回歸）
@@ -444,3 +528,11 @@ cd command-center; set -a; . .state/s1.env; set +a
 CC_STAGE=S1 CC_ENV_FILE=$PWD/.state/s1.env E2E_BASE_URL=http://127.0.0.1:$CC_PLANKA_PORT \
   npx playwright test tests/e2e/ui
 ```
+
+等待處理與人工指定另有三個開發用的端到端檢查（同樣不在凍結的 catalog 裡），把上面指令最後的路徑換成 `tests/e2e/q7 tests/e2e/a7`：
+
+| 檢查 | 內容 |
+|---|---|
+| `tests/e2e/q7/Q7-001.spec.ts` | Agent 提問 → 卡片進「等待處理」並貼出題目 → 在任務頁回答 → 同一個 agent 續跑；沒選答案不能送出 |
+| `tests/e2e/q7/Q7-002.spec.ts` | 在卡片留言 `/cc help`、`/cc assign`、`/cc answer`：每則都有系統回覆；不存在的選項被拒絕；正確答案讓任務續跑 |
+| `tests/e2e/a7/A7-001.spec.ts` | 任務頁指定 agent、改回自動、再指定；放行後只有被指定的 agent 領取；派工後選單鎖定 |

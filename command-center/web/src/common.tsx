@@ -1,5 +1,5 @@
 // Shared UI pieces: labels, polling hook, links, error banner. Visible text is zh-TW; data-* attributes carry raw enums.
-import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, Fragment, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { api, ApiError, type Project } from './api';
 
 export const STATE_LABEL: Record<string, string> = {
@@ -16,8 +16,30 @@ export const AGENT_LABEL: Record<string, string> = {
 
 export const fmt = (ts: string | null | undefined) => (ts ? new Date(ts).toLocaleString('zh-TW', { hour12: false }) : '—');
 
+// Pages already handle initial failures. Keep a shared warning while showing stale data.
+const PollWarning = createContext<((error: ApiError) => () => void) | null>(null);
+
+export function PollWarnings({ children }: { children: ReactNode }) {
+  const [errors, setErrors] = useState<ApiError[]>([]);
+  const report = useCallback((error: ApiError) => {
+    setErrors((prev) => [...prev, error]);
+    return () => setErrors((prev) => prev.filter((item) => item !== error));
+  }, []);
+  return (
+    <PollWarning.Provider value={report}>
+      {errors.length > 0 && <Denied error={errors[0]} />}
+      {children}
+    </PollWarning.Provider>
+  );
+}
+
 export function usePoll<T>(fn: () => Promise<T>, ms: number, deps: unknown[]): { data?: T; error?: ApiError; reload: () => void } {
   const [state, setState] = useState<{ data?: T; error?: ApiError }>({});
+  const report = useContext(PollWarning);
+  const warning = state.data !== undefined ? state.error : undefined;
+  useEffect(() => {
+    if (warning && report) return report(warning);
+  }, [warning, report]);
   const [n, setN] = useState(0);
   const reload = useCallback(() => setN((x) => x + 1), []);
   useEffect(() => {
@@ -28,9 +50,12 @@ export function usePoll<T>(fn: () => Promise<T>, ms: number, deps: unknown[]): {
         const data = await fn();
         if (alive) setState({ data });
       } catch (e) {
-        if (alive) setState((s) => ({ data: (e as ApiError).status === 0 ? s.data : undefined, error: e as ApiError }));
-        if ((e as ApiError).status === 401) { window.location.assign(`/login?next=${encodeURIComponent(window.location.pathname)}`); return; }
-        if ((e as ApiError).status === 403 || (e as ApiError).status === 404) return; // denial is final: stop polling
+        if (!alive) return;
+        const error = e as ApiError;
+        const clear = [401, 403, 404].includes(error.status);
+        setState((s) => ({ data: clear ? undefined : s.data, error }));
+        if (error.status === 401) { window.location.assign(`/login?next=${encodeURIComponent(window.location.pathname)}`); return; }
+        if (clear) return; // denial is final: stop polling
       }
       if (alive && ms > 0) timer = window.setTimeout(tick, ms);
     };

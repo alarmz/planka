@@ -71,6 +71,9 @@ services:
       dockerfile: deploy/s1/engine/Dockerfile
     image: ${CC_ENGINE_IMAGE:-cc-engine:s1-local}
     restart: "no"
+    # PID 1 must reap orphans: `git ls-remote`/`fetch` leave their remote-https helper behind, and uvicorn as PID 1 never
+    # waits for it (240k zombie git processes in 4 days on ccs1, 2026-12-21).
+    init: true
     ports:
       - "127.0.0.1:${CC_ENGINE_PORT:-47210}:8000"   # loopback only
     environment:

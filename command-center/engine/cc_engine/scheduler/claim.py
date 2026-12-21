@@ -12,10 +12,10 @@ import secrets
 from typing import Any
 
 from cc_engine.db.conn import Conn, must
-from cc_engine.domain import service
+from cc_engine.domain import fleet, service
 from cc_engine.scheduler.policy import AGING_S
 
-AGENT_FRESH_S = 30
+AGENT_FRESH_S = fleet.AGENT_FRESH_S
 ACK_TIMEOUT_S = 30
 
 
@@ -31,16 +31,11 @@ ACTIVE_IN_PROJECT = """(select count(*) from engine.attempts x join engine.tasks
 
 def _eligible_agents(conn: Conn, agent_id: Any | None, fresh_s: int) -> list[dict[str, Any]]:
     return conn.execute(
-        """select a.* from engine.agents a
-           where a.state in ('idle', 'online') and a.heartbeat_at > engine.now() - make_interval(secs => %s)
-             and (%s::uuid is null or a.id = %s::uuid)
-             and not exists (select 1 from engine.leases l where l.agent_id = a.id and l.released_at is null)
-             -- SPEC §5.1 (internal review E5): an old attempt of this identity may still be running; no new work until its
-             -- worker reports the stop (recovery report) or a human resolves it
-             and not exists (select 1 from engine.attempts x where x.agent_id = a.id and x.state = 'recovery_pending'
-                             and x.recovery_reported_at is null)
+        f"""select a.* from engine.agents a
+           where {fleet.AGENT_CAN_CLAIM}
+             and (%(agent_id)s::uuid is null or a.id = %(agent_id)s::uuid)
            order by a.heartbeat_at desc, a.id
-           for update of a skip locked""", [fresh_s, agent_id, agent_id]).fetchall()
+           for update of a skip locked""", {"fresh_s": fresh_s, "agent_id": agent_id}).fetchall()  # noqa: S608 - constant SQL
 
 
 # ADR-0012 §5: one queue per stage. dev: READY tasks whose prerequisites are all DONE. review / validation: a different
@@ -123,28 +118,28 @@ def schedule(conn: Conn, actor: str, agent_id: Any | None = None, fresh_s: int =
 
 
 def wait_reasons(conn: Conn, fresh_s: int = AGENT_FRESH_S, project_ids: list[Any] | None = None) -> int:
-    """Explain every READY task that cannot be dispatched right now (ADR-0011 §5). Pure read of the fleet; no leases."""
+    """Refresh READY wait reasons and sweep pin attentions during the global scheduler pass."""
     rows = conn.execute(
         f"""select t.id, t.wait_reason old,
               case
                 when t.not_before is not null and t.not_before > engine.now() then 'retry_backoff'
                 when p.max_concurrency is not null and {ACTIVE_IN_PROJECT} >= p.max_concurrency then 'project_concurrency_limit'
-                when t.pinned_agent is not null and not exists (
-                  select 1 from engine.agents a join engine.agent_projects ap on ap.agent_id = a.id and ap.project_id = t.project_id
-                  where a.id = t.pinned_agent and t.capability = any(a.capabilities)) then 'pinned_agent_unavailable'
+                when t.pinned_agent is not null and not {fleet.PINNED_AVAILABLE} then 'pinned_agent_unavailable'
                 when not exists (
                   select 1 from engine.agents a join engine.agent_projects ap on ap.agent_id = a.id and ap.project_id = t.project_id
-                  where t.capability = any(a.capabilities) and (t.pinned_agent is null or a.id = t.pinned_agent)) then 'capability_unavailable'
+                  where t.capability = any(a.capabilities)) then 'capability_unavailable'
                 when not exists (
                   select 1 from engine.agents a join engine.agent_projects ap on ap.agent_id = a.id and ap.project_id = t.project_id
-                  where t.capability = any(a.capabilities) and (t.pinned_agent is null or a.id = t.pinned_agent)
-                    and a.state in ('idle', 'online') and a.heartbeat_at > engine.now() - make_interval(secs => %s)
-                    and not exists (select 1 from engine.leases l where l.agent_id = a.id and l.released_at is null)) then 'no_idle_agent'
+                  where t.capability = any(a.capabilities)
+                    and (t.pinned_agent is null or a.id = t.pinned_agent)
+                    and {fleet.AGENT_IDLE}) then 'no_idle_agent'
               end as reason
            from engine.tasks t join engine.projects p on p.id = t.project_id
-           where t.state = 'READY' and (%s::uuid[] is null or t.project_id = any(%s::uuid[]))""",  # noqa: S608 - module constants only
-        [fresh_s, project_ids, project_ids]).fetchall()
+           where t.state = 'READY' and (%(projects)s::uuid[] is null or t.project_id = any(%(projects)s::uuid[]))""",  # noqa: S608 - constant SQL
+        {"fresh_s": fresh_s, "projects": project_ids}).fetchall()
     changed = [r for r in rows if r["reason"] != r["old"]]
     for r in changed:
         conn.execute("update engine.tasks set wait_reason = %s where id = %s and state = 'READY'", [r["reason"], r["id"]])
+    if project_ids is None:
+        fleet.pin_wait_due(conn)
     return len(changed)

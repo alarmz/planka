@@ -12,7 +12,7 @@ from typing import Any
 from psycopg.types.json import Jsonb
 
 from cc_engine.db.conn import Conn, must
-from cc_engine.domain import fleet, gitflow, gitlab_flow, pipeline, service
+from cc_engine.domain import fleet, gitflow, gitlab_flow, pipeline, questions, service
 from cc_engine.domain.errors import ApiError, conflict, not_found
 from cc_engine.scheduler import claim
 
@@ -64,8 +64,11 @@ def runner_claim(conn: Conn, agent: dict[str, Any], cid: str) -> dict[str, Any] 
     att = must(conn.execute("select * from engine.attempts where id = %s", [c["attempt_id"]]).fetchone())
     att = gitflow.pin_attempt(conn, att, t)  # ADR-0013 §1: dev works from main, review/validation from the exact candidate
     c["stage_kind"] = att["stage_kind"]
+    work = envelope(c, t, agent, gitflow.envelope_fields(conn, att, t))
+    if att["stage_kind"] == "dev" and (answers := questions.clarifications(conn, t)):
+        work["clarifications"] = answers
     return {"attempt_id": c["attempt_id"], "epoch": c["epoch"], "fencing_token": c["fencing_token"], "expires_at": c["expires_at"],
-            "envelope": envelope(c, t, agent, gitflow.envelope_fields(conn, att, t))}
+            "envelope": work}
 
 
 def source(conn: Conn, agent: dict[str, Any], attempt_id: Any, body: dict[str, Any]) -> dict[str, Any]:
@@ -132,12 +135,26 @@ def events(conn: Conn, agent: dict[str, Any], attempt_id: Any, evs: list[dict[st
             raise conflict("version_conflict", "seq gap", expected_seq=nxt, got=seq)
         if nxt == 0 and e["kind"] != "started":
             raise ApiError(422, "validation_failed", "first event of an attempt must be `started` (the ACK)")
+        data = e.get("data") or {}
+        if e["kind"] == "question":
+            errors = questions.validate_payload(data)
+            if att["stage_kind"] != "dev" or att["state"] != "running":
+                errors.append("only a running dev attempt may ask a question")
+            if conn.execute("""select 1 from engine.attempt_events where attempt_id = %s
+                               and kind in ('question', 'finished') limit 1""", [attempt_id]).fetchone():
+                errors.append("an attempt may submit one question before its finished event")
+            if errors:
+                raise ApiError(422, "validation_failed", "invalid question event", {"reasons": errors})
+            data = {k: data[k] for k in questions.PAYLOAD_FIELDS if k in data}
+            if "options" in data:
+                data["options"] = [{"key": o["key"], "label": o["label"]} for o in data["options"]]
         conn.execute("""insert into engine.attempt_events (attempt_id, seq, epoch, kind, at, raw_ref, failure_class, data)
                         values (%s,%s,%s,%s,%s,%s,%s,%s)""",
-                     [attempt_id, seq, ls["epoch"], e["kind"], e["at"], e.get("raw_ref"), e.get("failure_class"), Jsonb(e.get("data") or {})])
+                     [attempt_id, seq, ls["epoch"], e["kind"], e["at"], e.get("raw_ref"), e.get("failure_class"), Jsonb(data)])
         if seq == 0 and att["state"] == "leased":  # first accepted `started` = ACK: LEASED -> RUNNING
             conn.execute("update engine.attempts set state = 'running', started_at = engine.now(), progress_at = engine.now() where id = %s",
                          [attempt_id])
+            att["state"] = "running"
             t = service.lock_task(conn, att["task_id"])
             # review/validation: the task is already REVIEWING/VALIDATING since the lease. A cancel that came before the ACK
             # keeps CANCEL_REQUESTED: the runner learns it from `control` and confirms the stop (review E2)
@@ -172,7 +189,7 @@ def _outcome(conn: Conn, attempt_id: Any, exit_code: int, reported: str | None) 
 def finish(conn: Conn, agent: dict[str, Any], attempt_id: Any, key: str, body: dict[str, Any], cid: str) -> dict[str, Any]:
     touch_agent(conn, agent["id"])
     scope = f"finish:{attempt_id}"
-    att0 = conn.execute("select id from engine.attempts where id = %s for update", [attempt_id]).fetchone()
+    att0 = conn.execute("select id from engine.attempts where id = %s and agent_id = %s for update", [attempt_id, agent["id"]]).fetchone()
     if att0 is None:
         raise not_found("attempt")
     digest, prev = service.idempotent(conn, scope, key, body)
@@ -192,11 +209,21 @@ def finish(conn: Conn, agent: dict[str, Any], attempt_id: Any, key: str, body: d
     elif int((last["data"] or {}).get("exit_code", -999)) != exit_code:
         raise conflict("version_conflict", "finish exit_code differs from the recorded finished event")
     stop = att["stop_reason"]
+    question = None
     fclass: str | None
     if stop == "cancel":
         state, fclass = "canceled", "canceled"
     elif stop:  # no_progress / deadline_exceeded: stopped by the Engine, never a success
         state, fclass = "failed", stop
+    elif body.get("outcome") == "needs_input":
+        state, fclass = "failed", "evidence_missing"
+        if exit_code == 0 and att["stage_kind"] == "dev" and tree_clear is not False:
+            t = service.lock_task(conn, att["task_id"])
+            rows = conn.execute("""select data from engine.attempt_events where attempt_id = %s and kind = 'question'
+                                   order by seq limit 2""", [attempt_id]).fetchall()
+            if t["state"] == "RUNNING" and len(rows) == 1 and not questions.validate_payload(rows[0]["data"]):
+                question = rows[0]["data"]
+                state, fclass = "needs_input", None
     else:
         state, fclass = _outcome(conn, attempt_id, exit_code, body.get("failure_class"))
     verdict = body.get("verdict") if att["stage_kind"] in ("review", "validation") else None
@@ -235,7 +262,9 @@ def finish(conn: Conn, agent: dict[str, Any], attempt_id: Any, key: str, body: d
     elif t["state"] in ("REVIEWING", "VALIDATING"):
         pipeline.stage_finished(conn, t, att, state, fclass, verdict, actor, cid)
     elif t["state"] == "RUNNING":
-        if state == "succeeded":  # waits for an independent reviewer (never DONE here)
+        if question is not None:
+            questions.ask(conn, t, att, agent, question, cid)
+        elif state == "succeeded":  # waits for an independent reviewer (never DONE here)
             service.transition(conn, t, "REVIEW_QUEUED", actor, cid)
         elif fclass in ("git_conflict", "git_rejected", "no_changes"):  # not safely retryable: a human decides (SPEC §5.2)
             gitflow.attention_for(conn, t, att, fclass)

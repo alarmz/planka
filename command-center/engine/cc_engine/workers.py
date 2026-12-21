@@ -10,7 +10,7 @@ from collections.abc import Callable
 from cc_engine.adapters.planka.sync import PlankaSync
 from cc_engine.config import Settings
 from cc_engine.db.conn import tx
-from cc_engine.domain import events, gitflow, gitlab_flow, repos, runner_gateway
+from cc_engine.domain import events, gitflow, gitlab_flow, questions, repos, runner_gateway
 from cc_engine.scheduler import claim
 
 log = logging.getLogger("cc_engine.workers")
@@ -40,14 +40,22 @@ def start(settings: Settings, sync: PlankaSync) -> threading.Event:
         repos.bootstrap_from_env(conn)
 
     def sweep() -> None:  # separate transactions: one failing step never blocks the others
+        steps: tuple[tuple[str, Callable[..., object], tuple[str, ...]], ...] = (
+            ("expire_leases", runner_gateway.expire_leases, ("lease-sweeper",)),
+            ("watchdog", runner_gateway.watchdog, ("watchdog",)),
+            ("wait_reasons", claim.wait_reasons, ()),
+            ("reconcile_merges", gitflow.reconcile_merges, ("merge-reconcile",)),
+        )
+        for name, step, args in steps:
+            try:
+                with tx(settings.db_dsn) as conn:
+                    step(conn, *args)
+            except Exception:
+                log.exception("sweep step %s failed", name)
+
+    def remind_questions() -> None:
         with tx(settings.db_dsn) as conn:
-            runner_gateway.expire_leases(conn, "lease-sweeper")
-        with tx(settings.db_dsn) as conn:
-            runner_gateway.watchdog(conn, "watchdog")
-        with tx(settings.db_dsn) as conn:
-            claim.wait_reasons(conn)
-        with tx(settings.db_dsn) as conn:
-            gitflow.reconcile_merges(conn, "merge-reconcile")
+            questions.remind_due(conn, "question-reminders")
 
     def drain() -> None:  # projection and intents first, then reconcile
         sync.publish_outbox()
@@ -62,7 +70,7 @@ def start(settings: Settings, sync: PlankaSync) -> threading.Event:
 
     loops = [("event-sequencer", 0.2, sequencer, None), ("gitlab", 2.0, gitlab, None),
              ("planka-drain", 0.5, drain, None), ("reconcile", settings.reconcile_every_s, sync.reconcile, sync.mark_error),
-             ("lease-sweeper", 2.0, sweep, None)]
+             ("lease-sweeper", 2.0, sweep, None), ("question-reminders", 15.0, remind_questions, None)]
     for name, every, fn, on_err in loops:
         threading.Thread(target=_loop, args=(name, every, fn, stop, on_err), name=name, daemon=True).start()
     return stop

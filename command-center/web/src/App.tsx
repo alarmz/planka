@@ -1,20 +1,22 @@
 // Command Center web shell (W5/W7, ADR-0010 §7): login, project list, task detail, test-run page.
 // data-testid / data-state attributes carry raw enums for tests; visible text is zh-TW.
 import { Fragment, useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { api, ApiError, post, put, type Agent, type Approval, type Attempt, type Attention, type Dashboard, type Project, type Sync, type Task,
-  type TestRun } from './api';
-import { AGENT_LABEL, canWrite, Crumb, Denied, fmt, Link, STATE_LABEL, usePoll } from './common';
+import { api, ApiError, post, put, type Agent, type Approval, type Attempt, type Attention, type Dashboard, type EligibleAgents, type Project,
+  type Question, type Sync, type Task, type TestRun } from './api';
+import { AGENT_LABEL, canWrite, Crumb, Denied, fmt, Link, PollWarnings, STATE_LABEL, usePoll } from './common';
 import { GitPanel } from './git';
 import { GraphPage } from './graph';
 import { AttentionTable, Overview } from './overview';
 import { SpecsPage, SpecStudio } from './specs';
 import { ProjectRepositoryPage, RepoSettingsPage } from './repos';
+import { QuestionHistory, QuestionPanel } from './questions';
 import { CasePage, RunEvidence, TestCenter } from './tests';
-const ATTEMPT_LABEL: Record<string, string> = {
+const ATTEMPT_LABEL: Record<Attempt['state'], string> = {
   queued: '排隊中', leased: '已指派', running: '執行中', succeeded: '成功', failed: '失敗', canceled: '已取消', recovery_pending: '復原中',
+  needs_input: '等待回答',
 };
 const WAIT_LABEL: Record<string, string> = {
-  capability_unavailable: '沒有具備所需能力且有權限的 agent', pinned_agent_unavailable: '指定的 agent 無法執行此專案的任務',
+  capability_unavailable: '沒有具備所需能力且有權限的 agent', pinned_agent_unavailable: '指定的 agent 無法接手',
   project_concurrency_limit: '已達專案同時執行上限', retry_backoff: '重試退避中', no_idle_agent: '沒有閒置的 agent',
 };
 // ADR-0013 §2: work can be stopped in every execution stage; MERGE_PENDING (not merged yet) too
@@ -79,7 +81,7 @@ function Shell({ children, go }: { children: ReactNode; go: (p: string) => void 
         </nav>
         <div className="top-right"><SyncStatus /><button className="link" onClick={logout}>登出</button></div>
       </header>
-      <main>{children}</main>
+      <main><PollWarnings>{children}</PollWarnings></main>
     </div>
   );
 }
@@ -140,10 +142,13 @@ function Projects({ go }: { go: (p: string) => void }) {
               </div>
               {open === p.id && (
                 <ul className="tasks">
-                  {(tasks.data?.items ?? []).map((t) => (
+                  {(tasks.data?.items ?? []).filter((t) => t.project_id === p.id).map((t) => (
                     <li key={t.id}>
                       <a href={`/projects/${p.id}/tasks/${t.id}`} onClick={(e) => { e.preventDefault(); go(`/projects/${p.id}/tasks/${t.id}`); }}>{t.title}</a>
-                      <span className={`pill st-${t.state}`}>{STATE_LABEL[t.state] ?? t.state}</span>
+                      <span>
+                        <span className={`pill st-${t.state}`}>{STATE_LABEL[t.state] ?? t.state}</span>
+                        {t.open_question_id && <span className="pill at-needs_input" data-testid="task-question-mark">待回答</span>}
+                      </span>
                     </li>
                   ))}
                 </ul>
@@ -177,7 +182,10 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
   const pid = task.data?.project_id;
   const roleQ = usePoll(() => (pid ? api<Dashboard>(`/dashboard?project_id=${pid}`) : Promise.resolve(null)), 0, [pid]);
   const role = roleQ.data?.projects.find((p) => p.id === pid)?.role ?? null;
-  const denied = task.error && (task.error.status === 403 || task.error.status === 404);
+  const denied = !!task.error && (task.error.status === 403 || task.error.status === 404);
+  const questions = usePoll(() => (denied ? Promise.resolve({ items: [] as Question[] })
+    : api<{ items: Question[] }>(`/tasks/${taskId}/questions`)), 2000, [taskId, denied, task.data?.open_question_id]);
+  const [answerError, setAnswerError] = useState<{ id: string; message: string } | null>(null);
   const attempts = usePoll(() => (denied ? Promise.resolve({ items: [] as Attempt[] }) : api<{ items: Attempt[] }>(`/tasks/${taskId}/attempts`)), 2000, [taskId, denied]);
   const runs = usePoll(() => (denied ? Promise.resolve({ items: [] as TestRun[] }) : api<{ items: TestRun[] }>(`/tasks/${taskId}/test-runs`)), 5000, [taskId, denied]);
   const blocked = (task.data?.block_reasons.length ?? 0) > 0;
@@ -190,9 +198,10 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
   const rows = [...(attempts.data?.items ?? [])].sort((a, b) => a.seq - b.seq);
   const titleOf = (id: string) => siblings.data?.items.find((x) => x.id === id)?.title ?? id.slice(0, 8);
   const agentOf = (id: string) => agentList.data?.items.find((x) => x.id === id)?.unix_user;
+  const openQuestion = questions.data?.items.find((q) => q.id === t.open_question_id && q.state === 'open');
+  const reloadQuestions = () => { task.reload(); questions.reload(); };
   return (
     <section>
-      {task.error?.status === 0 && <Denied error={task.error} />}
       <Crumb projectId={t.project_id} go={go} trail={[{ label: t.title }]} />
       <div className="card head" data-testid="task-head">
         <div>
@@ -219,17 +228,23 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
             {t.merge_result.merged
               ? `已合併進 main：${t.merge_result.merged_sha?.slice(0, 12)}；合併後 smoke ${t.merge_result.smoke?.status === 'pass' ? '通過' : '失敗（release blocked）'}`
               : '未合併'}</span></div>}
-          {t.pinned_agent && <div><span className="muted">指定 agent</span><code>{t.pinned_agent.slice(0, 8)}</code></div>}
+          <div><span className="muted">開發派工</span><span data-testid="assigned-agent">{t.pinned_agent
+            ? `指定：${t.pinned_agent_unix_user ?? agentOf(t.pinned_agent) ?? t.pinned_agent.slice(0, 8)}` : '自動派工'}</span></div>
           {t.state === 'READY' && t.wait_reason && <div><span className="muted">等待原因</span>
             <span data-testid="wait-reason" data-reason={t.wait_reason}>{WAIT_LABEL[t.wait_reason] ?? t.wait_reason}</span></div>}
           {t.state === 'READY' && t.not_before && <div><span className="muted">下次可重試</span>
             <span data-testid="retry-at" data-at={t.not_before}>{fmt(t.not_before)}</span></div>}
         </div>
       </div>
+      {openQuestion ? <QuestionPanel key={openQuestion.id} question={openQuestion} reload={reloadQuestions}
+        error={answerError?.id === openQuestion.id ? answerError.message : undefined}
+        setError={(message) => setAnswerError(message ? { id: openQuestion.id, message } : null)} />
+        : answerError && <div className="banner error" data-testid="question-error" role="alert">{answerError.message}</div>}
+      {t.open_question_id && !openQuestion && questions.error && <Denied error={questions.error} />}
       {canWrite(role) && <TaskControls t={t} role={role} reload={task.reload} />}
       <GitPanel taskId={taskId} role={role} />
       <h3>執行紀錄</h3>
-      <table className="card table">
+      <table className="card table attempts-table">
         <thead><tr><th>#</th><th>階段</th><th>狀態</th><th>Agent</th><th>Epoch</th><th>結束碼</th><th>失敗分類</th><th>開始</th><th>結束</th></tr></thead>
         <tbody>
           {rows.map((a) => (
@@ -243,6 +258,7 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
           {attempts.data && attempts.data.items.length === 0 && <tr><td colSpan={9} className="muted">尚未派工</td></tr>}
         </tbody>
       </table>
+      {questions.data && <QuestionHistory items={questions.data.items} />}
       <h3>測試執行</h3>
       <table className="card table">
         <thead><tr><th>Run</th><th>結果</th><th>Commit</th><th>階段</th><th>案例</th></tr></thead>
@@ -257,9 +273,81 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
 
 const REPLANNABLE = new Set(['DRAFT', 'WAIT_APPROVAL', 'HOLD', 'BLOCKED', 'READY']);
 
+function AssignmentControls({ t, reload }: { t: Task; reload: () => void }) {
+  const editable = ASSIGNABLE.has(t.state);
+  const eligible = usePoll(() => editable ? api<EligibleAgents>(`/tasks/${t.id}/eligible-agents`)
+    : Promise.resolve(null), 5000, [t.id, editable, t.pinned_agent]);
+  const [draft, setDraft] = useState<string>();
+  const [pending, setPending] = useState(false);
+  const [savedVersion, setSavedVersion] = useState(0);
+  const [message, setMessage] = useState('');
+  const pinned = t.pinned_agent ?? '';
+  const items = eligible.data?.items ?? [];
+  const choices = new Set(items.map((agent) => agent.id));
+  const pick = draft !== undefined && (draft === '' || choices.has(draft)) ? draft : pinned;
+  const disabled = !editable || !eligible.data || !!eligible.error || pending || t.version < savedVersion;
+
+  const assign = async () => {
+    if (disabled || pick === pinned) return;
+    setPending(true);
+    setMessage('');
+    try {
+      const result = await post<{ version: number }>(`/tasks/${t.id}/commands`, {
+        command: 'assign', agent_id: pick || null, expected_version: t.version,
+      });
+      setSavedVersion(result.version);
+      setDraft(undefined);
+      setMessage(pick ? '已指定開發 agent。' : '已改為自動派工。');
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 422) {
+        const reasons = Array.isArray(e.details?.reasons) ? e.details.reasons.filter((reason) => typeof reason === 'string') : [];
+        setMessage(`無法指定此 agent。${reasons.join('；')}`);
+      } else if (e instanceof ApiError && e.status === 409) {
+        setMessage('任務已派工或版本已更新，請確認目前狀態。');
+      } else if (e instanceof ApiError && e.status === 403) {
+        setMessage('你沒有指定此任務 agent 的權限。');
+      } else {
+        setMessage('派工設定更新失敗，請再試一次。');
+      }
+      eligible.reload();
+    } finally {
+      setPending(false);
+      reload();
+    }
+  };
+
+  const options = <>
+    <option value="">自動派工</option>
+    {pinned && !choices.has(pinned) && <option value={pinned} disabled>{t.pinned_agent_unix_user ?? pinned.slice(0, 8)}（目前指定）</option>}
+    {items.map((agent) => <option key={agent.id} value={agent.id}>
+      {agent.unix_user}（{agent.id.slice(0, 8)}・{agent.busy ? '工作中' : AGENT_LABEL[agent.state] ?? '狀態未知'}）
+    </option>)}
+  </>;
+
+  return (
+    <div className="assignment">
+      <div className="assignment-inputs">
+        <div className="assignment-label">
+          <label htmlFor="task-assignment">指定開發 agent</label>
+          <span className="assignment-selects">
+            {/* Frozen E2E addresses the native legacy select. Both selects share the same draft. */}
+            <select className="assignment-legacy" data-testid="task-assign-select" tabIndex={-1} aria-hidden="true"
+              value={pick} disabled={disabled} onChange={(e) => setDraft(e.target.value)}>{options}</select>
+            <select id="task-assignment" data-testid="assign-select" value={pick} disabled={disabled} onChange={(e) => setDraft(e.target.value)}>{options}</select>
+          </span>
+        </div>
+        <button type="button" className="secondary" data-testid="assign-apply" disabled={disabled || pick === pinned} onClick={assign}>
+          <span data-testid="task-assign">套用派工</span>
+        </button>
+      </div>
+      <p className="muted small">{editable ? '此設定只用於開發階段。' : '目前狀態僅供檢視。草稿、待核准、暫停或可派工時可以調整指定。'}</p>
+      {editable && eligible.error && <p className="small" role="alert">無法載入可指定的 agent。</p>}
+      {message && <p className="small" role="status">{message}</p>}
+    </div>
+  );
+}
+
 function TaskControls({ t, role, reload }: { t: Task; role: string | null; reload: () => void }) {
-  const agents = usePoll(() => api<{ items: Agent[] }>('/agents'), 10000, []);
-  const [pick, setPick] = useState('');
   const [msg, setMsg] = useState<string | null>(null);
   const [deps, setDeps] = useState('');
   const run = async (body: Record<string, unknown>) => {
@@ -295,21 +383,10 @@ function TaskControls({ t, role, reload }: { t: Task; role: string | null; reloa
     } catch (e) { setMsg(`操作失敗：${(e as ApiError).message}`); }
     reload();
   };
-  const offers = ASSIGNABLE.has(t.state) || REPLANNABLE.has(t.state) || CANCELABLE.has(t.state)
-    || (t.state === 'MERGE_PENDING' && role === 'owner' && !!t.merge_approval_id) || (t.card_state === 'deleted' && role === 'owner');
-  if (!offers && !msg) return null;
   return (
     <div className="card controls pad task-controls" data-testid="task-controls">
       <span className="muted small">操作</span>
-      {ASSIGNABLE.has(t.state) && (
-        <span>
-          <select data-testid="task-assign-select" value={pick} onChange={(e) => setPick(e.target.value)}>
-            <option value="">選擇 agent…</option>
-            {(agents.data?.items ?? []).map((a) => <option key={a.id} value={a.id}>{a.unix_user}（{a.id.slice(0, 8)}）</option>)}
-          </select>
-          <button data-testid="task-assign" disabled={!pick} onClick={() => run({ command: 'assign', agent_id: pick })}>指定</button>
-        </span>
-      )}
+      <AssignmentControls t={t} reload={reload} />
       {REPLANNABLE.has(t.state) && (
         <span>
           <input data-testid="dep-editor" value={deps} onChange={(e) => setDeps(e.target.value)} placeholder="前置任務 ID（以逗號分隔）" />

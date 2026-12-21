@@ -43,6 +43,7 @@ from cc_engine.domain import (
     gitlab_flow,
     overview,
     pipeline,
+    questions,
     repos,
     runner_gateway,
     service,
@@ -129,6 +130,43 @@ def _task_for(conn: Conn, user: JSON_T, task_id: str, need: str = "viewer") -> J
     except ApiError as e:
         raise (not_found("task") if e.status == 404 else e) from None
     return t
+
+
+def _task_question_fields(conn: Conn, tasks: list[JSON_T]) -> list[JSON_T]:
+    waiting = [task["id"] for task in tasks if task["state"] == "NEEDS_ATTENTION"]
+    rows = conn.execute("select id, task_id from engine.task_questions where state = 'open' and task_id = any(%s::uuid[])",
+                        [waiting]).fetchall() if waiting else []
+    open_ids = {str(row["task_id"]): str(row["id"]) for row in rows}
+    return [{**task, "open_question_id": open_ids.get(task["id"])} for task in tasks]
+
+
+def _attention_kinds(conn: Conn, items: list[JSON_T]) -> list[JSON_T]:
+    if not items:
+        return items
+    rows = conn.execute("select id, kind from engine.attentions where id = any(%s::uuid[])",
+                        [[item["id"] for item in items]]).fetchall()
+    kinds = {str(row["id"]): row["kind"] for row in rows}
+    return [{**item, "kind": kinds.get(item["id"], "fault")} for item in items]
+
+
+def _add_pinned_agent_names(conn: Conn, tasks: list[JSON_T]) -> None:
+    ids = {task["pinned_agent"] for task in tasks if task["pinned_agent"] is not None}
+    names = {}
+    if ids:
+        projects = {task["project_id"] for task in tasks}
+        rows = conn.execute("""select a.id, a.unix_user, ap.project_id
+                               from engine.agents a join engine.agent_projects ap on ap.agent_id = a.id
+                               where a.id = any(%s::uuid[]) and ap.project_id = any(%s::uuid[])""", [list(ids), list(projects)]).fetchall()
+        names = {(str(row["id"]), str(row["project_id"])): row["unix_user"] for row in rows}
+    for task in tasks:
+        task["pinned_agent_unix_user"] = names.get((task["pinned_agent"], task["project_id"]))
+
+
+def _task_extras(conn: Conn, tasks: list[JSON_T]) -> list[JSON_T]:
+    """Derived Task fields of ADR-0020 (open_question_id) and ADR-0021 (pinned_agent_unix_user)."""
+    out = _task_question_fields(conn, tasks)
+    _add_pinned_agent_names(conn, out)
+    return out
 
 
 def _agent(conn: Conn, authorization: str | None, wind_down: bool = True) -> JSON_T:
@@ -279,7 +317,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             pid = _uuid(project_id, "project")
             _grant(conn, u, pid)
             rows = conn.execute("select * from engine.tasks where project_id = %s order by created_at desc limit 200", [pid]).fetchall()
-        return {"items": [service.task_json(t) for t in rows], "next_cursor": None}
+            return {"items": _task_extras(conn, [service.task_json(t) for t in rows]), "next_cursor": None}
 
     @app.post(f"{api}/projects/{{project_id}}/tasks", status_code=201)
     def create_task(project_id: str, request: Request, body: Any = Body(...), idempotency_key: str | None = Header(None)) -> JSON_T:
@@ -303,7 +341,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if prev:
                 return prev[1]
             t = service.create_task(conn, pid, b, u["id"], request.state.cid)
-            resp = service.task_json(t)
+            resp = _task_extras(conn, [service.task_json(t)])[0]
             service.remember(conn, f"create-task:{pid}:{u['id']}", key, digest, 201, resp)
             service.audit(conn, f"user:{u['username']}", "task.create", f"task:{t['id']}", "ok", request.state.cid)
         return resp
@@ -311,7 +349,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get(f"{api}/tasks/{{task_id}}")
     def get_task(task_id: str, request: Request) -> JSON_T:
         with tx(cfg.db_dsn) as conn:
-            return service.task_json(_task_for(conn, _user(conn, request), task_id))
+            task = service.task_json(_task_for(conn, _user(conn, request), task_id))
+            return _task_extras(conn, [task])[0]
+
+    @app.get(f"{api}/tasks/{{task_id}}/questions")
+    def list_questions(task_id: str, request: Request) -> JSON_T:
+        with tx(cfg.db_dsn) as conn:
+            user = _user(conn, request)
+            task = _task_for(conn, user, task_id)
+            role = access.role_in(conn, user, task["project_id"])
+            rows = questions.list_for_task(conn, task["id"])
+            return {"items": [questions.question_json({
+                **q, "can_answer": task["state"] == "NEEDS_ATTENTION" and q["state"] == "open"
+                and (role == "owner" or (role == "operator" and not q["requires_owner"])),
+            }) for q in rows]}
+
+    @app.post(f"{api}/tasks/{{task_id}}/questions/{{question_id}}/answer")
+    def answer_question(task_id: str, question_id: str, request: Request, response: Response,
+                        body: Any = Body(...), idempotency_key: str | None = Header(None)) -> JSON_T:
+        key = _key(idempotency_key)
+        with tx(cfg.db_dsn) as conn:
+            user = _user(conn, request)
+            task = _task_for(conn, user, task_id, "operator")
+            try:
+                b = _shape(body, {"expected_version": int}, {"selected": list, "text": (str, type(None)), "spec_change": bool})
+            except ApiError as error:
+                raise ApiError(422, error.code, error.message, error.details) from None
+            status, result = questions.answer(conn, user, task["id"], _uuid(question_id, "question"), b, key, request.state.cid)
+        response.status_code = status
+        return result
+
+    @app.get(f"{api}/tasks/{{task_id}}/eligible-agents")
+    def eligible_agents(task_id: str, request: Request) -> JSON_T:
+        with tx(cfg.db_dsn) as conn:
+            task = _task_for(conn, _user(conn, request), task_id)
+            return {"items": fleet.eligible_agents(conn, task), "pinned_agent": str(task["pinned_agent"]) if task["pinned_agent"] else None}
 
     @app.get(f"{api}/tasks/{{task_id}}/attempts")
     def list_attempts(task_id: str, request: Request) -> JSON_T:
@@ -324,12 +396,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post(f"{api}/tasks/{{task_id}}/commands")
     def command(task_id: str, request: Request, response: Response, body: Any = Body(...), idempotency_key: str | None = Header(None)) -> JSON_T:
         key = _key(idempotency_key)
-        b = _shape(body, {"command": str, "expected_version": int}, {"agent_id": str, "reason": str})
+        b = _shape(body, {"command": str, "expected_version": int}, {"agent_id": (str, type(None)), "reason": str})
         if b["command"] not in ("submit", "ready", "hold", "assign", "cancel", "retry", "replan", "restore_card") or b["expected_version"] < 1:
             raise _bad("invalid command or expected_version")
         if len(b.get("reason", "")) > 2000:
             raise _bad("reason too long")
-        if "agent_id" in b:
+        if "agent_id" in b and (b["agent_id"] is not None or b["command"] != "assign"):
             _valid_uuid(b["agent_id"], "agent_id")
         with tx(cfg.db_dsn) as conn:
             u = _user(conn, request)
@@ -440,7 +512,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for e in b["events"]:
             _shape(e, {"attempt_id": str, "epoch": int, "seq": int, "kind": str, "at": str},
                    {"data": dict, "raw_ref": str, "failure_class": str})
-            if e["kind"] not in ("started", "session", "message", "tool_start", "tool_end", "progress", "error", "finished", "unknown", "malformed"):
+            if e["kind"] not in ("started", "session", "message", "tool_start", "tool_end", "progress", "error", "finished", "unknown",
+                                 "malformed", "question"):
                 raise _bad("unknown event kind", kind=e["kind"])
             if e["kind"] in ("unknown", "malformed") and not e.get("raw_ref"):
                 raise _bad("unknown/malformed events need raw_ref")
@@ -457,7 +530,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         b = _shape(body, {"epoch": int, "fencing_token": str, "exit_code": int, "head_sha": (str, type(None))},
                    {"failure_class": (str, type(None)), "tree_clear": (bool, type(None)), "verdict": (str, type(None)), "findings": list,
                     "bundle_b64": str, "bundle_sha256": str, "candidate_sha": (str, type(None)), "workspace_untouched": bool,
-                    "evidence_refs": list})
+                    "evidence_refs": list, "outcome": str})
+        if "outcome" in b and b["outcome"] != "needs_input":
+            raise _bad("unknown outcome")
         if b.get("verdict") is not None and b["verdict"] not in ("accept", "changes_requested", "pass", "fail"):  # ADR-0012 §5
             raise _bad("unknown verdict")
         if len(b.get("findings", [])) > 50 or not all(isinstance(f, dict) for f in b.get("findings", [])):
@@ -517,7 +592,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise _bad("state must be open, acked or resolved")
         with tx(cfg.db_dsn) as conn:
             rows = fleet.visible_attentions(conn, _user(conn, request), state)
-        return {"items": [fleet.attention_json(x) for x in rows]}
+            return {"items": [{**fleet.attention_json(x), "kind": x["kind"]} for x in rows]}
 
     @app.post(f"{api}/attentions/{{attention_id}}/resolve")
     def resolve_attention(attention_id: str, request: Request, body: Any = Body(None)) -> JSON_T:
@@ -525,12 +600,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if len(b.get("reason", "")) > 2000:
             raise _bad("reason too long")
         with tx(cfg.db_dsn) as conn:
-            return fleet.resolve_attention(conn, _user(conn, request), _uuid(attention_id, "attention"), b.get("reason"), request.state.cid)
+            result = fleet.resolve_attention(conn, _user(conn, request), _uuid(attention_id, "attention"), b.get("reason"), request.state.cid)
+            return _attention_kinds(conn, [result])[0]
 
     @app.post(f"{api}/attentions/{{attention_id}}/ack")
     def ack_attention(attention_id: str, request: Request) -> JSON_T:
         with tx(cfg.db_dsn) as conn:
-            return fleet.ack_attention(conn, _user(conn, request), _uuid(attention_id, "attention"), request.state.cid)
+            result = fleet.ack_attention(conn, _user(conn, request), _uuid(attention_id, "attention"), request.state.cid)
+            return _attention_kinds(conn, [result])[0]
 
     # ------------------------------------------------------------ overview / graph / dependencies (ADR-0012 §4, §6)
     @app.get(f"{api}/dashboard")
@@ -543,14 +620,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         f = {"project_id": _valid_uuid(project_id, "project_id") if project_id else None, "state": state, "priority": priority,
              "agent_id": _valid_uuid(agent_id, "agent_id") if agent_id else None, "owner": owner[:128] if owner else None}
         with tx(cfg.db_dsn) as conn:
-            return overview.dashboard(conn, _user(conn, request), f)
+            result = overview.dashboard(conn, _user(conn, request), f)
+            result["attention"] = _attention_kinds(conn, result["attention"])
+            return result
 
     @app.get(f"{api}/projects/{{project_id}}/graph")
     def project_graph(project_id: str, request: Request) -> JSON_T:
         with tx(cfg.db_dsn) as conn:
             pid = _uuid(project_id, "project")
             _grant(conn, _user(conn, request), pid)
-            return deps.graph(conn, pid)
+            result = deps.graph(conn, pid)
+            result["nodes"] = _task_extras(conn, result["nodes"])
+            return result
 
     @app.put(f"{api}/tasks/{{task_id}}/dependencies")
     def put_dependencies(task_id: str, request: Request, body: Any = Body(...), idempotency_key: str | None = Header(None)) -> JSON_T:
@@ -568,7 +649,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return prev[1]
             new = deps.set_dependencies(conn, t, ids, b["expected_version"], f"user:{u['username']}", request.state.cid,
                                         access.visible_projects(conn, u))
-            resp = service.task_json(new)
+            resp = _task_extras(conn, [service.task_json(new)])[0]
             service.remember(conn, scope, key, digest, 200, resp)
         return resp
 
@@ -659,6 +740,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if prev:
                 return prev[1]
             resp = specs.materialize(conn, u, rid, b, request.state.cid)
+            resp["items"] = _task_extras(conn, resp["items"])
             service.remember(conn, scope, key, digest, 200, resp)
         return resp
 

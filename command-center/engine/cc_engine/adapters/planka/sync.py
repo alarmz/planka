@@ -3,6 +3,7 @@
 - Projection: the managed card of a task lives in the list implied by the task state (projected_list). Engine
   state is authoritative; Planka is a projection plus a source of human *intents* (drag to Ready).
 - Webhooks are hints: dedup by sha256(canonical body) on receipt, then always re-fetch the card from Planka.
+  Card commands use the Planka comment id for execution and reply deduplication.
 - Echo suppression: events whose user is the Engine's service user are recorded and ignored.
 - Reconcile never issues commands; it only restores projections (a lost Ready-drag must be redone by a human).
 - No DB lock is held while calling Planka.
@@ -10,11 +11,13 @@
 from __future__ import annotations
 
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
-from cc_engine.adapters.planka import cardnotes
+from cc_engine.adapters.planka import cardnotes, commands
 from cc_engine.adapters.planka.client import Planka, PlankaError
 from cc_engine.db.conn import must, tx
 from cc_engine.domain import access, deps, service
@@ -24,11 +27,14 @@ log = logging.getLogger("cc_engine.planka")
 
 MARKER = cardnotes.MARKER
 READ_CONCURRENCY = 8  # parallel Planka board reads per reconcile pass
+LIST_NAMES = {"backlog": "Backlog", "ready": "Ready", "running": "Running", "review": "Review", "done": "Done", "waiting": "等待處理"}
 DONE_REJECT = ("Command Center：此卡片是受管任務（目前狀態 {state}），尚未通過審查與驗收，不能移到 Done；已移回 {list}。"
                "只有通過驗收與受保護合併的任務才會由系統移到 Done。")
+WAITING_RESTORE = "Command Center：受管卡片的位置由任務狀態決定（目前狀態 {state}），已移回 {list}。"
+QUESTION_EVENTS = ("task.question_asked", "task.question_answered", "task.question_canceled")
 
 
-def projected_list(state: str) -> str:
+def projected_list(state: str, lists: dict[str, str] | None = None) -> str:
     if state in ("DRAFT", "WAIT_APPROVAL", "HOLD", "BLOCKED"):
         return "backlog"
     if state == "READY":
@@ -37,6 +43,8 @@ def projected_list(state: str) -> str:
         return "running"
     if state == "DONE":
         return "done"
+    if state == "NEEDS_ATTENTION" and lists is not None and "waiting" in lists:
+        return "waiting"
     return "review"
 
 
@@ -69,7 +77,7 @@ class PlankaSync:
         t, lists = found
         if t["card_state"] == "deleted":
             return "card_deleted"  # waiting for the owner's decision (restore / cancel): never re-created on our own
-        want = lists[projected_list(t["state"])]
+        want = lists[projected_list(t["state"], lists)]
         if t["planka_card_id"] is None:
             card = self._find_marked(t["board_id"], str(t["id"])) or self.pk.create_card(want, t["title"], self._description(t))
             with tx(self.dsn) as conn:
@@ -131,6 +139,47 @@ class PlankaSync:
             posted += 1
         return posted
 
+    def post_question_notes(self, events: list[dict[str, Any]]) -> int:
+        posted = 0
+        for event in events:
+            question_id = (event["payload"] or {}).get("question_id")
+            if not question_id:
+                log.warning("question note event %s has no question_id", event["event_id"])
+                continue
+            with tx(self.dsn) as conn:
+                question = conn.execute("""select q.*, t.project_id, t.planka_card_id, u.username as answered_by_username
+                    from engine.task_questions q join engine.tasks t on t.id = q.task_id
+                    left join engine.users u on u.id = q.answered_by
+                    where q.id = %s and t.id = %s and t.card_state is distinct from 'deleted'""",
+                    [question_id, event["aggregate_id"]]).fetchone()
+            if not question or not question["planka_card_id"]:
+                continue
+            asked = event["type"] == "task.question_asked"
+            event_id, card_id = str(event["event_id"]), str(question["planka_card_id"])
+            marker = f"cc-question:{question_id}" if asked else f"cc-event:{event_id}"
+            try:
+                prior = cardnotes.marker_comment(self.pk.comments(card_id), marker, self.service_user_id())
+                if prior is None:
+                    link = self._link({"id": question["task_id"], "project_id": question["project_id"]})
+                    if asked:
+                        text = cardnotes.question_note(event_id, question, link)
+                        prior = self.pk.req("POST", f"/api/cards/{card_id}/comments", {"text": text})["item"]
+                    elif event["type"] == "task.question_canceled":
+                        self.pk.comment(card_id, f"這個問題已取消\n\ncc-event:{event_id}")
+                    else:
+                        self.pk.comment(card_id, cardnotes.answered_note(event_id, question, link))
+                    posted += 1
+            except PlankaError as err:
+                if 400 <= err.status < 500 and err.status != 429:
+                    log.warning("question note for event %s refused by Planka: HTTP %s", event_id, err.status)
+                    continue
+                raise
+            if asked and prior is not None:
+                with tx(self.dsn) as conn:
+                    conn.execute("""update engine.task_questions set planka_comment_id = %s
+                                    where id = %s and planka_comment_id is distinct from %s""", [prior["id"], question_id, prior["id"]])
+        return posted
+
     def _card_gone(self, task_id: Any, card_id: str, source: str) -> bool:
         with tx(self.dsn) as conn:
             return deps.card_deleted(conn, task_id, card_id, source)
@@ -148,6 +197,7 @@ class PlankaSync:
         for task_id in tasks:
             self.project_task(task_id)
         self.post_notes([r for r in rows if r["type"] == "task.transitioned"])
+        self.post_question_notes([r for r in rows if r["type"] in QUESTION_EVENTS])
         if rows:
             with tx(self.dsn) as conn:
                 conn.execute("update engine.outbox set published_at = now() where event_id = any(%s)", [[r["event_id"] for r in rows]])
@@ -170,6 +220,8 @@ class PlankaSync:
         return len(rows)
 
     def handle_delivery(self, dedup_key: str, body: dict[str, Any]) -> str:
+        if body.get("event") == "commentCreate":
+            return self._handle_comment(body)
         if body.get("event") == "cardDelete":
             item_id = str(((body.get("data") or {}).get("item") or {}).get("id", ""))
             with tx(self.dsn) as conn:
@@ -220,17 +272,96 @@ class PlankaSync:
                 return f"ready_rejected:{e.code}"
             self.project_task(t["id"])
             return "ready"
-        return self._restore(t, card, lists)
+        previous = ((body.get("prevData") or {}).get("item") or {}).get("listId")
+        target = ((body.get("data") or {}).get("item") or {}).get("listId")
+        moved = bool(user_id and body["event"] == "cardUpdate" and previous and previous != target == card["listId"])
+        return self._restore(t, card, lists, notify=moved)
 
-    def _restore(self, t: dict[str, Any], card: dict[str, Any], lists: dict[str, str]) -> str:
+    def _handle_comment(self, body: dict[str, Any]) -> str:
+        data = body.get("data")
+        item = data.get("item") if isinstance(data, dict) else None
+        if not isinstance(item, dict):
+            return "ignored_comment"
+        comment_id, card_id = item.get("id"), item.get("cardId")
+        if not isinstance(comment_id, str) or not isinstance(card_id, str):
+            return "ignored_comment"
+        if not all(re.fullmatch(r"[0-9]{1,30}", v) for v in (comment_id, card_id)):
+            return "ignored_comment"
+        # Cheap pre-filter on the payload. It can only decide "do nothing": a forged payload makes one delivery a no-op,
+        # while Planka's own delivery of a real command has another body and is still handled below (R6-N2).
+        claimed_text, claimed_author = item.get("text"), item.get("userId")
+        if isinstance(claimed_text, str) and commands.parse(claimed_text) is None:
+            return "ignored_comment"
+        try:
+            if isinstance(claimed_author, str) and claimed_author == self.service_user_id():
+                return "echo"
+            comments = self.pk.comments(card_id)
+            source = next((c for c in comments if c.get("id") == comment_id and c.get("cardId", card_id) == card_id), None)
+            if source is None:
+                return "comment_missing"
+            author, text = source.get("userId"), source.get("text")
+            if not isinstance(author, str) or not re.fullmatch(r"[0-9]{1,30}", author) or not isinstance(text, str):
+                return "ignored_comment"
+            service_user = self.service_user_id()
+            if author == service_user:
+                return "echo"
+            cmd = commands.parse(text)
+            if cmd is None:
+                return "ignored_comment"
+            card = self.pk.card(card_id)
+            head = (card.get("description") or "").strip().partition("\n")[0].strip()
+            if not head.startswith(MARKER):
+                return "unmanaged"
+            try:
+                task_id = UUID(head[len(MARKER):])
+            except ValueError:
+                return "unmanaged"
+            if head != f"{MARKER}{task_id}":
+                return "unmanaged"
+            with tx(self.dsn) as conn:
+                task = conn.execute("""select * from engine.tasks where id = %s and planka_card_id = %s
+                                      and card_state is distinct from 'deleted'""", [task_id, card_id]).fetchone()
+            if task is None:
+                return "unmanaged"
+            if cardnotes.marker_comment(comments, f"cc-reply:{comment_id}", service_user):
+                return "comment_duplicate"
+            result = self._comment_result({**task, "comment_created_at": source.get("createdAt")}, comment_id, author, cmd)
+            self.pk.comment(card_id, cardnotes.reply_note(comment_id, result))
+            return "comment_replied"
+        except PlankaError as err:
+            if 400 <= err.status < 500 and err.status != 429:
+                log.warning("card command comment %s refused by Planka: HTTP %s", comment_id, err.status)
+                return "comment_unavailable"
+            raise
+
+    def _comment_result(self, task: dict[str, Any], comment_id: str, author: str, cmd: commands.Command) -> str:
+        scope = "planka:comment"
+        with tx(self.dsn) as conn:
+            # Persist the outcome with the command so a retry after a failed Planka post cannot act on a newer task or question.
+            conn.execute("select pg_advisory_xact_lock(hashtextextended(%s, 0))", [f"{scope}:{comment_id}"])
+            digest, previous = service.idempotent(conn, scope, comment_id, {})
+            if previous:
+                return str(previous[1]["reply"])
+            users = conn.execute("select id, username from engine.users where planka_user_id = %s and not disabled limit 2",
+                                 [author]).fetchall()
+            user = users[0] if len(users) == 1 else None
+            result = commands.execute(conn, user, task, cmd, f"planka-{comment_id}")
+            service.remember(conn, scope, comment_id, digest, 200, {"reply": result})
+            return result
+
+    def _restore(self, t: dict[str, Any], card: dict[str, Any], lists: dict[str, str], *, notify: bool) -> str:
         cur = self._fresh_state(t["id"])
-        want_key = projected_list(cur)
+        want_key = projected_list(cur, lists)
         if card["listId"] == lists[want_key]:
             return "noop"
         self.pk.move_card(card["id"], lists[want_key])
+        if not notify:
+            return "reprojected"
         if card["listId"] == lists["done"] and cur != "DONE":
-            self.pk.comment(card["id"], DONE_REJECT.format(state=cur, list=want_key.capitalize()))
+            self.pk.comment(card["id"], DONE_REJECT.format(state=cur, list=LIST_NAMES[want_key]))
             return "rejected_done"
+        if "waiting" in lists and (want_key == "waiting" or card["listId"] == lists["waiting"]):
+            self.pk.comment(card["id"], WAITING_RESTORE.format(state=cur, list=LIST_NAMES[want_key]))
         return "reprojected"
 
     def _fresh_state(self, task_id: Any) -> str:
@@ -273,7 +404,7 @@ class PlankaSync:
                 if c is None:  # not in the (earlier) board read: ask for the card itself; only a 404 is a deletion
                     self.project_task(t["id"])
                     continue
-                if c["listId"] == lists[projected_list(t["state"])]:
+                if c["listId"] == lists[projected_list(t["state"], lists)]:
                     continue
                 try:  # the board read may be seconds old (concurrent pass): decide on the card as it is now
                     c = self.pk.card(c["id"])
@@ -282,12 +413,14 @@ class PlankaSync:
                         raise
                     self.project_task(t["id"])
                     continue
-                if c["listId"] == lists[projected_list(self._fresh_state(t["id"]))]:
+                if c["listId"] == lists[projected_list(self._fresh_state(t["id"]), lists)]:
                     continue
                 moved_at = _parse(c.get("listChangedAt")) or _parse(c.get("updatedAt"))
                 if moved_at and (now - moved_at).total_seconds() < self.grace_s:
                     continue  # a human just moved it: its webhook decides (e.g. a Ready drag), not reconcile
-                if self._restore(t, c, lists) != "noop":
+                # Engine never projects an unfinished task into Done, so a card found there was dragged by a person:
+                # that refusal is explained even when reconcile gets to it before the webhook does (FR-C1-005).
+                if self._restore(t, c, lists, notify=c["listId"] == lists["done"]) != "noop":
                     stats["restored"] += 1
             stats["boards"] += 1
         with tx(self.dsn) as conn:
