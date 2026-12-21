@@ -53,6 +53,10 @@ class Planka:
         return dict(self.req("GET", f"/api/boards/{board_id}"))
 
     # ---- writes (service user)
+    def create_list(self, board_id: str, name: str, position: float) -> dict[str, Any]:
+        item: dict[str, Any] = self.req("POST", f"/api/boards/{board_id}/lists", {"type": "active", "name": name, "position": position})["item"]
+        return item
+
     def create_card(self, list_id: str, name: str, description: str) -> dict[str, Any]:
         return dict(self.req("POST", f"/api/lists/{list_id}/cards", {"type": "project", "name": name[:1024], "description": description,
                                                                       "position": 65536})["item"])

@@ -178,51 +178,88 @@ def cmd_bind_board(a: argparse.Namespace) -> int:
     return out({"project_id": str(p["id"]), "binding_id": str(b["id"])})
 
 
-def cmd_board_add_waiting(a: argparse.Namespace) -> int:
-    try:
-        project_id = UUID(a.project_id)
-    except ValueError:
-        print("invalid --project-id", file=sys.stderr)
-        return 2
-    if not re.fullmatch(r"\d{1,30}", a.list_id):
-        print("invalid Planka --list-id", file=sys.stderr)
-        return 2
+WAITING_LIST_NAME = "等待處理"
+
+
+def _add_waiting(project_id: UUID, list_id: str | None) -> dict[str, Any]:
+    """Map the waiting list of one bound board. list_id None: reuse the board's 等待處理 list or create it between
+    running and review. Raises ValueError with the operator-facing reason."""
     with tx(dsn()) as conn:
-        binding = conn.execute("select board_id from engine.board_bindings where project_id = %s", [project_id]).fetchone()
+        binding = conn.execute("select board_id, list_mapping from engine.board_bindings where project_id = %s", [project_id]).fetchone()
     if binding is None:
-        print("project has no board binding", file=sys.stderr)
-        return 2
+        raise ValueError("project has no board binding")
     board_id = binding["board_id"]
-    board = planka_admin().board(board_id)
-    if a.list_id not in {lst["id"] for lst in board["included"]["lists"]}:
-        print("waiting list is outside the board", file=sys.stderr)
-        return 2
+    pk = planka_admin()
+    lists = {lst["id"]: lst for lst in pk.board(board_id)["included"]["lists"]}
+    created = False
+    if list_id is None:
+        mapped = binding["list_mapping"]
+        list_id = mapped.get("waiting") if mapped.get("waiting") in lists else None
+        if list_id is None:
+            taken = {v for k, v in mapped.items() if k != "waiting"}
+            same = sorted((lst for lst in lists.values() if lst.get("type") == "active" and lst["name"] == WAITING_LIST_NAME
+                           and lst["id"] not in taken), key=lambda lst: int(lst["id"]))
+            if same:
+                list_id = same[0]["id"]
+            else:
+                lo, hi = (lists.get(mapped.get(k), {}).get("position") for k in ("running", "review"))
+                position = (lo + hi) / 2 if lo is not None and hi is not None and lo < hi else max(
+                    (lst.get("position") or 0 for lst in lists.values()), default=0) + 65536
+                list_id = str(pk.create_list(board_id, WAITING_LIST_NAME, position)["id"])
+                created = True
+    elif list_id not in lists:
+        raise ValueError("waiting list is outside the board")
     with tx(dsn()) as conn:
         current = conn.execute("""select list_mapping from engine.board_bindings
                                   where project_id = %s and board_id = %s for update""", [project_id, board_id]).fetchone()
         if current is None:
-            print("project board binding changed; retry the command", file=sys.stderr)
-            return 2
+            raise ValueError("project board binding changed; retry the command")
         mapping = current["list_mapping"]
-        if any(value == a.list_id for key, value in mapping.items() if key != "waiting"):
-            print("waiting must refer to a separate list", file=sys.stderr)
-            return 2
-        if mapping.get("waiting") != a.list_id:
-            mapping["waiting"] = a.list_id
+        if any(value == list_id for key, value in mapping.items() if key != "waiting"):
+            raise ValueError("waiting must refer to a separate list")
+        if mapping.get("waiting") != list_id:
+            mapping["waiting"] = list_id
             conn.execute("update engine.board_bindings set list_mapping = %s where project_id = %s", [json.dumps(mapping), project_id])
             service.audit(conn, "admin", "board.add_waiting", f"board:{board_id}", "ok", None)
         waiting = [r["planka_card_id"] for r in conn.execute(
             """select planka_card_id from engine.tasks where project_id = %s and state = 'NEEDS_ATTENTION'
                and planka_card_id is not null and card_state is distinct from 'deleted'""", [project_id]).fetchall()]
-    pk = planka_admin()
     for card_id in waiting:  # move the cards that already wait now; reconcile would get there, but only on its next full pass
         try:
-            if pk.card(card_id)["listId"] != a.list_id:
-                pk.move_card(card_id, a.list_id)
+            if pk.card(card_id)["listId"] != list_id:
+                pk.move_card(card_id, list_id)
         except PlankaError as e:
             if e.status != 404:
                 raise
-    return out({"project_id": str(project_id), "list_id": a.list_id})
+    return {"project_id": str(project_id), "list_id": list_id, "created": created}
+
+
+def cmd_board_add_waiting(a: argparse.Namespace) -> int:
+    if a.all:
+        with tx(dsn()) as conn:
+            todo = [r["project_id"] for r in conn.execute(
+                "select project_id from engine.board_bindings where not (list_mapping ? 'waiting') order by project_id").fetchall()]
+        done, made, failed = 0, 0, []
+        for pid in todo:  # one board at a time: a board that is gone in Planka must not stop the rest
+            try:
+                made += _add_waiting(pid, None)["created"]
+                done += 1
+            except (ValueError, PlankaError) as e:
+                failed.append({"project_id": str(pid), "error": str(e)[:200]})
+        return out({"boards": len(todo), "mapped": done, "created": made, "failed": len(failed), "failures": failed[:20]})
+    try:
+        project_id = UUID(a.project_id)
+    except ValueError:
+        print("invalid --project-id", file=sys.stderr)
+        return 2
+    if a.list_id is not None and not re.fullmatch(r"\d{1,30}", a.list_id):
+        print("invalid Planka --list-id", file=sys.stderr)
+        return 2
+    try:
+        return out(_add_waiting(project_id, a.list_id))
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 2
 
 
 def cmd_register_agent(a: argparse.Namespace) -> int:
@@ -469,8 +506,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--list-mapping", required=True)
     s.set_defaults(fn=cmd_bind_board)
     s = sub.add_parser("board-add-waiting")
-    s.add_argument("--project-id", required=True)
-    s.add_argument("--list-id", required=True)
+    target = s.add_mutually_exclusive_group(required=True)
+    target.add_argument("--project-id")
+    target.add_argument("--all", action="store_true", help="every bound board that has no waiting list yet (creates 等待處理)")
+    how = s.add_mutually_exclusive_group()
+    how.add_argument("--list-id", help="an existing list of the board")
+    how.add_argument("--create", action="store_true", help="reuse the board's 等待處理 list or create it")
     s.set_defaults(fn=cmd_board_add_waiting)
     s = sub.add_parser("register-agent")
     s.add_argument("--unix-user", required=True)
