@@ -40,14 +40,18 @@ def start(settings: Settings, sync: PlankaSync) -> threading.Event:
         repos.bootstrap_from_env(conn)
 
     def sweep() -> None:  # separate transactions: one failing step never blocks the others
-        with tx(settings.db_dsn) as conn:
-            runner_gateway.expire_leases(conn, "lease-sweeper")
-        with tx(settings.db_dsn) as conn:
-            runner_gateway.watchdog(conn, "watchdog")
-        with tx(settings.db_dsn) as conn:
-            claim.wait_reasons(conn)
-        with tx(settings.db_dsn) as conn:
-            gitflow.reconcile_merges(conn, "merge-reconcile")
+        steps: tuple[tuple[str, Callable[..., object], tuple[str, ...]], ...] = (
+            ("expire_leases", runner_gateway.expire_leases, ("lease-sweeper",)),
+            ("watchdog", runner_gateway.watchdog, ("watchdog",)),
+            ("wait_reasons", claim.wait_reasons, ()),
+            ("reconcile_merges", gitflow.reconcile_merges, ("merge-reconcile",)),
+        )
+        for name, step, args in steps:
+            try:
+                with tx(settings.db_dsn) as conn:
+                    step(conn, *args)
+            except Exception:
+                log.exception("sweep step %s failed", name)
 
     def remind_questions() -> None:
         with tx(settings.db_dsn) as conn:
