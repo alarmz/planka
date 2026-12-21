@@ -113,11 +113,18 @@ def _finding(f: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+_FENCED_JSON = re.compile(r"```(?:json)?[ \t]*\n(\{.*\})[ \t]*\n```\s*\Z", re.S)
+
+
 def _message(ctx: Ctx, text: str) -> dict[str, Any]:
     """An agent message; a review/validation stage verdict (ADR-0012 §5) is a JSON object {"cc_verdict", "findings"}."""
     data: dict[str, Any] = {"text": redact(text)}
+    body = text.strip()
+    fenced = _FENCED_JSON.search(body)  # a real model often wraps its JSON in a code fence, sometimes after a sentence (ADR-0027)
+    if fenced and not body.startswith("{"):
+        body = fenced.group(1)
     try:
-        o = json.loads(text) if text.lstrip().startswith("{") else None
+        o = json.loads(body) if body.startswith("{") else None
     except (ValueError, RecursionError):
         o = None
     if isinstance(o, dict) and isinstance(o.get("cc_verdict"), str) and o["cc_verdict"] in VERDICTS:
