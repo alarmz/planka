@@ -1,7 +1,8 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { ApiError, post, type Question } from './api';
 import { fmt } from './common';
 
+const MAX_ANSWER_LENGTH = 2000;
 const QUESTION_STATE: Record<Question['state'], string> = { open: '待回答', answered: '已回答', canceled: '已取消' };
 
 function validationError(question: Question, selected: string[], text: string) {
@@ -21,9 +22,8 @@ function answerError(error: unknown, question: Question) {
       : '伺服器未接受這個回答，請檢查選項或回答內容。';
   }
   if (error.status === 409) {
-    if (/already answered|not open/i.test(error.message)) return '這個問題已結束，請查看問答紀錄。';
     if ('current_version' in (error.details ?? {})) return '問題版本已更新，請確認最新內容後再送出。';
-    return '問題已被回答或版本已更新，請確認最新內容後再送出。';
+    return '這個問題已結束，請查看問答紀錄。';
   }
   if (error.status === 403) return question.requires_owner ? '只有專案擁有者可以回答這個問題。' : '你沒有此專案的回答權限。';
   if (error.status === 404) return '找不到這個問題，或你沒有此專案的權限。';
@@ -39,6 +39,7 @@ export function QuestionPanel({ question: q, reload, error, setError }: {
   const [specChange, setSpecChange] = useState(false);
   const [pending, setPending] = useState(false);
   const [submittedVersion, setSubmittedVersion] = useState<number>();
+  const submission = useRef<{ payload: string; key: string } | null>(null);
   const locked = !q.can_answer || pending || q.version === submittedVersion;
   const flagSpecChange = specChange && !q.spec_change_requested;
 
@@ -51,13 +52,20 @@ export function QuestionPanel({ question: q, reload, error, setError }: {
     if (invalid) return;
     setPending(true);
     try {
-      await post(`/tasks/${q.task_id}/questions/${q.id}/answer`, {
+      const body = {
         selected: flagSpecChange ? [] : selected,
-        text: flagSpecChange ? null : answerText || null,
+        text: answerText || null,
         spec_change: flagSpecChange,
         expected_version: q.version,
-      });
+      };
+      const payload = JSON.stringify(body);
+      if (submission.current?.payload !== payload) {
+        submission.current = { payload, key: `web-${crypto.randomUUID()}` };
+      }
+      await post(`/tasks/${q.task_id}/questions/${q.id}/answer`, body, submission.current.key);
+      submission.current = null;
       setSubmittedVersion(q.version);
+      if (flagSpecChange) setText('');
       setSpecChange(false);
       reload();
     } catch (e) {
@@ -74,6 +82,7 @@ export function QuestionPanel({ question: q, reload, error, setError }: {
       <p className="muted small">{q.agent_unix_user} 提問於 {fmt(q.asked_at)}</p>
       {!q.can_answer && <p className="muted small">{q.requires_owner ? '只有專案擁有者可以回答。' : '只有此專案的操作員或擁有者可以回答。'}</p>}
       {q.spec_change_requested && <p>需要修改規格。請建立新的規格版本並重新核准。</p>}
+      {q.spec_change_note && <p className="question-content">要修改的內容：{q.spec_change_note}</p>}
       <form onSubmit={submit}>
         <fieldset className="question-fields" disabled={locked}>
           {q.kind === 'multi' && <p className="small muted">可選 {q.min_select} 至 {q.max_select} 個選項</p>}
@@ -88,8 +97,9 @@ export function QuestionPanel({ question: q, reload, error, setError }: {
               <span>{option.key}．{option.label}</span>
             </label>
           ))}
-          <label>{q.kind === 'text' ? '回答' : '補充說明（選填）'}
-            <textarea data-testid="question-text" value={text} onChange={(e) => setText(e.target.value)} rows={3} />
+          <label>{flagSpecChange ? '要修改的內容' : q.kind === 'text' ? '回答' : '補充說明（選填）'}
+            <textarea data-testid="question-text" maxLength={MAX_ANSWER_LENGTH} value={text} onChange={(e) => setText(e.target.value)} rows={3} />
+            <span className="muted small">剩餘 {MAX_ANSWER_LENGTH - text.length} 字</span>
           </label>
           <label className="question-choice">
             <input type="checkbox" data-testid="question-spec-change" checked={flagSpecChange}
@@ -115,6 +125,7 @@ export function QuestionHistory({ items }: { items: Question[] }) {
               <span className="pill">{QUESTION_STATE[q.state]}</span>
               {q.spec_change_requested && <span className="pill">需要修改規格</span>}
               <p>{q.prompt}</p>
+              {q.spec_change_note && <p>要修改的內容：{q.spec_change_note}</p>}
               <p className="muted small">{q.agent_unix_user} 提問於 {fmt(q.asked_at)}</p>
               {q.answer && <>
                 {q.answer.selected.length > 0 && <ul>{q.answer.selected.map((key) => (

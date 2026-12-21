@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { api, ApiError, post, put, type Agent, type Approval, type Attempt, type Attention, type Dashboard, type EligibleAgents, type Project,
   type Question, type Sync, type Task, type TestRun } from './api';
-import { AGENT_LABEL, canWrite, Crumb, Denied, fmt, Link, STATE_LABEL, usePoll } from './common';
+import { AGENT_LABEL, canWrite, Crumb, Denied, fmt, Link, PollWarnings, STATE_LABEL, usePoll } from './common';
 import { GitPanel } from './git';
 import { GraphPage } from './graph';
 import { AttentionTable, Overview } from './overview';
@@ -81,7 +81,7 @@ function Shell({ children, go }: { children: ReactNode; go: (p: string) => void 
         </nav>
         <div className="top-right"><SyncStatus /><button className="link" onClick={logout}>登出</button></div>
       </header>
-      <main>{children}</main>
+      <main><PollWarnings>{children}</PollWarnings></main>
     </div>
   );
 }
@@ -142,7 +142,7 @@ function Projects({ go }: { go: (p: string) => void }) {
               </div>
               {open === p.id && (
                 <ul className="tasks">
-                  {(tasks.data?.items ?? []).map((t) => (
+                  {(tasks.data?.items ?? []).filter((t) => t.project_id === p.id).map((t) => (
                     <li key={t.id}>
                       <a href={`/projects/${p.id}/tasks/${t.id}`} onClick={(e) => { e.preventDefault(); go(`/projects/${p.id}/tasks/${t.id}`); }}>{t.title}</a>
                       <span>
@@ -182,7 +182,7 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
   const pid = task.data?.project_id;
   const roleQ = usePoll(() => (pid ? api<Dashboard>(`/dashboard?project_id=${pid}`) : Promise.resolve(null)), 0, [pid]);
   const role = roleQ.data?.projects.find((p) => p.id === pid)?.role ?? null;
-  const denied = task.error && (task.error.status === 403 || task.error.status === 404);
+  const denied = !!task.error && (task.error.status === 403 || task.error.status === 404);
   const questions = usePoll(() => (denied ? Promise.resolve({ items: [] as Question[] })
     : api<{ items: Question[] }>(`/tasks/${taskId}/questions`)), 2000, [taskId, denied, task.data?.open_question_id]);
   const [answerError, setAnswerError] = useState<{ id: string; message: string } | null>(null);
@@ -202,7 +202,6 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
   const reloadQuestions = () => { task.reload(); questions.reload(); };
   return (
     <section>
-      {task.error?.status === 0 && <Denied error={task.error} />}
       <Crumb projectId={t.project_id} go={go} trail={[{ label: t.title }]} />
       <div className="card head" data-testid="task-head">
         <div>
