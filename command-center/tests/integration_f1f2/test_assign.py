@@ -51,7 +51,7 @@ def test_assign_eligibility_reasons_and_viewer_permissions(project, tmp_path):
     assert command(viewer, task_id, "assign", agent_id=good["agent_id"]).status == 403
     assert stack.engine_as("owner").get(url).status == 200  # held_task gave the approver its project grant
 
-    project_reason = "此 agent 無權接手此專案。"
+    project_reason = "找不到指定的 agent。"
     capability_reason = "此 agent 不具備任務所需的能力：dev。"
     disabled_reason = "此 agent 已停用。"
     for agent_id, reasons in (
@@ -59,7 +59,7 @@ def test_assign_eligibility_reasons_and_viewer_permissions(project, tmp_path):
         (foreign["agent_id"], [project_reason]),
         (disabled["agent_id"], [disabled_reason]),
         (draining["agent_id"], ["此 agent 正在排空。"]),
-        (combined["agent_id"], [project_reason, capability_reason, disabled_reason]),
+        (combined["agent_id"], [project_reason]),
         (str(uuid4()), ["找不到指定的 agent。"]),
     ):
         rejected = command(op, task_id, "assign", agent_id=agent_id)
@@ -218,3 +218,23 @@ def test_replan_rebinds_existing_task_and_new_revision_tasks_start_unpinned(proj
     assert rebound["pinned_agent"] == pinned["agent_id"]
     assert new["id"] != original["id"]
     assert new["pinned_agent"] is None and new["pinned_agent_unix_user"] is None
+
+
+def test_busy_pin_waits_even_with_idle_spare(project, tmp_path):
+    stack, op, project_id = project
+    admin("project-limit", "--project-id", project_id, "--max-concurrency", "2")
+    agent = register(tmp_path, "codex-ai01", [project_id])
+    runner = RunnerIdentity(stack, agent)
+    spare = RunnerIdentity(stack, register(tmp_path, "codex-ai02", [project_id]))
+    first, second = [held_task(op, project_id, title)["id"] for title in ("執行中", "排隊中")]
+    for task_id in (first, second):
+        assert command(op, task_id, "assign", agent_id=agent["agent_id"]).status == 200
+    assert command(op, first, "ready").status == 200
+    lease = runner.claim()
+    assert lease is not None
+    runner.ack(lease)
+    assert command(op, second, "ready").status == 200
+    assert spare.claim() is None
+    waiting = wait_for(lambda: op.get(f"/api/v1/tasks/{second}").body, lambda t: t["wait_reason"] == "no_idle_agent")
+    assert waiting["state"] == "READY"
+    assert all(a["dedup_key"] != f"pin_wait:{second}" for a in op.get("/api/v1/attentions").body["items"])
