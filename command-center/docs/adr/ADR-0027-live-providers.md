@@ -67,3 +67,23 @@
 - 單元：`tests/unit/runner/test_live_provider.py`（指令列、環境、prompt、fenced verdict）、`test_live_worker.py`（以 PATH 上的替身 CLI 跑真的 runner 流程）。
 - 整合：`tests/integration_live/test_instructions.py`（租約持有者讀得到；其他身分 404；錯的 token／epoch 409）。
 - 實機：在 sandbox 範例專案上跑一個真的任務（開發、跨 provider 審查、驗證、CI、owner 核准合併），結果記在 PR。
+
+## 實機結果（2026-12-21，ccs1，sandbox 範例專案）
+
+| 任務 | 經過 | 結果 |
+|---|---|---|
+| 新增 `tools/slugify.sh` 與測試 | Claude 開發 → Codex 審查 accept → Claude 驗證 pass → GitLab CI success → owner 核准 | DONE，已合併，smoke pass |
+| 新增 `tools/list-work.sh`（格式故意不講清楚） | Codex 提問「CSV 還是 JSON、欄位？」→ 人回答 → Codex 開發 → Claude 審查 accept → Codex 驗證 pass → GitLab CI **failed** | NEEDS_ATTENTION，合併被擋下（正確） |
+
+實機跑出來、已修掉的四個問題（都是 prompt／解析，不是模型）：
+
+1. 提問格式的範例與 Engine 的驗證規則不一致，第一次提問被退回。
+2. prompt 寫的嚴重度 `blocker` 不在 Engine 接受的 `critical/major/minor/info` 內，一份審查被整份退回。
+3. 人的回答只給開發階段，審查員把已回答的事判成「未經確認」。
+4. 模型先寫說明再給 JSON，裁決沒被認出來。現在「訊息的最後一段是完整的 JSON」也算。
+
+尚未解決：
+
+- **CI 失敗的原因不會回到開發 agent。** 第二個任務的 CI 失敗是 `find -printf`（CI 是 BusyBox）；重做時 agent 看不到 CI log，
+  很可能再犯。需要把失敗 job 的 log 尾段（去除機密後）放進 `/instructions` 的 `rework`。
+- 上面四個問題各吃掉一次重試額度；格式被退回的 attempt 目前算一般失敗。
