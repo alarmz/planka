@@ -64,7 +64,24 @@ class Planka:
         self.req("POST", f"/api/cards/{card_id}/comments", {"text": text})
 
     def comments(self, card_id: str) -> list[dict[str, Any]]:
-        return list((self.req("GET", f"/api/cards/{card_id}/comments") or {}).get("items") or [])
+        path = f"/api/cards/{card_id}/comments"
+        items = list((self.req("GET", path) or {}).get("items") or [])
+        if not items:
+            return []
+        total = self.card(card_id).get("commentsTotal")
+        # Some servers may ignore beforeId. Only follow a strictly decreasing cursor.
+        seen = {str(item["id"]) for item in items}
+        while isinstance(total, int) and len(seen) < total:
+            before = min(map(int, seen))
+            page = self.req("GET", f"{path}?beforeId={before}")
+            for item in (page or {}).get("items") or []:
+                key = str(item["id"])
+                if key not in seen:
+                    items.append(item)
+                    seen.add(key)
+            if min(map(int, seen)) >= before:
+                break
+        return items
 
     def set_description(self, card_id: str, description: str) -> None:
         self.req("PATCH", f"/api/cards/{card_id}", {"description": description})

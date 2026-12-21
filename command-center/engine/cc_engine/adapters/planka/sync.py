@@ -27,10 +27,11 @@ log = logging.getLogger("cc_engine.planka")
 
 MARKER = cardnotes.MARKER
 READ_CONCURRENCY = 8  # parallel Planka board reads per reconcile pass
+LIST_NAMES = {"backlog": "Backlog", "ready": "Ready", "running": "Running", "review": "Review", "done": "Done", "waiting": "等待處理"}
 DONE_REJECT = ("Command Center：此卡片是受管任務（目前狀態 {state}），尚未通過審查與驗收，不能移到 Done；已移回 {list}。"
                "只有通過驗收與受保護合併的任務才會由系統移到 Done。")
 WAITING_RESTORE = "Command Center：受管卡片的位置由任務狀態決定（目前狀態 {state}），已移回 {list}。"
-QUESTION_EVENTS = ("task.question_asked", "task.question_answered")
+QUESTION_EVENTS = ("task.question_asked", "task.question_answered", "task.question_canceled")
 
 
 def projected_list(state: str, lists: dict[str, str] | None = None) -> str:
@@ -163,6 +164,8 @@ class PlankaSync:
                     if asked:
                         text = cardnotes.question_note(event_id, question, link)
                         prior = self.pk.req("POST", f"/api/cards/{card_id}/comments", {"text": text})["item"]
+                    elif event["type"] == "task.question_canceled":
+                        self.pk.comment(card_id, f"這個問題已取消\n\ncc-event:{event_id}")
                     else:
                         self.pk.comment(card_id, cardnotes.answered_note(event_id, question, link))
                     posted += 1
@@ -269,25 +272,35 @@ class PlankaSync:
                 return f"ready_rejected:{e.code}"
             self.project_task(t["id"])
             return "ready"
-        return self._restore(t, card, lists)
+        previous = ((body.get("prevData") or {}).get("item") or {}).get("listId")
+        target = ((body.get("data") or {}).get("item") or {}).get("listId")
+        moved = bool(user_id and body["event"] == "cardUpdate" and previous and previous != target == card["listId"])
+        return self._restore(t, card, lists, notify=moved)
 
     def _handle_comment(self, body: dict[str, Any]) -> str:
         data = body.get("data")
         item = data.get("item") if isinstance(data, dict) else None
-        if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+        if not isinstance(item, dict):
             return "ignored_comment"
-        cmd = commands.parse(item["text"])
-        if cmd is None:
+        comment_id, card_id = item.get("id"), item.get("cardId")
+        if not isinstance(comment_id, str) or not isinstance(card_id, str):
             return "ignored_comment"
-        comment_id, card_id, author = (item.get(field) for field in ("id", "cardId", "userId"))
-        if not isinstance(comment_id, str) or not isinstance(card_id, str) or not isinstance(author, str):
+        if not all(re.fullmatch(r"[0-9]{1,30}", v) for v in (comment_id, card_id)):
             return "ignored_comment"
-        if not all(re.fullmatch(r"[0-9]{1,30}", value) for value in (comment_id, card_id, author)):
-            return "ignored_comment"
-        service_user = self.service_user_id()
-        if author == service_user:
-            return "echo"
         try:
+            comments = self.pk.comments(card_id)
+            source = next((c for c in comments if c.get("id") == comment_id and c.get("cardId", card_id) == card_id), None)
+            if source is None:
+                return "comment_missing"
+            author, text = source.get("userId"), source.get("text")
+            if not isinstance(author, str) or not re.fullmatch(r"[0-9]{1,30}", author) or not isinstance(text, str):
+                return "ignored_comment"
+            service_user = self.service_user_id()
+            if author == service_user:
+                return "echo"
+            cmd = commands.parse(text)
+            if cmd is None:
+                return "ignored_comment"
             card = self.pk.card(card_id)
             head = (card.get("description") or "").strip().partition("\n")[0].strip()
             if not head.startswith(MARKER):
@@ -303,9 +316,9 @@ class PlankaSync:
                                       and card_state is distinct from 'deleted'""", [task_id, card_id]).fetchone()
             if task is None:
                 return "unmanaged"
-            if cardnotes.marker_comment(self.pk.comments(card_id), f"cc-reply:{comment_id}", service_user):
+            if cardnotes.marker_comment(comments, f"cc-reply:{comment_id}", service_user):
                 return "comment_duplicate"
-            result = self._comment_result(task, comment_id, author, cmd)
+            result = self._comment_result({**task, "comment_created_at": source.get("createdAt")}, comment_id, author, cmd)
             self.pk.comment(card_id, cardnotes.reply_note(comment_id, result))
             return "comment_replied"
         except PlankaError as err:
@@ -329,18 +342,19 @@ class PlankaSync:
             service.remember(conn, scope, comment_id, digest, 200, {"reply": result})
             return result
 
-    def _restore(self, t: dict[str, Any], card: dict[str, Any], lists: dict[str, str]) -> str:
+    def _restore(self, t: dict[str, Any], card: dict[str, Any], lists: dict[str, str], *, notify: bool) -> str:
         cur = self._fresh_state(t["id"])
         want_key = projected_list(cur, lists)
         if card["listId"] == lists[want_key]:
             return "noop"
         self.pk.move_card(card["id"], lists[want_key])
+        if not notify:
+            return "reprojected"
         if card["listId"] == lists["done"] and cur != "DONE":
-            self.pk.comment(card["id"], DONE_REJECT.format(state=cur, list=want_key.capitalize()))
+            self.pk.comment(card["id"], DONE_REJECT.format(state=cur, list=LIST_NAMES[want_key]))
             return "rejected_done"
         if "waiting" in lists and (want_key == "waiting" or card["listId"] == lists["waiting"]):
-            list_name = "等待處理" if want_key == "waiting" else want_key.capitalize()
-            self.pk.comment(card["id"], WAITING_RESTORE.format(state=cur, list=list_name))
+            self.pk.comment(card["id"], WAITING_RESTORE.format(state=cur, list=LIST_NAMES[want_key]))
         return "reprojected"
 
     def _fresh_state(self, task_id: Any) -> str:
@@ -397,7 +411,7 @@ class PlankaSync:
                 moved_at = _parse(c.get("listChangedAt")) or _parse(c.get("updatedAt"))
                 if moved_at and (now - moved_at).total_seconds() < self.grace_s:
                     continue  # a human just moved it: its webhook decides (e.g. a Ready drag), not reconcile
-                if self._restore(t, c, lists) != "noop":
+                if self._restore(t, c, lists, notify=False) != "noop":
                     stats["restored"] += 1
             stats["boards"] += 1
         with tx(self.dsn) as conn:
