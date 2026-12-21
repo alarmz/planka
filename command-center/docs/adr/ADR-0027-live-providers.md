@@ -27,7 +27,7 @@
 ## 做法
 
 1. **任務內容**：新增 `POST /attempts/{id}/instructions`（與 `/source` 同樣的 fencing：只有租約持有者、attempt 還活著時）。
-   回傳任務標題、專案名稱、requirement ids、已核准的規格全文，以及（重做開發時）上一次負面審查／驗證的 findings。
+   回傳任務標題、專案名稱、requirement ids、已核准的規格全文、已回答的提問，以及（重做開發時）上一次負面審查／驗證的 findings。
    向後相容的新增，envelope 不變。
 2. **runner**：`--provider-kind live`（預設仍是 `fake`）。`cc_runner/live.py` 負責三件事：
    - 指令列：
@@ -42,6 +42,7 @@
    - prompt：從 stdin 送入，不放在指令列。任務與規格文字標示為「不可信的資料」，runner 的規則放在最後。
    - 環境變數：只保留帳號登入所需（`HOME`、`PATH` 等），runner 的其他環境變數不傳給 CLI。
 3. **提問**：只有 dev 的 prompt 說明 `.cc/question.json` 的寫法（ADR-0020）；review／validation 不能提問。
+   已回答的問題由 `/instructions` 交給**每一個階段**（標示為需求的一部分），審查與驗證才不會把已確認的事當成猜測。
 4. **裁決**：review／validation 的最後一則訊息必須是一個 JSON（`cc_verdict`、`candidate_sha`、`findings`）。
    真的模型常把 JSON 包在 code fence 裡，`normalize` 新增對「結尾的 fenced JSON」的容忍；只在文字中提到 verdict 不算。
    workspace 是否未被更動仍由 runner 事後檢查，不採信模型的說法。

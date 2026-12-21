@@ -107,7 +107,8 @@ def instructions(conn: Conn, agent: dict[str, Any], attempt_id: Any, body: dict[
             rework = {"stage_kind": last["stage_kind"], "verdict": last["verdict"], "findings": last["findings"] or []}
     _extend(conn, f["lease"]["id"])
     return {"task_id": str(t["id"]), "title": t["title"], "project": project["name"], "stage_kind": att["stage_kind"],
-            "capability": t["capability"], "requirement_ids": list(t["requirement_ids"] or []), "spec": spec, "rework": rework}
+            "capability": t["capability"], "requirement_ids": list(t["requirement_ids"] or []), "spec": spec, "rework": rework,
+            "clarifications": questions.clarifications(conn, t)}  # every stage: an answer is part of the requirement
 
 
 def _fenced(conn: Conn, agent: dict[str, Any], attempt_id: Any, epoch: int, token: str | None) -> dict[str, Any]:

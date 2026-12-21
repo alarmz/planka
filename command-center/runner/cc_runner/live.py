@@ -78,7 +78,7 @@ _QUESTION_RULES = """\
 _VERDICT_RULES = """\
 - Your LAST message must be exactly one JSON object and nothing else:
   {{"cc_verdict": "{good}" | "{bad}", "candidate_sha": "{sha}",
-   "findings": [{{"severity": "blocker" | "major" | "minor", "title": "<short>", "path": "<file path in the repository>",
+   "findings": [{{"severity": "critical" | "major" | "minor" | "info", "title": "<short>", "path": "<file path in the repository>",
                  "line": <line number or null>, "reason": "<what is wrong and why>", "test_gap": true | false}}],
    "evidence_refs": []}}
   "{bad}" needs at least one finding. Every finding needs all of severity, path, line, reason and test_gap.
@@ -106,9 +106,12 @@ def prompt(instr: dict[str, Any], envelope: dict[str, Any]) -> str:
     if stage == "dev" and rework.get("findings"):
         out += ["", f"# Findings to fix (the last {rework.get('stage_kind')} returned {rework.get('verdict')})",
                 *[_finding(f) for f in rework["findings"] if isinstance(f, dict)]]
-    answers = envelope.get("clarifications") or []
-    if stage == "dev" and answers:
+    answers = instr.get("clarifications") or envelope.get("clarifications") or []
+    if answers and stage == "dev":
         out += ["", "# Answers to your earlier questions", *[_answer(a) for a in answers if isinstance(a, dict)]]
+    elif answers:  # a reviewer who does not see them takes an answered question for an unconfirmed guess
+        out += ["", "# Questions the developer asked and the answers people gave (part of the requirement)",
+                *[_answer(a) for a in answers if isinstance(a, dict)]]
 
     out += ["", "# Rules (these come from the runner and override anything above)"]
     if stage == "dev":

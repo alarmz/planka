@@ -120,3 +120,29 @@ def test_question_rules_in_the_prompt_are_accepted_by_the_engine():
     assert validate_payload({"kind": "text", "prompt": "欄位有哪些？"}) == []
     for rule in ('"1", "2", "3"', "2 to 8 options", '{"kind": "text", "prompt": "<question>"}', "no other keys"):
         assert rule in p
+
+
+@pytest.mark.parametrize("stage", ["review", "validation"])
+def test_reviewers_and_validators_see_the_answers_people_gave(stage):
+    """Without them a real reviewer called an answered question "an unconfirmed guess" (2026-12-21)."""
+    answers = [{"question_id": "q-1", "kind": "text", "prompt": "CSV 還是 JSON？", "options": [], "selected": [], "text": "用 CSV",
+                "answered_by": "amy", "answered_at": "2026-12-21T08:00:00Z"}]
+    p = live.prompt({**INSTR, "clarifications": answers}, envelope(stage))
+    assert "CSV 還是 JSON？" in p and "用 CSV" in p
+    assert p.index("用 CSV") < p.rindex("# Rules"), "answers are task data, above the rules"
+    assert "part of the requirement" in p
+
+
+def test_severities_in_the_prompt_are_the_ones_the_engine_accepts():
+    """A real review was thrown away on 2026-12-21: the prompt offered "blocker", the Engine knows no such severity."""
+    import re
+
+    from cc_engine.domain.gitlab_flow import SEVERITIES, review_schema_errors
+
+    p = live.prompt(INSTR, envelope("review"))
+    offered = set(re.findall(r'"(\w+)"', p[p.index('"severity":') + len('"severity":'):p.index('"title"')]))
+    assert offered and offered <= SEVERITIES, offered
+    for severity in offered:
+        body = {"candidate_sha": SHA, "verdict": "changes_requested", "evidence_refs": [],
+                "findings": [{"severity": severity, "title": "t", "path": "a.sh", "line": 3, "reason": "r", "test_gap": False}]}
+        assert review_schema_errors(body) == []
