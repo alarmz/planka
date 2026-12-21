@@ -28,7 +28,7 @@ test('Q7-001 | agent 提問、卡片進等待處理、任務頁回答後續跑',
     expect(asked.open_question_id, 'the task names its open question').toBeTruthy();
     expect(attemptsOf(task.id).map((a) => a.state), 'the asking attempt is needs_input, not a failure').toEqual(['needs_input']);
 
-    const cardId = String(asked.planka_card_id);
+    const cardId = String((await pollUntil(() => op.task(task.id), (t) => !!t.planka_card_id, { timeoutMs: 120_000, message: 'the task has a card' })).planka_card_id);
     await pollUntil(() => pk.card(cardId), (c) => c.listId === waiting, { timeoutMs: 60_000, message: 'the card is in 等待處理' });
     const note = (await pollUntil(() => pk.comments(cardId), (cs) => cs.some((c) => c.text.includes(`cc-question:${asked.open_question_id}`)),
       { timeoutMs: 60_000, message: 'the question is posted on the card' })).find((c) => c.text.includes('cc-question:'))!;
