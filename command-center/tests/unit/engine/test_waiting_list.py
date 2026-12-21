@@ -42,7 +42,7 @@ def test_board_add_waiting_rejects_list_on_another_board(monkeypatch, capsys):
 
 @pytest.mark.parametrize(
     "state, dragged_to, restored_to",
-    [("NEEDS_ATTENTION", "2", "6"), ("RUNNING", "6", "3")],
+    [("NEEDS_ATTENTION", "2", "6"), ("RUNNING", "6", "3"), ("NEEDS_ATTENTION", "5", "6")],
 )
 def test_webhook_restores_cards_dragged_into_or_out_of_waiting(monkeypatch, state, dragged_to, restored_to):
     from contextlib import nullcontext
@@ -60,7 +60,34 @@ def test_webhook_restores_cards_dragged_into_or_out_of_waiting(monkeypatch, stat
         move_card=lambda *move: moves.append(move),
         comment=lambda *note: notes.append(note),
     )
-    body = {"event": "cardUpdate", "user": {"id": "90"}, "data": {"item": {"id": "10"}}}
-    assert sync.PlankaSync("unused", planka).handle_delivery("key", body) == "reprojected"
+    body = {"event": "cardUpdate", "user": {"id": "90"}, "data": {"item": {"id": "10", "listId": dragged_to}},
+            "prevData": {"item": {"listId": restored_to}}}
+    expected = "rejected_done" if dragged_to == "5" else "reprojected"
+    assert sync.PlankaSync("unused", planka).handle_delivery("key", body) == expected
     assert moves == [("10", restored_to)]
     assert len(notes) == 1 and notes[0][0] == "10" and "已移回" in notes[0][1]
+    if restored_to == "6":
+        assert "已移回 等待處理" in notes[0][1] and "Waiting" not in notes[0][1]
+
+
+@pytest.mark.parametrize("destination", ["4", "5"])
+def test_reconcile_restores_silently(monkeypatch, destination):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from cc_engine.adapters.planka import sync
+
+    binding = {"project_id": "p", "board_id": "b", "list_mapping": {"review": "4", "done": "5", "waiting": "6"}}
+    task = {"project_id": "p", "id": "t", "planka_card_id": "c", "state": "NEEDS_ATTENTION", "card_state": "active"}
+    card = {"id": "c", "listId": destination}
+
+    def execute(sql, *_):
+        return SimpleNamespace(fetchall=lambda: [binding if "select project_id" in sql else task], fetchone=lambda: task)
+
+    monkeypatch.setattr(sync, "tx", lambda _: nullcontext(SimpleNamespace(execute=execute)))
+    moves, notes = [], []
+    pk = SimpleNamespace(board=lambda _: {"included": {"cards": [card]}}, card=lambda _: card,
+                         move_card=lambda *args: moves.append(args), comment=lambda *args: notes.append(args))
+    assert sync.PlankaSync("", pk).reconcile()["restored"] == 1
+    assert moves == [("c", "6")]
+    assert notes == []

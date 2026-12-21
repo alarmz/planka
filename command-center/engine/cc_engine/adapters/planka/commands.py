@@ -4,9 +4,10 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
-from cc_engine.adapters.planka.cardnotes import MAX_LEN
+from cc_engine.adapters.planka.cardnotes import MAX_LEN, plain_text
 from cc_engine.db.conn import Conn
 from cc_engine.domain import access, questions, service
 from cc_engine.domain.errors import ApiError
@@ -51,12 +52,14 @@ def parse(comment_text: str) -> Command | None:
     return Command("help")
 
 
-def _agent_id(conn: Conn, selector: str) -> str | None:
+def _agent_id(conn: Conn, project_id: Any, selector: str) -> str | None:
     if selector == "auto":
         return None
     prefix = selector.lower() if _SHORT_ID.fullmatch(selector) else None
-    agents = conn.execute("""select id, unix_user from engine.agents
-                             where unix_user = %s or starts_with(id::text, %s)""", [selector, prefix]).fetchall()
+    agents = conn.execute("""select a.id, a.unix_user from engine.agents a
+                             join engine.agent_projects ap on ap.agent_id = a.id
+                             where ap.project_id = %s and (a.unix_user = %s or starts_with(a.id::text, %s))""",
+                          [project_id, selector, prefix]).fetchall()
     matches = [agent for agent in agents if agent["unix_user"] == selector] or agents
     if not matches:
         raise ApiError(422, "agent_not_found", "no matching agent")
@@ -67,7 +70,7 @@ def _agent_id(conn: Conn, selector: str) -> str | None:
 
 def _refusal(err: ApiError, command: str) -> str:
     by_code = {
-        "agent_not_found": "找不到符合的 agent。",
+        "agent_not_found": "找不到指定的 agent",
         "agent_ambiguous": "符合的 agent 有多位，請使用可唯一識別的短 ID。",
         "invalid_transition": "任務目前狀態不允許此操作。",
         "unconfirmed_stop": "前一次執行尚未確認停止，暫時不能重試。",
@@ -101,10 +104,23 @@ def _refusal(err: ApiError, command: str) -> str:
     return "Command Center 暫時無法處理此指令，請稍後再試。"
 
 
-def _answer(conn: Conn, user: dict[str, Any], task_id: Any, cmd: Command, key: str, cid: str) -> str:
+def follows_question(question: dict[str, Any], comment_id: str, created_at: str | None) -> bool:
+    try:
+        if posted := question.get("planka_comment_id"):
+            return int(comment_id) > int(posted)
+        asked = question.get("asked_at")
+        return isinstance(asked, datetime) and isinstance(created_at, str) and datetime.fromisoformat(created_at) > asked
+    except (ValueError, TypeError):
+        return False
+
+
+def _answer(conn: Conn, user: dict[str, Any], task: dict[str, Any], cmd: Command, key: str, cid: str) -> str:
+    task_id = task["id"]
     question = questions.open_question(conn, task_id)
     if question is None:
         return "目前沒有待回答的問題。"
+    if not follows_question(question, cid.removeprefix("planka-"), task.get("comment_created_at")):
+        return "此留言早於目前待回答的問題，請針對新問題重新回答"
     selected = list(cmd.args)
     answer_text = cmd.text
     if question["kind"] == "text" and selected:
@@ -116,7 +132,7 @@ def _answer(conn: Conn, user: dict[str, Any], task_id: Any, cmd: Command, key: s
         if err.status == 403 and question.get("requires_owner"):
             raise ApiError(403, "question_owner_required", "owner role required") from err
         raise
-    return "已回答問題。"
+    return f"已回答問題：{plain_text(question['prompt'][:40])} → {plain_text(answer_text or ','.join(selected))}"
 
 
 def execute(conn: Conn, user: dict[str, Any] | None, task: dict[str, Any], cmd: Command, cid: str) -> str:
@@ -130,10 +146,10 @@ def execute(conn: Conn, user: dict[str, Any] | None, task: dict[str, Any], cmd: 
             role = access.require(conn, user, task["project_id"], "operator", "task")
             key = f"planka:{cid}"
             if cmd.name == "answer":
-                return _answer(conn, user, task["id"], cmd, key, cid)
+                return _answer(conn, user, task, cmd, key, cid)
             body: dict[str, Any] = {"command": cmd.name, "expected_version": task["version"]}
             if cmd.name == "assign":
-                body["agent_id"] = _agent_id(conn, cmd.args[0])
+                body["agent_id"] = _agent_id(conn, task["project_id"], cmd.args[0])
                 message = "已恢復自動派工" if body["agent_id"] is None else "已指定 agent"
             else:
                 message = _TASK_COMMANDS[cmd.name]
