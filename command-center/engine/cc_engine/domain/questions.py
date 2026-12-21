@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from typing import Any
 
 from psycopg.types.json import Jsonb
@@ -14,13 +15,23 @@ MAX_PER_TASK = int(os.environ.get("CC_MAX_QUESTIONS_PER_TASK", "5"))
 REMIND_S = int(os.environ.get("CC_QUESTION_REMIND_S", "86400"))
 
 
+PAYLOAD_FIELDS = frozenset({"kind", "prompt", "options", "min_select", "max_select", "requires_owner"})
+_INVALID_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
+
+
+def _valid_field(value: Any, limit: int) -> bool:
+    return isinstance(value, str) and len(value) <= limit and bool(value.strip()) and not _INVALID_CHARS.search(value)
+
+
 def validate_payload(p: dict[str, Any]) -> list[str]:
+    if not isinstance(p, dict) or p.keys() - PAYLOAD_FIELDS:
+        return ["invalid question object or unknown fields"]
     kind = p.get("kind")
     if kind not in ("single", "multi", "text"):
         return ["kind must be single, multi or text"]
     errors = []
     prompt = p.get("prompt")
-    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 1000:
+    if not _valid_field(prompt, 1000):
         errors.append("prompt must contain 1–1000 characters")
     options = p.get("options", [] if kind == "text" else None)
     if not isinstance(options, list):
@@ -33,8 +44,8 @@ def validate_payload(p: dict[str, Any]) -> list[str]:
     for i, option in enumerate(options, 1):
         if not isinstance(option, dict) or option.get("key") != str(i):
             errors.append(f"option {i} must have key {i} as a string")
-        elif not isinstance(option.get("label"), str) or not option["label"].strip():
-            errors.append(f"option {i} must have a nonblank label")
+        elif option.keys() != {"key", "label"} or not _valid_field(option.get("label"), 200):
+            errors.append(f"option {i} must contain only key and a nonblank label of 1–200 characters")
     minimum, maximum = _bounds(p, count)
     if type(minimum) is not int or type(maximum) is not int:
         errors.append("selection bounds must be integers")
@@ -54,9 +65,20 @@ def _bounds(p: dict[str, Any], count: int) -> tuple[int, int]:
     return p.get("min_select", lo), p.get("max_select", hi)
 
 
-def validate_answer(q: dict[str, Any], selected: list[str], text: str | None) -> list[str]:
+def _text_errors(text: str | None) -> list[str]:
     if text is not None and not isinstance(text, str):
         return ["text must be a string or null"]
+    if text is not None and len(text) > 2000:
+        return ["text must contain at most 2000 characters"]
+    if text and re.search(r"[\x00\ud800-\udfff]", text):
+        return ["invalid text characters"]
+    return []
+
+
+def validate_answer(q: dict[str, Any], selected: list[str], text: str | None) -> list[str]:
+    errors = _text_errors(text)
+    if errors:
+        return errors
     if not isinstance(selected, list) or not all(isinstance(key, str) for key in selected):
         return ["selected must be an array of string keys"]
     if q["kind"] == "text":
@@ -87,7 +109,7 @@ def ask(conn: Conn, t: dict[str, Any], att: dict[str, Any], agent: dict[str, Any
                                  where task_id = %s and spec_revision_id is not distinct from %s::uuid""",
                               [t["id"], current_revision]).fetchone())["n"]
     actor = f"runner:{agent['id']}"
-    links = {"project_id": t["project_id"], "agent_id": agent["id"], "task_id": t["id"], "attempt_id": att["id"]}
+    links = {"project_id": t["project_id"], "task_id": t["id"], "attempt_id": att["id"]}
     if count >= MAX_PER_TASK:
         fleet.raise_attention(conn, f"question_limit:{t['id']}", "warning", "問題過多，請檢查規格", **links)
         service.transition(conn, t, "NEEDS_ATTENTION", actor, cid, "question_limit")
@@ -102,8 +124,7 @@ def ask(conn: Conn, t: dict[str, Any], att: dict[str, Any], agent: dict[str, Any
                           [t["id"], att["id"], agent["id"], current_revision, payload["kind"], payload["prompt"], Jsonb(options), lo, hi,
                            payload.get("requires_owner", False), REMIND_S]).fetchone())
     dedup_key = f"question:{t['id']}"
-    fleet.raise_attention(conn, dedup_key, "info", "等你回答", **links)
-    conn.execute("update engine.attentions set kind = 'question', agent_id = %s where dedup_key = %s", [agent["id"], dedup_key])
+    fleet.raise_attention(conn, dedup_key, "info", "等你回答", kind="question", **links)
     new = service.transition(conn, t, "NEEDS_ATTENTION", actor, cid, "question")
     result = question_json({**q, "agent_unix_user": agent["unix_user"]})
     service.emit(conn, t["project_id"], t["id"], new["version"], "task.question_asked",
@@ -119,6 +140,10 @@ def answer(conn: Conn, user: dict[str, Any], task_id: Any, question_id: Any, bod
         raise not_found("question")
     if q["requires_owner"] and role != "owner":
         raise ApiError(403, "forbidden", "owner role required")
+    text = body.get("text")
+    errors = _text_errors(text)
+    if errors:
+        raise ApiError(422, "validation_failed", "invalid answer", {"reasons": errors})
     scope = f"answer:{q['id']}"
     digest, previous = service.idempotent(conn, scope, key, {**body, "user_id": str(user["id"])})
     if previous:
@@ -137,13 +162,14 @@ def answer(conn: Conn, user: dict[str, Any], task_id: Any, question_id: Any, bod
     actor = f"user:{user['username']}"
     dedup_key = f"question:{t['id']}"
     if spec_change:
-        changed = must(conn.execute("""update engine.task_questions set spec_change_requested = true, version = version + 1
-                                       where id = %s returning *""", [q["id"]]).fetchone())
-        conn.execute("""update engine.attentions set state = 'open', message = '需要修改規格', last_seen_at = clock_timestamp(),
-                        resolved_at = null, resolved_by = null, resolution = null where dedup_key = %s""", [dedup_key])
-        service.audit(conn, actor, "task.question_spec_change", f"question:{q['id']}", "requested", cid)
+        changed = must(conn.execute("""update engine.task_questions set spec_change_requested = true, spec_change_note = %s, version = version + 1
+                                       where id = %s returning *""", [text, q["id"]]).fetchone())
+        message = "需要修改規格" + (f"：{text[:200]}" if text else "")
+        conn.execute("""update engine.attentions set state = 'open', message = %s, last_seen_at = clock_timestamp(),
+                        resolved_at = null, resolved_by = null, resolution = null where dedup_key = %s""", [message, dedup_key])
+        service.audit(conn, actor, "task.question_spec_change", f"question:{q['id']}", f"requested：{text}" if text else "requested", cid)
     else:
-        selected, text = body.get("selected", []), body.get("text")
+        selected = body.get("selected", [])
         errors = validate_answer(q, selected, text)
         if errors:
             raise ApiError(422, "validation_failed", "invalid answer", {"reasons": errors})
@@ -162,6 +188,15 @@ def answer(conn: Conn, user: dict[str, Any], task_id: Any, question_id: Any, bod
     response = {"question": result, "task": {"state": t["state"], "version": t["version"]}}
     service.remember(conn, scope, key, digest, 200, response)
     return 200, response
+
+
+def cancel_open(conn: Conn, t: dict[str, Any], reason: str, cid: str | None) -> None:
+    """Call before updating a locked task to its next version. The task trigger resolves the attention."""
+    closed = conn.execute("""update engine.task_questions set state = 'canceled', version = version + 1
+                             where task_id = %s and state = 'open' returning id""", [t["id"]]).fetchone()
+    if closed:
+        service.emit(conn, t["project_id"], t["id"], t["version"] + 1, "task.question_canceled",
+                     {"task_id": str(t["id"]), "question_id": str(closed["id"]), "reason": reason}, cid)
 
 
 def open_question(conn: Conn, task_id: Any) -> dict[str, Any] | None:
@@ -202,6 +237,7 @@ def question_json(q: dict[str, Any]) -> dict[str, Any]:
     return {"id": str(q["id"]), "task_id": str(q["task_id"]), "attempt_id": str(q["attempt_id"]), "agent_id": str(q["agent_id"]),
             "agent_unix_user": q["agent_unix_user"], "kind": q["kind"], "prompt": q["prompt"], "options": q["options"],
             "min_select": q["min_select"], "max_select": q["max_select"], "requires_owner": q["requires_owner"], "state": q["state"],
+            "spec_change_note": q.get("spec_change_note"),
             "spec_change_requested": q["spec_change_requested"], "answer": q["answer"], "answered_by_username": q.get("answered_by_username"),
             "asked_at": service.iso(q["asked_at"]), "answered_at": service.iso(q["answered_at"]), "version": q["version"],
             "can_answer": q.get("can_answer", False)}

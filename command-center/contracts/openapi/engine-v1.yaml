@@ -375,6 +375,7 @@ components:
         requires_owner: { type: boolean }
         state: { enum: [open, answered, canceled] }
         spec_change_requested: { type: boolean }
+        spec_change_note: { type: [string, 'null'], maxLength: 2000 }
         answer: { oneOf: [{ $ref: '#/components/schemas/QuestionAnswer' }, { type: 'null' }] }
         answered_by_username: { type: ['string', 'null'] }
         asked_at: { type: string, format: date-time }
