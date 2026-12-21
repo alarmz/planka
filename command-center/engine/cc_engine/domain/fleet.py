@@ -30,17 +30,23 @@ AGENT_VIEW = f"""
 """  # noqa: S608 - interpolates module constants only; values are bound parameters
 
 # Shared with dispatch: an eligible agent can still be offline, busy, or isolated.
-AGENT_CAN_CLAIM = """
+AGENT_ONLINE = """
   a.state in ('idle', 'online') and a.heartbeat_at > engine.now() - make_interval(secs => %(fresh_s)s)
-  and not exists (select 1 from engine.leases l where l.agent_id = a.id and l.released_at is null)
-  and not exists (select 1 from engine.attempts x where x.agent_id = a.id and x.state = 'recovery_pending'
-                  and x.recovery_reported_at is null)
 """
 
-PINNED_CAN_CLAIM = f"""
+AGENT_IDLE = AGENT_ONLINE + """
+  and not exists (select 1 from engine.leases l where l.agent_id = a.id and l.released_at is null)
+"""  # noqa: S608 - constant SQL
+
+AGENT_CAN_CLAIM = AGENT_IDLE + """
+  and not exists (select 1 from engine.attempts x where x.agent_id = a.id and x.state = 'recovery_pending'
+                  and x.recovery_reported_at is null)
+"""  # noqa: S608 - constant SQL
+
+PINNED_AVAILABLE = f"""
   exists (select 1 from engine.agents a join engine.agent_projects ap
             on ap.agent_id = a.id and ap.project_id = t.project_id
-          where a.id = t.pinned_agent and t.capability = any(a.capabilities) and {AGENT_CAN_CLAIM})
+          where a.id = t.pinned_agent and t.capability = any(a.capabilities) and {AGENT_ONLINE})
 """  # noqa: S608 - constant SQL
 
 
@@ -56,11 +62,9 @@ def agent_json(a: dict[str, Any]) -> dict[str, Any]:
 
 def assignment_reasons(t: dict[str, Any], agent: dict[str, Any] | None) -> list[str]:
     """Assignment eligibility is independent of current runner availability."""
-    if agent is None:
+    if agent is None or t["project_id"] not in agent["project_ids"]:
         return ["找不到指定的 agent。"]
     reasons = []
-    if t["project_id"] not in agent["project_ids"]:
-        reasons.append("此 agent 無權接手此專案。")
     if t["capability"] not in agent["capabilities"]:
         reasons.append(f"此 agent 不具備任務所需的能力：{t['capability']}。")
     if agent["state"] == "disabled":
@@ -71,9 +75,9 @@ def assignment_reasons(t: dict[str, Any], agent: dict[str, Any] | None) -> list[
 
 
 def assign_errors(conn: Conn, t: dict[str, Any], agent_id: Any) -> list[str]:
-    agent = conn.execute("""select a.capabilities, a.state,
-                               array(select project_id from engine.agent_projects where agent_id = a.id) as project_ids
-                            from engine.agents a where a.id = %s""", [agent_id]).fetchone()
+    agent = conn.execute("""select a.capabilities, a.state, array[ap.project_id] as project_ids
+                            from engine.agents a join engine.agent_projects ap on ap.agent_id = a.id
+                            where a.id = %s and ap.project_id = %s""", [agent_id, t["project_id"]]).fetchone()
     return assignment_reasons(t, agent)
 
 
@@ -98,33 +102,26 @@ def pin_wait_status(blocked: bool, waited_s: float | None, threshold_s: int) -> 
 
 def pin_wait_due(conn: Conn, cid: str | None = None) -> int:
     """Open one warning per observed outage, and resolve it when the block clears."""
-    tasks = conn.execute(f"""select t.id, t.project_id, t.ready_at, engine.now() as observed_at,
-                               t.state = 'READY' and t.pinned_agent is not null and not {PINNED_CAN_CLAIM} as blocked,
+    tasks = conn.execute(f"""select t.id, t.project_id, t.ready_at, t.pin_wait_since, engine.now() as observed_at,
+                               t.state = 'READY' and t.pinned_agent is not null and not {PINNED_AVAILABLE} as blocked,
                                x.id is not null as warned
                             from engine.tasks t
                             left join engine.attentions x on x.dedup_key = 'pin_wait:' || t.id::text and x.state <> 'resolved'
-                            where (t.state = 'READY' and t.pinned_agent is not null) or x.id is not null
+                            where (t.state = 'READY' and t.pinned_agent is not null) or t.pin_wait_since is not null or x.id is not null
                             for update of t skip locked""", {"fresh_s": AGENT_FRESH_S}).fetchall()  # noqa: S608 - constant SQL
-    if not tasks:
-        return 0
-    # Audit only changes to observed availability. The durable start survives worker restarts.
-    latest = conn.execute("""select distinct on (object) object, at, action from engine.audit
-                             where object = any(%s) and action in ('task.pin_wait_started', 'task.pin_wait_cleared')
-                             order by object, id desc""", [[f"task:{t['id']}" for t in tasks]]).fetchall()
-    observations = {r["object"]: r for r in latest if r["action"] == "task.pin_wait_started"}
     raised = 0
     for t in tasks:
         obj, key = f"task:{t['id']}", f"pin_wait:{t['id']}"
-        observation = observations.get(obj)
-        since = observation["at"] if observation else None
+        since = t["pin_wait_since"]
         if since is not None and ((t["ready_at"] is not None and since < t["ready_at"]) or since > t["observed_at"]):
             since = None
         waited_s = (t["observed_at"] - since).total_seconds() if since is not None else None
         status = pin_wait_status(t["blocked"], waited_s, PIN_WAIT_S)
-        if status == "clear" and (observation or t["warned"]):
+        if status == "clear" and (t["pin_wait_since"] is not None or t["warned"]):
             clear_pin_wait(conn, t["id"], "pin-wait-sweeper", "指定的 agent 已可接手，或任務已離開 READY。", cid)
         elif status == "waiting" and since is None:
-            if t["warned"]:
+            conn.execute("update engine.tasks set pin_wait_since = %s where id = %s", [t["observed_at"], t["id"]])
+            if t["warned"] and t["pin_wait_since"] is not None:
                 resolve_key(conn, key, "pin-wait-sweeper", "任務已重新開始等待指定的 agent。")
             conn.execute("""insert into engine.audit (at, actor, action, object, result, correlation_id)
                             values (%s, 'pin-wait-sweeper', 'task.pin_wait_started', %s, %s, %s)""",
@@ -139,8 +136,15 @@ def pin_wait_due(conn: Conn, cid: str | None = None) -> int:
 
 
 def clear_pin_wait(conn: Conn, task_id: Any, actor: str, reason: str, cid: str | None) -> None:
+    key = f"pin_wait:{task_id}"
+    cleared = conn.execute("""update engine.tasks set pin_wait_since = null
+                              where id = %s and (pin_wait_since is not null or exists (
+                                  select 1 from engine.attentions where dedup_key = %s and state <> 'resolved'))
+                              returning id""", [task_id, key]).fetchone()
+    if cleared is None:
+        return
     service.audit(conn, actor, "task.pin_wait_cleared", f"task:{task_id}", reason, cid)
-    resolve_key(conn, f"pin_wait:{task_id}", actor, reason)
+    resolve_key(conn, key, actor, reason)
 
 
 def _granted_projects(conn: Conn, user: dict[str, Any]) -> set[str]:
@@ -215,7 +219,7 @@ def condition_active(conn: Conn, x: dict[str, Any]) -> bool:
         return conn.execute("select 1 from engine.task_questions where task_id = %s and state = 'open'", [x["task_id"]]).fetchone() is not None
     if x.get("kind") == "pin_wait":
         row = conn.execute(f"""select 1 from engine.tasks t where t.id = %(task_id)s and t.state = 'READY'
-                               and t.pinned_agent is not null and not {PINNED_CAN_CLAIM}""",  # noqa: S608 - constant SQL
+                               and t.pinned_agent is not null and not {PINNED_AVAILABLE}""",  # noqa: S608 - constant SQL
                            {"task_id": x["task_id"], "fresh_s": AGENT_FRESH_S}).fetchone()
         return row is not None
     kind = x["dedup_key"].rsplit(":", 1)[-1]

@@ -65,6 +65,8 @@ def assign_errors(conn, t: dict, agent_id) -> list[str]   # 空＝可指定
 def pin_wait_due(conn, cid: str | None = None) -> int     # READY 且 pinned_agent 無法接手超過 CC_PIN_WAIT_S(預設 900) → attention(kind='pin_wait', dedup_key=f"pin_wait:{task_id}")
 ```
 
+建立任務時刻意保留 `pinned_agent` 不做資格檢查的行為，以相容凍結案例 F2-002。指定的 agent 沒有該專案 ACL 時，任務仍可建立，排程時顯示 `pinned_agent_unavailable`。後續透過 `assign` 指定時仍須檢查資格。
+
 ## 3. HTTP API（皆為新增；路徑前綴 `/api/v1`）
 | 方法／路徑 | 擁有者 | 請求 | 回應 |
 |---|---|---|---|

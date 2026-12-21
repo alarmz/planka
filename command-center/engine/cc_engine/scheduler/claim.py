@@ -124,15 +124,15 @@ def wait_reasons(conn: Conn, fresh_s: int = AGENT_FRESH_S, project_ids: list[Any
               case
                 when t.not_before is not null and t.not_before > engine.now() then 'retry_backoff'
                 when p.max_concurrency is not null and {ACTIVE_IN_PROJECT} >= p.max_concurrency then 'project_concurrency_limit'
-                when t.pinned_agent is not null and not {fleet.PINNED_CAN_CLAIM} then 'pinned_agent_unavailable'
+                when t.pinned_agent is not null and not {fleet.PINNED_AVAILABLE} then 'pinned_agent_unavailable'
                 when not exists (
                   select 1 from engine.agents a join engine.agent_projects ap on ap.agent_id = a.id and ap.project_id = t.project_id
                   where t.capability = any(a.capabilities)) then 'capability_unavailable'
                 when not exists (
                   select 1 from engine.agents a join engine.agent_projects ap on ap.agent_id = a.id and ap.project_id = t.project_id
                   where t.capability = any(a.capabilities)
-                    and a.state in ('idle', 'online') and a.heartbeat_at > engine.now() - make_interval(secs => %(fresh_s)s)
-                    and not exists (select 1 from engine.leases l where l.agent_id = a.id and l.released_at is null)) then 'no_idle_agent'
+                    and (t.pinned_agent is null or a.id = t.pinned_agent)
+                    and {fleet.AGENT_IDLE}) then 'no_idle_agent'
               end as reason
            from engine.tasks t join engine.projects p on p.id = t.project_id
            where t.state = 'READY' and (%(projects)s::uuid[] is null or t.project_id = any(%(projects)s::uuid[]))""",  # noqa: S608 - constant SQL
