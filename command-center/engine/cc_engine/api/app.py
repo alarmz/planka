@@ -740,7 +740,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if prev:
                 return prev[1]
             resp = specs.materialize(conn, u, rid, b, request.state.cid)
-            _add_pinned_agent_names(conn, resp["items"])
+            resp["items"] = _task_extras(conn, resp["items"])
             service.remember(conn, scope, key, digest, 200, resp)
         return resp
 

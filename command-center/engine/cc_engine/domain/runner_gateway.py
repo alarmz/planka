@@ -135,8 +135,9 @@ def events(conn: Conn, agent: dict[str, Any], attempt_id: Any, evs: list[dict[st
             raise conflict("version_conflict", "seq gap", expected_seq=nxt, got=seq)
         if nxt == 0 and e["kind"] != "started":
             raise ApiError(422, "validation_failed", "first event of an attempt must be `started` (the ACK)")
+        data = e.get("data") or {}
         if e["kind"] == "question":
-            errors = questions.validate_payload(e.get("data") or {})
+            errors = questions.validate_payload(data)
             if att["stage_kind"] != "dev" or att["state"] != "running":
                 errors.append("only a running dev attempt may ask a question")
             if conn.execute("""select 1 from engine.attempt_events where attempt_id = %s
@@ -144,9 +145,12 @@ def events(conn: Conn, agent: dict[str, Any], attempt_id: Any, evs: list[dict[st
                 errors.append("an attempt may submit one question before its finished event")
             if errors:
                 raise ApiError(422, "validation_failed", "invalid question event", {"reasons": errors})
+            data = {k: data[k] for k in questions.PAYLOAD_FIELDS if k in data}
+            if "options" in data:
+                data["options"] = [{"key": o["key"], "label": o["label"]} for o in data["options"]]
         conn.execute("""insert into engine.attempt_events (attempt_id, seq, epoch, kind, at, raw_ref, failure_class, data)
                         values (%s,%s,%s,%s,%s,%s,%s,%s)""",
-                     [attempt_id, seq, ls["epoch"], e["kind"], e["at"], e.get("raw_ref"), e.get("failure_class"), Jsonb(e.get("data") or {})])
+                     [attempt_id, seq, ls["epoch"], e["kind"], e["at"], e.get("raw_ref"), e.get("failure_class"), Jsonb(data)])
         if seq == 0 and att["state"] == "leased":  # first accepted `started` = ACK: LEASED -> RUNNING
             conn.execute("update engine.attempts set state = 'running', started_at = engine.now(), progress_at = engine.now() where id = %s",
                          [attempt_id])

@@ -38,6 +38,7 @@ log = logging.getLogger("cc_runner")
 ENV_ALLOW = ("PATH", "LANG", "LC_ALL", "TZ")
 GRACE_S = 15.0
 REPORT_FOR_S = 900.0  # keep trying to deliver a recovery report this long before giving up (the Engine keeps quarantine)
+QUESTION_BYTES = 64 * 1024
 QUESTION_PATH = ".cc/question.json"
 CLARIFICATIONS_PATH = ".cc/clarifications.json"
 PROTOCOL_PATHS = (QUESTION_PATH, CLARIFICATIONS_PATH)
@@ -123,6 +124,10 @@ class Gateway:
                 return e.code, None
 
 
+def _reject_constant(value: str) -> None:
+    raise ValueError(value)
+
+
 class Attempt:
     def __init__(self, gw: Gateway, claim: dict[str, Any], args: argparse.Namespace) -> None:
         self.gw, self.c, self.a = gw, claim, args
@@ -159,7 +164,7 @@ class Attempt:
         if isinstance(ctl, dict) and ctl.get("action") == "stop":
             self.request_stop(str(ctl.get("reason") or "cancel"))
 
-    def call(self, path: str, body: dict[str, Any], key: str | None = None) -> tuple[int, Any]:
+    def call(self, path: str, body: dict[str, Any], key: str | None = None, *, retries_5xx: int | None = None) -> tuple[int, Any]:
         """POST with retry while the Engine is unreachable; self-fence after lease_s without contact."""
         while True:
             if self.fenced.is_set():
@@ -176,6 +181,10 @@ class Attempt:
                 if time.monotonic() - self.last_ok > self.lease_s:
                     self.self_fence(f"{path}: HTTP {st}")
                     raise Fenced(path)
+                if retries_5xx is not None:
+                    if retries_5xx == 0:
+                        return st, resp
+                    retries_5xx -= 1
                 time.sleep(1)
                 continue
             self.last_ok = time.monotonic()
@@ -304,23 +313,33 @@ class Attempt:
         if os.path.lexists(question_path):
             payload = {}
             try:
-                if stat.S_ISREG(question_path.lstat().st_mode):
-                    value = json.loads(question_path.read_text(encoding="utf-8"))
-                    if isinstance(value, dict):
-                        payload = value
-            except (ValueError, OSError):
-                pass  # Report an invalid question and let the Engine classify the finish.
-            question_path.unlink()
+                info = question_path.lstat()
+                if stat.S_ISREG(info.st_mode) and info.st_size <= QUESTION_BYTES:
+                    fd = os.open(question_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                    with os.fdopen(fd, "rb") as stream:
+                        info = os.fstat(fd)
+                        if stat.S_ISREG(info.st_mode) and info.st_size <= QUESTION_BYTES:
+                            raw = stream.read(QUESTION_BYTES + 1)
+                            if len(raw) <= QUESTION_BYTES:
+                                value = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
+                                if isinstance(value, dict):
+                                    payload = value
+            except (ValueError, OSError, RecursionError, MemoryError):
+                pass  # Invalid question. Never collect a candidate for this attempt.
+            try:
+                question_path.unlink()
+            except IsADirectoryError:
+                question_path.rmdir()
         (cwd / CLARIFICATIONS_PATH).unlink(missing_ok=True)
         return payload
 
-    def send_question(self, question: dict[str, Any]) -> None:
+    def send_question(self, question: dict[str, Any]) -> bool:
         event = {**self.ctx(), "kind": "question", "data": question}
-        status, _ = self.call(f"/attempts/{self.id}/events", {"events": [event], "fencing_token": self.token})
+        status, _ = self.call(f"/attempts/{self.id}/events", {"events": [event], "fencing_token": self.token}, retries_5xx=5)
         if status == 202:
             self.seq += 1
-        elif status != 422:
-            raise RuntimeError("question event rejected")
+            return True
+        return False
 
     def git_result(self, body: dict[str, Any], rc: int) -> None:
         """Hand the work back: dev = commits as a bundle; stages = which candidate was checked and whether it stayed untouched."""
@@ -408,8 +427,10 @@ class Attempt:
                     body["failure_class"] = "evidence_missing"
                 else:
                     if rc == 0 and not self.stop_reason and question is not None:
-                        self.send_question(question)
-                        body["outcome"] = "needs_input"
+                        if self.send_question(question):
+                            body["outcome"] = "needs_input"
+                        else:
+                            body["failure_class"] = "evidence_missing"
             fin = normalize.finish_event(rc, {**self.ctx(), "raw_ref": None})
             fin["data"]["tree_clear"] = clear
             self.send(fin)

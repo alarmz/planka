@@ -211,6 +211,8 @@ def raise_attention(conn: Conn, dedup_key: str, severity: str, message: str, *, 
 
 def condition_active(conn: Conn, x: dict[str, Any]) -> bool:
     """Is the fault behind an attention still present? Only then is `resolve` refused (409 condition_active)."""
+    if x.get("kind") == "question":
+        return conn.execute("select 1 from engine.task_questions where task_id = %s and state = 'open'", [x["task_id"]]).fetchone() is not None
     if x.get("kind") == "pin_wait":
         row = conn.execute(f"""select 1 from engine.tasks t where t.id = %(task_id)s and t.state = 'READY'
                                and t.pinned_agent is not null and not {PINNED_CAN_CLAIM}""",  # noqa: S608 - constant SQL
@@ -335,8 +337,9 @@ def after_stage_failure(conn: Conn, t: dict[str, Any], att: dict[str, Any], fcla
 
 def after_failure(conn: Conn, t: dict[str, Any], att: dict[str, Any], fclass: str | None, actor: str, cid: str | None) -> dict[str, Any]:
     """Apply the retry policy to a locked task whose attempt failed and whose process is confirmed stopped."""
-    used = must(conn.execute("""select count(*) n from engine.attempts
-                                where task_id = %s and stage_kind = 'dev' and state <> 'needs_input'""", [t["id"]]).fetchone())["n"]
+    from cc_engine.domain.pipeline import dev_attempts
+
+    used = dev_attempts(conn, t["id"])
     d = policy.retry_decision(fclass, int(used), int(t["retry_budget"]))
     if d.agent_state and att["agent_id"]:
         set_agent_state(conn, att["agent_id"], d.agent_state, actor, f"attempt {att['id']}: {fclass}", cid)
