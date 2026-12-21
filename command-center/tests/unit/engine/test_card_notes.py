@@ -89,3 +89,21 @@ def test_notes_stay_short_even_with_many_findings():
 def test_already_posted_is_found_by_the_event_marker():
     comments = [{"text": "hello"}, {"text": "審查通過\n\ncc-event:e-1"}]
     assert cn().already_posted(comments, "e-1") and not cn().already_posted(comments, "e-2")
+
+
+def test_question_attention_notes():
+    assert cn().note(ev("RUNNING", "NEEDS_ATTENTION", reason="question"), {}, LINK) is None
+    assert cn().note(ev("RUNNING", "NEEDS_ATTENTION", reason="question_limit"), {}, None) == (
+        "**需要處理**：問題過多，請檢查規格\n\ncc-event:e-1"
+    )
+
+
+def test_untrusted_markdown():
+    value = r"![a](https://evil.invalid) `<x>` www.evil.invalid"
+    q = {"id": "q", "kind": "single", "requires_owner": False, "prompt": value,
+         "options": [{"key": "1", "label": value}], "answer": {"selected": [], "text": value}}
+    for note, count in [(cn().question_note("e", q, LINK), 2), (cn().answered_note("e", q, LINK), 1)]:
+        assert note.count(r"\!\[a\]\(") == count
+        assert note.count(r"\`\<x\>\`") == count
+        assert "https://" not in note and "www." not in note
+        assert LINK in note

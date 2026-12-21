@@ -9,6 +9,7 @@ import uuid
 import pytest
 from cc_testkit.dbq import query
 from cc_testkit.fleet import RunnerIdentity, command, held_task, now_iso, register
+from cc_testkit.http import Client
 from cc_testkit.stack import ROOT, Stack, admin, idem
 
 COMMENT_FIXTURE = ROOT / "tests" / "fixtures" / "planka_webhooks" / "commentCreate-card-command.json"
@@ -63,9 +64,21 @@ def _processed(comment_id):
     return rows if rows and all(row["processed_at"] is not None for row in rows) else None
 
 
-def _reply(stack, planka, card_id, author, text="/cc answer 2"):
+def _posted(planka, card_id, text):
+    return _item(planka.post(f"/api/cards/{card_id}/comments", {"text": text}))
+
+
+def _delivery_outcome(body):
+    rows = _wait(lambda: query("""select outcome from engine.inbox where source = 'planka'
+                                  and payload = %s::jsonb and processed_at is not null""", [json.dumps(body)]))
+    assert len(rows) == 1
+    return rows[0]["outcome"]
+
+
+def _reply(stack, planka, card_id, author, text="/cc answer 2", *, writer=None):
+    source = _posted(writer or planka, card_id, text)
     body = _event(card_id, author, text)
-    comment_id = body["data"]["item"]["id"]
+    comment_id = body["data"]["item"]["id"] = source["id"]
     _send(stack, body)
     reply = _wait(lambda: _marker_comments(planka, card_id, f"cc-reply:{comment_id}"))
     assert len(reply) == 1
@@ -137,11 +150,12 @@ def test_card_answer_survives_redelivery_and_moves_out_of_waiting(setup):
     changes = query("select action from engine.audit where action = 'board.add_waiting' and object = %s", [f"board:{board_id}"])
     assert len(changes) == 1
     _wait(card, lambda item: item["listId"] == waiting)
+    assert not any("已移回" in c["text"] for c in planka.get(f"/api/cards/{card_id}/comments").body["items"])
     assert planka.req("PATCH", f"/api/cards/{card_id}", {"listId": binding["lists"]["running"], "position": 65536}).status == 200
     _wait(card, lambda item: item["listId"] == waiting)
 
     body, result = _reply(stack, planka, card_id, author)
-    assert "已回答問題" in result
+    assert "已回答問題：應採用哪一種方案？ → 2" in result
     task = _wait(lambda: _task(op, tid), lambda row: row["state"] == "READY")
     assert task["open_question_id"] is None
     _wait(card, lambda item: item["listId"] == binding["lists"]["ready"])
@@ -167,18 +181,29 @@ def test_card_answer_survives_redelivery_and_moves_out_of_waiting(setup):
 def test_card_answer_refuses_unmapped_viewer_nonmember_and_invalid_selection(setup):
     stack, planka, op, author, binding, _ = setup
     tid, card_id, qid = _ask(setup)
-    _, result = _reply(stack, planka, card_id, "1999999999999999999")
-    assert "帳號尚未對應" in result
 
     username = f"p2{uuid.uuid4().hex[:12]}"
+    password = secrets.token_urlsafe(24) + "Aa1!"
     viewer = _item(planka.post("/api/users", {"email": f"{username}@cc-test.invalid", "username": username, "name": "P2 viewer",
-                                            "password": secrets.token_urlsafe(24) + "Aa1!", "role": "boardUser"}))
+                                            "password": password, "role": "boardUser"}))
+    _item(planka.post(f"/api/boards/{binding['board']['id']}/board-memberships", {"userId": viewer["id"], "role": "editor"}))
+    client = Client(planka.base)
+    login = client.post("/api/access-tokens", {"emailOrUsername": username, "password": password})
+    if login.status == 403 and "pendingToken" in login.body:
+        terms = _item(client.get("/api/terms"))
+        login = client.post("/api/access-tokens/accept-terms", {"pendingToken": login.body["pendingToken"], "signature": terms["signature"]})
+    writer = Client(planka.base, bearer=_item(login))
+    # The webhook claims to be the operator, but the real commenter is unmapped.
+    forged, result = _reply(stack, planka, card_id, author, writer=writer)
+    assert "帳號尚未對應" in result
+    assert _delivery_outcome(forged) in ("comment_replied", "comment_duplicate")
+    assert _task(op, tid)["open_question_id"] == qid
     admin("ensure-user", "--username", username, "--password-env", "CC_VIEWER_PASSWORD")
     admin("link-planka-user", "--username", username, "--planka-identifier", username)
-    _, result = _reply(stack, planka, card_id, viewer["id"])
+    _, result = _reply(stack, planka, card_id, viewer["id"], writer=writer)
     assert "存取權限" in result
     admin("grant", "--username", username, "--project-id", binding["project_id"], "--role", "viewer")
-    _, result = _reply(stack, planka, card_id, viewer["id"])
+    _, result = _reply(stack, planka, card_id, viewer["id"], writer=writer)
     assert "operator 或 owner 權限" in result
 
     _, result = _reply(stack, planka, card_id, author, "/cc answer 9")
@@ -200,9 +225,60 @@ def test_owner_only_question_and_ignored_comments(setup):
         (card_id, author, "一般留言", "ignored_comment"),
     ]:
         body = _event(target, commenter, text)
+        if outcome == "echo":
+            source = _marker_comments(planka, card_id, f"cc-question:{qid}")[0]
+            assert source["userId"] == commenter
+        else:
+            source = _posted(planka, target, text)
+        cid = body["data"]["item"]["id"] = source["id"]
         _send(stack, body)
-        cid = body["data"]["item"]["id"]
-        assert [row["outcome"] for row in _wait(lambda cid=cid: _processed(cid))] == [outcome]
+        assert _delivery_outcome(body) == outcome
         assert _marker_comments(planka, target, f"cc-reply:{cid}") == []
     assert _task(op, tid)["state"] == "NEEDS_ATTENTION"
     assert [(q["id"], q["state"], q["answer"]) for q in _questions(op, tid)] == [(qid, "open", None)]
+
+
+def test_missing_and_forged_text_cannot_answer(setup):
+    stack, planka, op, author, _, _ = setup
+    tid, card_id, qid = _ask(setup)
+    for outcome in ("comment_missing", "ignored_comment"):
+        body = _event(card_id, author)
+        if outcome == "ignored_comment":
+            body["data"]["item"]["id"] = _posted(planka, card_id, "一般留言")["id"]
+        _send(stack, body)
+        assert _delivery_outcome(body) == outcome
+        assert not _marker_comments(planka, card_id, "cc-reply:" + body["data"]["item"]["id"])
+        assert _task(op, tid)["open_question_id"] == qid
+        assert [(q["state"], q["answer"]) for q in _questions(op, tid)] == [("open", None)]
+
+
+def test_assign_excludes_other_projects(setup, tmp_path):
+    stack, planka, op, author, binding, _ = setup
+    other = stack.seed_board(f"IT-FB-{uuid.uuid4().hex[:12]}")
+    agent = register(tmp_path, "codex-ai01", [other["project_id"]])
+    tid = held_task(op, binding["project_id"], "專案隔離")["id"]
+    card = _wait(lambda: _task(op, tid)["planka_card_id"])
+    for selector in ("codex-ai01", agent["agent_id"][:8]):
+        _, reply = _reply(stack, planka, card, author, f"/cc assign {selector}")
+        assert reply.startswith("找不到指定的 agent\n")
+    _, reply = _reply(stack, planka, card, author, "/cc assign codex-ai02")
+    assert reply.startswith("已指定 agent")
+
+
+def test_comment_history_includes_older_markers(setup, record_property):
+    from cc_engine.adapters.planka.client import Planka
+
+    _, planka, _, _, binding, _ = setup
+    card = _item(planka.post(f"/api/lists/{binding['lists']['review']}/cards",
+                             {"type": "project", "name": "留言分頁", "position": 65536}))
+    card_id = card["id"]
+    markers = ["cc-reply:1", "cc-event:e", "cc-question:q"]
+    ids = {_posted(planka, card_id, text)["id"] for text in markers}
+    for n in range(51):
+        _posted(planka, card_id, f"測試留言 {n}")
+    first = planka.get(f"/api/cards/{card_id}/comments")
+    assert first.status == 200
+    record_property("first_page_count", len(first.body["items"]))
+    history = Planka(planka.base, bearer=planka.bearer).comments(card_id)
+    assert ids <= {c["id"] for c in history}
+    assert len(history) == len({c["id"] for c in history}) == 54

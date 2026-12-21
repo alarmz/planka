@@ -72,7 +72,7 @@ def test_execute_submits_current_question_version_and_preserves_answer(monkeypat
     from cc_engine.domain import questions
 
     conn, user, task = command_context
-    monkeypatch.setattr(questions, "open_question", lambda *_: {"id": "question", "version": 3, "kind": kind})
+    monkeypatch.setattr(questions, "open_question", lambda *_: {"id": "question", "version": 3, "kind": kind, "prompt": "題" * 41, "planka_comment_id": "99"})
 
     def answer(db, author, task_id, question_id, body, key, cid):
         assert db is conn and author is user
@@ -81,7 +81,7 @@ def test_execute_submits_current_question_version_and_preserves_answer(monkeypat
         return 200, {"task": {"state": "READY", "version": 8}}
 
     monkeypatch.setattr(questions, "answer", answer)
-    assert commands.execute(conn, user, task, commands.parse(comment), "planka-100") == "已回答問題。"
+    assert commands.execute(conn, user, task, commands.parse(comment), "planka-100") == "已回答問題：" + "題" * 40 + " → " + comment[11:]
 
 
 def test_execute_checks_account_and_role_before_mutating(monkeypatch, command_context):
@@ -199,7 +199,7 @@ def test_comment_markers_match_only_a_complete_line_from_the_service_user():
 def test_inbox_ignores_plain_comments_and_its_own_commands(text, author, outcome):
     from cc_engine.adapters.planka.sync import PlankaSync
 
-    planka = SimpleNamespace(me=lambda: {"id": "99"})
+    planka = SimpleNamespace(me=lambda: {"id": "99"}, comments=lambda _: [event["data"]["item"]])
     sync = PlankaSync("unused", planka)
     event = {"event": "commentCreate", "data": {"item": {"id": "10", "cardId": "20", "text": text, "userId": author}}}
     assert sync.handle_delivery("payload-hash", event) == outcome
@@ -213,7 +213,7 @@ def test_inbox_requires_a_matching_marker_and_ignores_replies_from_other_users(m
     planka = SimpleNamespace(
         me=lambda: {"id": "99"},
         card=lambda _: card,
-        comments=lambda _: [{"id": "30", "text": "already replied\n\ncc-reply:10", "userId": "99"}],
+        comments=lambda _: [event["data"]["item"], {"id": "30", "text": "already replied\n\ncc-reply:10", "userId": "99"}],
     )
 
     def execute(sql, params):
@@ -227,3 +227,117 @@ def test_inbox_requires_a_matching_marker_and_ignores_replies_from_other_users(m
     assert adapter.handle_delivery("payload-hash", event) == "unmanaged"
     card["description"] = f"cc-task:{task_id}"
     assert adapter.handle_delivery("different-hash", event) == "comment_duplicate"
+
+
+@pytest.mark.parametrize("stored, outcome", [
+    ([], "comment_missing"),
+    ([{"id": "10", "text": "一般留言", "userId": "50"}], "ignored_comment"),
+    ([{"id": "10", "text": "/cc cancel", "userId": "99"}], "echo"),
+])
+def test_forged_comment_payload(stored, outcome):
+    from cc_engine.adapters.planka.sync import PlankaSync
+
+    pk = SimpleNamespace(me=lambda: {"id": "99"}, comments=lambda _: stored, card=lambda _: {"description": ""})
+    item = {"id": "10", "cardId": "20", "text": "/cc cancel", "userId": "50"}
+    assert PlankaSync("unused", pk).handle_delivery("key", {"event": "commentCreate", "data": {"item": item}}) == outcome
+
+
+@pytest.mark.parametrize("posted, created, accepted", [
+    ("101", "2026-01-02T00:00:00Z", False), ("100", None, False),
+    (None, "2026-01-01T00:00:00Z", False), (None, None, False),
+    (None, "2026-01-01T00:00:01Z", True),
+])
+def test_answer_order(monkeypatch, command_context, posted, created, accepted):
+    from datetime import UTC, datetime
+
+    from cc_engine.adapters.planka import commands
+    from cc_engine.domain import questions
+
+    conn, user, task = command_context
+    task["comment_created_at"] = created
+    q = {"id": "q", "version": 1, "kind": "text", "prompt": "何時", "planka_comment_id": posted,
+         "asked_at": datetime(2026, 1, 1, tzinfo=UTC)}
+    calls = []
+    monkeypatch.setattr(questions, "open_question", lambda *_: q)
+    monkeypatch.setattr(questions, "answer", lambda *args: calls.append(args))
+    reply = commands.execute(conn, user, task, commands.parse("/cc answer 明天"), "planka-100")
+    assert len(calls) == int(accepted)
+    assert reply == ("已回答問題：何時 → 明天" if accepted else "此留言早於目前待回答的問題，請針對新問題重新回答")
+
+
+@pytest.mark.parametrize("selector", ["outside", "abcd"])
+def test_assign_outside_project(command_context, selector):
+    from cc_engine.adapters.planka import commands
+
+    conn, user, task = command_context
+
+    def lookup(sql, params):
+        assert "engine.agent_projects" in sql and "project" in params
+        return SimpleNamespace(fetchall=lambda: [])
+
+    conn.execute = lookup
+    assert commands.execute(conn, user, task, commands.parse(f"/cc assign {selector}"), "cc") == "找不到指定的 agent"
+
+
+def test_question_canceled_replay(monkeypatch):
+    from cc_engine.adapters.planka import sync
+
+    event = {"type": "task.question_canceled", "event_id": "e", "aggregate_id": "t",
+             "payload": {"task_id": "t", "question_id": "q", "reason": "cancel"}}
+    row = {"task_id": "t", "project_id": "p", "planka_card_id": "20"}
+    conn = SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchone=lambda: row, fetchall=lambda: [event]))
+    monkeypatch.setattr(sync, "tx", lambda _: nullcontext(conn))
+    notes = []
+    pk = SimpleNamespace(me=lambda: {"id": "99"}, comments=lambda _: notes,
+                         comment=lambda card, text: notes.append({"cardId": card, "userId": "99", "text": text}))
+    adapter = sync.PlankaSync("", pk)
+    monkeypatch.setattr(adapter, "project_task", lambda _: None)
+    assert adapter.publish_outbox() == adapter.publish_outbox() == 1
+    assert notes == [{"cardId": "20", "userId": "99", "text": "這個問題已取消\n\ncc-event:e"}]
+
+
+@pytest.mark.parametrize("repeated", [True, False])
+def test_comment_pages(monkeypatch, repeated):
+    from cc_engine.adapters.planka.client import Planka
+
+    pk = Planka("http://example.invalid")
+    first = [{"id": "14"}, {"id": "13"}]
+    older = [{"id": str(i), "text": marker} for i, marker in enumerate(["cc-event:e", "cc-question:q", "cc-reply:1"], 10)]
+    pages = {"/api/cards/1": {"item": {"commentsTotal": 5}}, "/api/cards/1/comments": {"items": first},
+             "/api/cards/1/comments?beforeId=13": {"items": first if repeated else older}}
+    monkeypatch.setattr(pk, "req", lambda method, path: pages.pop(path))
+    assert pk.comments("1") == (first if repeated else first + older)
+    assert not pages
+
+
+def test_inbox_uses_real_author_and_command(monkeypatch):
+    from cc_engine.adapters.planka import commands, sync
+
+    tid = "11111111-1111-4111-8111-111111111111"
+    source = {"id": "10", "cardId": "20", "userId": "51", "text": "/cc hold"}
+    notes = []
+    pk = SimpleNamespace(me=lambda: {"id": "99"}, comments=lambda _: [source],
+                         card=lambda _: {"description": f"cc-task:{tid}"}, comment=lambda *args: notes.append(args))
+
+    def execute(sql, params):
+        if "engine.users" in sql:
+            assert params == ["51"]
+            return SimpleNamespace(fetchall=lambda: [{"username": "real"}])
+        return SimpleNamespace(fetchone=lambda: {"id": tid, "project_id": "p", "version": 1})
+
+    monkeypatch.setattr(sync, "tx", lambda _: nullcontext(SimpleNamespace(execute=execute, transaction=nullcontext)))
+    monkeypatch.setattr(sync.service, "idempotent", lambda *_: ("digest", None))
+    monkeypatch.setattr(sync.service, "remember", lambda *_: None)
+    monkeypatch.setattr(commands.access, "role_in", lambda *_: "operator")
+    calls = []
+
+    def run_command(db, task_id, key, body, actor, cid):
+        calls.append((body["command"], actor))
+        return 200, {}
+
+    monkeypatch.setattr(sync.service, "run_command", run_command)
+    item = {**source, "userId": "50", "text": "/cc cancel"}
+    event = {"event": "commentCreate", "data": {"item": item}}
+    assert sync.PlankaSync("", pk).handle_delivery("key", event) == "comment_replied"
+    assert calls == [("hold", "user:real (role operator)")]
+    assert notes == [("20", "已暫停任務。\n\ncc-reply:10")]
