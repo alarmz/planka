@@ -128,7 +128,15 @@ def cmd_bootstrap_planka(a: argparse.Namespace) -> int:
     if svc is None:
         svc = pk.req("POST", "/api/users", {"email": f"{SERVICE_USERNAME}@cc-test.invalid", "password": secrets.token_urlsafe(24) + "Aa1!",
                                             "name": "Command Center Engine", "username": SERVICE_USERNAME, "role": "boardUser"})["item"]
-    if not os.environ.get("CC_PLANKA_SERVICE_API_KEY") or a.rotate:
+    stored = os.environ.get("CC_PLANKA_SERVICE_API_KEY")
+    if stored and not a.rotate:
+        try:  # the env file outlives the volumes (PURGE=1): a key this Planka never issued must be replaced, not kept
+            Planka(planka_url(), api_key=stored).me()
+        except PlankaError as e:
+            if e.status not in (401, 403):
+                raise
+            stored = None
+    if not stored or a.rotate:
         key = pk.req("POST", f"/api/users/{svc['id']}/api-key")["included"]["apiKey"]
         set_env_key("CC_PLANKA_SERVICE_API_KEY", key)
     set_env_key("CC_PLANKA_SERVICE_USER_ID", str(svc["id"]))
