@@ -4,6 +4,7 @@
 #
 #   live-runners.sh install                        copy the runner code to the shared read-only location
 #   live-runners.sh start  --project-id ID [--project-id ID]... [--users "claude-ai01 codex-ai01"]
+#   live-runners.sh restart [--users "..."]       same agent identity, new process (after install)
 #   live-runners.sh stop   [--users "..."]         stops exactly the recorded runner pids
 #   live-runners.sh status [--users "..."]         one JSON line per account
 #
@@ -31,7 +32,18 @@ done
 for u in $users; do case " $ALL_USERS " in *" $u "*) ;; *) echo "not an agent account: $u" >&2; exit 64 ;; esac; done
 as() { local u="$1"; shift; sudo -n -u "$u" -H bash -lc "$*" < /dev/null; }
 # the recorded pid, only while it still is this account's runner (never a recycled pid)
-runner_pid() { as "$1" 'p=$(cat ~/.cc-runner/runner.pid 2>/dev/null) && [ -n "$p" ] && grep -qa "cc_runner.worker" /proc/$p/cmdline 2>/dev/null && echo $p' || true; }
+runner_pid() { as "$1" 'p=$(cat ~/.cc-runner/runner.pid 2>/dev/null) && [ -n "$p" ] && [ -r /proc/$p/cmdline ] && tr "\0" " " < /proc/$p/cmdline | grep -q "python3 -m cc_runner.worker " 2>/dev/null && echo $p' || true; }
+
+launch() {  # launch USER AGENT_ID
+  local u="$1" aid="$2" prov=claude pid; case "$u" in codex-*) prov=codex ;; esac
+  # `;` not `&&`: the background job must be the runner itself, so that $! is its pid and nothing else keeps our stdout open
+  as "$u" "cd ~/.cc-runner || exit 1; PYTHONPATH=$CODE nohup $PY -m cc_runner.worker --engine-url $CC_ENGINE_URL --agent-id $aid \
+           --token-file \$HOME/.cc-runner/token --provider-kind live --dialect $prov --raw-dir \$HOME/.cc-runner/raw \
+           >> runner.log 2>&1 < /dev/null & echo \$! > ~/.cc-runner/runner.pid"
+  sleep 1
+  pid="$(runner_pid "$u")"
+  echo "{\"user\":\"$u\",\"agent_id\":\"$aid\",\"runner\":\"$([ -n "$pid" ] && echo up || echo down)\",\"pid\":${pid:-null}}"
+}
 
 case "$action" in
   install)
@@ -55,12 +67,18 @@ case "$action" in
       sudo -n -u "$u" -H bash -lc 'umask 077; mkdir -p ~/.cc-runner/raw; cat > ~/.cc-runner/token' < "$tok"; rm -f "$tok"
       [ -z "$old" ] || bash "$CC_ROOT/scripts/engine-admin.sh" agent-state --agent-id "$old" --state disabled >/dev/null 2>&1 || true
       echo "$aid" > "$LDIR/$u.agent"
-      as "$u" "cd ~/.cc-runner && PYTHONPATH=$CODE nohup $PY -m cc_runner.worker --engine-url $CC_ENGINE_URL --agent-id $aid \
-               --token-file \$HOME/.cc-runner/token --provider-kind live --dialect $prov --raw-dir \$HOME/.cc-runner/raw \
-               >> runner.log 2>&1 & echo \$! > ~/.cc-runner/runner.pid"
-      sleep 1
+      launch "$u" "$aid"
+    done ;;
+  restart)   # same agent identity and token, new process (after `install` of newer runner code)
+    for u in $users; do
+      aid="$(cat "$LDIR/$u.agent" 2>/dev/null || true)"
+      [ -n "$aid" ] || { echo "{\"user\":\"$u\",\"runner\":\"never_started\"}"; continue; }
       pid="$(runner_pid "$u")"
-      echo "{\"user\":\"$u\",\"agent_id\":\"$aid\",\"runner\":\"$([ -n "$pid" ] && echo up || echo down)\",\"pid\":${pid:-null}}"
+      if [ -n "$pid" ]; then
+        as "$u" "kill $pid"
+        for _ in $(seq 1 60); do [ -z "$(runner_pid "$u")" ] && break; sleep 1; done
+      fi
+      launch "$u" "$aid"
     done ;;
   stop)
     for u in $users; do
@@ -74,5 +92,5 @@ case "$action" in
       printf '{"user":"%s","agent_id":"%s","runner":"%s","pid":%s,"last_log":%s}\n' "$u" "$aid" "$([ -n "$pid" ] && echo up || echo down)" \
         "${pid:-null}" "$(printf '%s' "$last" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')"
     done ;;
-  *) echo "usage: live-runners.sh install|start|stop|status" >&2; exit 64 ;;
+  *) echo "usage: live-runners.sh install|start|restart|stop|status" >&2; exit 64 ;;
 esac

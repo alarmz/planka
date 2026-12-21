@@ -64,11 +64,15 @@ def _answer(a: dict[str, Any]) -> str:
 _QUESTION_RULES = """\
 - If the specification is ambiguous in a way that changes what you would build, do not guess. Write ONE question to
   `.cc/question.json` and stop without changing any other file. A person answers it and you are started again with
-  the answer. The file is one JSON object:
-  {"kind": "single" | "multi" | "text", "prompt": "<the question>", "options": [{"key": "1", "label": "<choice>"}, ...],
-   "min_select": 1, "max_select": 1, "requires_owner": false}
-  `options` is [] for kind "text"; set min_select/max_select for kind "multi"; labels are at most 200 characters.
-  Ask only what blocks the work. At most 5 questions are allowed for one task.
+  the answer. The file is one JSON object with ONLY these keys, in one of three shapes:
+    choose one:    {"kind": "single", "prompt": "<question>", "options": [{"key": "1", "label": "<choice>"}, {"key": "2", "label": "<choice>"}]}
+    choose several: {"kind": "multi", "prompt": "<question>", "options": [...], "min_select": 1, "max_select": 2}
+    free text:     {"kind": "text", "prompt": "<question>"}
+  Exact rules (the file is refused otherwise and the attempt is lost): 2 to 8 options; option keys are the strings
+  "1", "2", "3", ... in order; an option has only `key` and `label`; a label is 1-200 characters and the prompt 1-1000;
+  no `options`, `min_select` or `max_select` on a text question; no other keys anywhere. You may add
+  "requires_owner": true when only the project owner can decide.
+  Prefer a choice question when the answers can be listed. Ask only what blocks the work; one task may ask 5 times.
 - Answers to your earlier questions are in `.cc/clarifications.json` (also shown above). Never edit that file."""
 
 _VERDICT_RULES = """\

@@ -361,10 +361,12 @@ class Attempt:
 
     def send_question(self, question: dict[str, Any]) -> bool:
         event = {**self.ctx(), "kind": "question", "data": question}
-        status, _ = self.call(f"/attempts/{self.id}/events", {"events": [event], "fencing_token": self.token}, retries_5xx=5)
+        status, resp = self.call(f"/attempts/{self.id}/events", {"events": [event], "fencing_token": self.token}, retries_5xx=5)
         if status == 202:
             self.seq += 1
             return True
+        why = normalize.redact(str(resp.get("message") or resp.get("code") or "")) if isinstance(resp, dict) else ""
+        log.warning("attempt %s: question refused HTTP %s %s", self.id, status, why[:300])  # the reason, never the question text
         return False
 
     def git_result(self, body: dict[str, Any], rc: int) -> None:

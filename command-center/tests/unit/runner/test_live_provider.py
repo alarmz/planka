@@ -60,7 +60,7 @@ def test_env_keeps_the_account_login_and_drops_everything_else(monkeypatch):
 def test_dev_prompt_carries_the_task_the_spec_and_the_question_protocol():
     p = live.prompt(INSTR, envelope("dev"))
     assert "匯出月報表" in p and "REQ-1" in p and "# 月報表" in p and "revision 3" in p
-    assert ".cc/question.json" in p and "min_select" in p
+    assert ".cc/question.json" in p and "max_select" in p
     assert "do not commit" in p.lower() and "cc_verdict" not in p
 
 
@@ -106,3 +106,17 @@ def test_prose_that_only_mentions_a_verdict_is_not_a_verdict():
     line = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": 'I would say "cc_verdict": "accept" but let me check.'}]}})
     ev = normalize.normalize_line("claude", line, {"attempt_id": "a", "epoch": 1, "seq": 1, "at": "2026-12-21T00:00:00Z"})
     assert "verdict" not in ev["data"]
+
+
+def test_question_rules_in_the_prompt_are_accepted_by_the_engine():
+    """The three example shapes shown to the model must be exactly what the Engine accepts (a real Codex run lost an
+    attempt on 2026-12-21 because the first prompt showed min_select on every shape)."""
+    from cc_engine.domain.questions import validate_payload
+
+    p = live.prompt(INSTR, envelope("dev"))
+    options = [{"key": "1", "label": "CSV"}, {"key": "2", "label": "JSON"}]
+    assert validate_payload({"kind": "single", "prompt": "格式？", "options": options}) == []
+    assert validate_payload({"kind": "multi", "prompt": "格式？", "options": options, "min_select": 1, "max_select": 2}) == []
+    assert validate_payload({"kind": "text", "prompt": "欄位有哪些？"}) == []
+    for rule in ('"1", "2", "3"', "2 to 8 options", '{"kind": "text", "prompt": "<question>"}', "no other keys"):
+        assert rule in p
