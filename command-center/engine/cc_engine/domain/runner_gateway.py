@@ -83,6 +83,35 @@ def source(conn: Conn, agent: dict[str, Any], attempt_id: Any, body: dict[str, A
     return gitflow.source(conn, att, t)
 
 
+def instructions(conn: Conn, agent: dict[str, Any], attempt_id: Any, body: dict[str, Any]) -> dict[str, Any]:
+    """Fenced read of what a live agent has to know (ADR-0027): the task, its approved specification, and for a dev
+    rework the findings of the last negative review/validation. Only the lease holder, only while the attempt is live."""
+    touch_agent(conn, agent["id"])
+    f = _fenced(conn, agent, attempt_id, body["epoch"], body["fencing_token"])
+    att = f["attempt"]
+    if att["state"] not in ("leased", "running"):
+        raise conflict("version_conflict", "attempt is not live", attempt_state=att["state"])
+    t = must(conn.execute("select * from engine.tasks where id = %s", [att["task_id"]]).fetchone())
+    project = must(conn.execute("select name from engine.projects where id = %s", [t["project_id"]]).fetchone())
+    spec = None
+    if t["spec_revision_id"]:
+        r = conn.execute("select revision, content_markdown from engine.spec_revisions where id = %s", [t["spec_revision_id"]]).fetchone()
+        if r:
+            spec = {"revision": r["revision"], "markdown": r["content_markdown"]}
+    rework = None
+    if att["stage_kind"] == "dev":  # the newest finished review/validation decides: only a negative one is work to redo
+        last = conn.execute("""select stage_kind, verdict, findings from engine.attempts where task_id = %s
+                               and stage_kind in ('review', 'validation') and verdict is not null
+                               order by seq desc limit 1""", [t["id"]]).fetchone()
+        if last and last["verdict"] in ("changes_requested", "fail"):
+            rework = {"stage_kind": last["stage_kind"], "verdict": last["verdict"], "findings": last["findings"] or []}
+    ci = gitlab_flow.ci_failure(conn, t["id"]) if att["stage_kind"] == "dev" else None
+    _extend(conn, f["lease"]["id"])
+    return {"ci_failure": ci, "task_id": str(t["id"]), "title": t["title"], "project": project["name"], "stage_kind": att["stage_kind"],
+            "capability": t["capability"], "requirement_ids": list(t["requirement_ids"] or []), "spec": spec, "rework": rework,
+            "clarifications": questions.clarifications(conn, t)}  # every stage: an answer is part of the requirement
+
+
 def _fenced(conn: Conn, agent: dict[str, Any], attempt_id: Any, epoch: int, token: str | None) -> dict[str, Any]:
     att = conn.execute("select * from engine.attempts where id = %s for update", [attempt_id]).fetchone()
     if not att or att["agent_id"] != agent["id"]:

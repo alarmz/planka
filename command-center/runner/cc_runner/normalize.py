@@ -113,13 +113,37 @@ def _finding(f: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+_PARAGRAPH_BRACE = re.compile(r"\n[ \t]*\n\{")
+
+
+def _json_object(text: str) -> dict[str, Any] | None:
+    """`text` as exactly one JSON object, else None."""
+    if not text.startswith("{"):
+        return None
+    try:
+        o = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    return o if isinstance(o, dict) else None
+
+
+_FENCED_JSON = re.compile(r"```(?:json)?[ \t]*\n(\{.*\})[ \t]*\n```\s*\Z", re.S)
+
+
 def _message(ctx: Ctx, text: str) -> dict[str, Any]:
     """An agent message; a review/validation stage verdict (ADR-0012 §5) is a JSON object {"cc_verdict", "findings"}."""
     data: dict[str, Any] = {"text": redact(text)}
-    try:
-        o = json.loads(text) if text.lstrip().startswith("{") else None
-    except (ValueError, RecursionError):
-        o = None
+    body = text.strip()
+    o = _json_object(body)
+    if o is None:  # a real model often explains first (ADR-0027): the verdict is then the fenced or bare LAST paragraph
+        fenced = _FENCED_JSON.search(body)
+        if fenced:  # only the LAST fence: an earlier fenced example must not be joined to it
+            o = _json_object(fenced.group(1).rsplit("```", 1)[-1].split("\n", 1)[-1].strip() if "```" in fenced.group(1) else fenced.group(1))
+        else:
+            for m in _PARAGRAPH_BRACE.finditer(body):  # the first paragraph start from which the rest is one JSON object
+                o = _json_object(body[m.end() - 1:])
+                if o is not None:
+                    break
     if isinstance(o, dict) and isinstance(o.get("cc_verdict"), str) and o["cc_verdict"] in VERDICTS:
         raw_findings = o.get("findings")
         findings: list[Any] = raw_findings if isinstance(raw_findings, list) else []

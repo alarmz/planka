@@ -14,7 +14,7 @@ from psycopg.types.json import Jsonb
 
 from cc_engine.adapters import git_gitlab, git_local
 from cc_engine.db.conn import Conn, must, tx
-from cc_engine.domain import fleet, repos, service
+from cc_engine.domain import ci_log, fleet, repos, service
 from cc_engine.domain.errors import conflict
 
 log = logging.getLogger("cc_engine.gitlab")
@@ -168,7 +168,11 @@ def record_pipeline(conn: Conn, task_id: Any, sha: str, ref: str, pipeline_id: i
         return False
     conn.execute("""insert into engine.ci_pipelines (task_id, candidate_sha, ref, pipeline_id, status, source, web_url) values (%s,%s,%s,%s,%s,%s,%s)
                     on conflict (task_id, candidate_sha) do update set ref = excluded.ref, pipeline_id = excluded.pipeline_id,
-                    status = excluded.status, source = excluded.source, web_url = excluded.web_url, updated_at = now()""",
+                    status = excluded.status, source = excluded.source, web_url = excluded.web_url, updated_at = now(),
+                    failure_job = case when engine.ci_pipelines.pipeline_id = excluded.pipeline_id then engine.ci_pipelines.failure_job end,
+                    failure_log = case when engine.ci_pipelines.pipeline_id = excluded.pipeline_id then engine.ci_pipelines.failure_log end,
+                    failure_log_tries = case when engine.ci_pipelines.pipeline_id = excluded.pipeline_id
+                                        then engine.ci_pipelines.failure_log_tries else 0 end""",
                  [task_id, sha, ref, pipeline_id, status, source, web_url])
     service.audit(conn, ACTOR, "ci.pipeline", f"task:{task_id}", f"{pipeline_id} {status} ({source})", None)
     if status in CI_FAILED:
@@ -228,6 +232,44 @@ def work(dsn: str, root: Path) -> None:
     sync_mirrors(dsn, root)
     run_ops(dsn, root)
     poll_ci(dsn)
+    collect_ci_logs(dsn)
+
+
+LOG_TRIES = 5
+
+
+def collect_ci_logs(dsn: str) -> None:
+    """ADR-0027 §7: keep the end of a failed pipeline's job log, so that the next dev attempt can be told why CI failed.
+    A few tries per pipeline; a GitLab that cannot be reached is asked again on the next round."""
+    with tx(dsn) as conn:
+        rows = conn.execute("""select c.task_id, c.candidate_sha, c.pipeline_id, t.project_id from engine.ci_pipelines c
+                               join engine.tasks t on t.id = c.task_id join engine.projects p on p.id = t.project_id
+                               where p.repo_binding = 'gitlab' and c.status = 'failed' and c.failure_log is null
+                               and c.failure_log_tries < %s and c.updated_at > now() - interval '2 days'
+                               order by c.updated_at desc limit 10""", [LOG_TRIES]).fetchall()
+        targets = {str(r["project_id"]): repos.target_of_project(conn, r["project_id"]) for r in rows}
+    for row in rows:
+        tg = targets.get(str(row["project_id"]))
+        job, log = None, None
+        try:
+            if tg is not None:
+                got = client_for(repos.config_for_row(tg)).failed_job_log(int(row["pipeline_id"]))
+                if got:
+                    job, log = got["job"][:200], ci_log.clean(got["trace"])
+        except (repos.SecretUnavailable, ValueError, git_gitlab.GitLabError):
+            pass
+        with tx(dsn) as conn:  # updated_at stays: it orders a task's pipelines
+            conn.execute("""update engine.ci_pipelines set failure_job = %s, failure_log = %s, failure_log_tries = failure_log_tries + 1
+                            where task_id = %s and candidate_sha = %s and pipeline_id = %s and failure_log is null""",
+                         [job, log or None, row["task_id"], row["candidate_sha"], row["pipeline_id"]])
+
+
+def ci_failure(conn: Conn, task_id: Any) -> dict[str, Any] | None:
+    """Why the task's newest pipeline failed, when it did and its log is known."""
+    c = conn.execute("select * from engine.ci_pipelines where task_id = %s order by updated_at desc limit 1", [task_id]).fetchone()
+    if not c or c["status"] != "failed" or not c["failure_log"]:
+        return None
+    return {"pipeline_id": c["pipeline_id"], "candidate_sha": c["candidate_sha"], "job": c["failure_job"] or "", "log": c["failure_log"]}
 
 
 def sync_mirrors(dsn: str, root: Path) -> None:

@@ -549,6 +549,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with tx(cfg.db_dsn) as conn:
             return runner_gateway.source(conn, _agent(conn, authorization), _uuid(attempt_id, "attempt"), b)
 
+    @app.post(f"{api}/attempts/{{attempt_id}}/instructions")
+    def attempt_instructions(attempt_id: str, body: Any = Body(...), authorization: str | None = Header(None)) -> JSON_T:
+        """ADR-0027: the task text for a live provider (title, approved specification, findings to fix)."""
+        b = _shape(body, {"epoch": int, "fencing_token": str})
+        with tx(cfg.db_dsn) as conn:
+            return runner_gateway.instructions(conn, _agent(conn, authorization), _uuid(attempt_id, "attempt"), b)
+
     @app.post(f"{api}/attempts/{{attempt_id}}/recovery-report")
     def attempt_recovery(attempt_id: str, request: Request, body: Any = Body(...), authorization: str | None = Header(None),
                          idempotency_key: str | None = Header(None)) -> JSON_T:

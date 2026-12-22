@@ -32,7 +32,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from cc_runner import normalize, workspace
+from cc_runner import live, normalize, workspace
 
 log = logging.getLogger("cc_runner")
 ENV_ALLOW = ("PATH", "LANG", "LC_ALL", "TZ")
@@ -126,6 +126,16 @@ class Gateway:
 
 def _reject_constant(value: str) -> None:
     raise ValueError(value)
+
+
+def _feed(proc: subprocess.Popen[str], text: str) -> None:
+    """Write the prompt to the provider's stdin and close it (in a thread: a large prompt must not block the reader)."""
+    try:
+        if proc.stdin is not None:
+            proc.stdin.write(text)
+            proc.stdin.close()
+    except (OSError, ValueError):  # the provider exited first: its exit status says what happened
+        pass
 
 
 class Attempt:
@@ -248,10 +258,26 @@ class Attempt:
             self._control(body)
 
     # ------------------------------------------------------------ provider
+    @property
+    def is_live(self) -> bool:
+        return getattr(self.a, "provider_kind", "fake") == "live"
+
     def provider_cmd(self) -> list[str]:
+        if self.is_live:
+            return live.command(self.a.dialect, self.stage)
         return [sys.executable, self.a.provider, "--scenario", self.a.scenario, "--dialect", self.a.dialect]
 
+    def live_prompt(self) -> str | None:
+        """The prompt of a live provider, built from the Engine's instructions; None when they cannot be had."""
+        st, instr = self.call(f"/attempts/{self.id}/instructions", {"epoch": self.epoch, "fencing_token": self.token})
+        if st != 200 or not isinstance(instr, dict):
+            log.warning("attempt %s: instructions refused HTTP %s", self.id, st)
+            return None
+        return live.prompt(instr, self.c["envelope"])
+
     def provider_env(self) -> dict[str, str]:
+        if self.is_live:
+            return live.env()  # the account's own CLI login; nothing else of the runner's environment
         env = {k: os.environ[k] for k in ENV_ALLOW if k in os.environ}
         env["HOME"] = str(self.raw.parent)  # no access to the runner's own HOME/credentials from the fixture
         if self.a.barrier:
@@ -335,10 +361,12 @@ class Attempt:
 
     def send_question(self, question: dict[str, Any]) -> bool:
         event = {**self.ctx(), "kind": "question", "data": question}
-        status, _ = self.call(f"/attempts/{self.id}/events", {"events": [event], "fencing_token": self.token}, retries_5xx=5)
+        status, resp = self.call(f"/attempts/{self.id}/events", {"events": [event], "fencing_token": self.token}, retries_5xx=5)
         if status == 202:
             self.seq += 1
             return True
+        why = normalize.redact(str(resp.get("message") or resp.get("code") or "")) if isinstance(resp, dict) else ""
+        log.warning("attempt %s: question refused HTTP %s %s", self.id, status, why[:300])  # the reason, never the question text
         return False
 
     def git_result(self, body: dict[str, Any], rc: int) -> None:
@@ -397,10 +425,24 @@ class Attempt:
                           {"epoch": self.epoch, "fencing_token": self.token, "exit_code": 1, "head_sha": None,
                            "tree_clear": True, "failure_class": "workspace_error"}, key=f"runner-finish-{self.id}")
                 return
-        proc = subprocess.Popen(self.provider_cmd(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,  # noqa: S603
+        text_in = None
+        if self.is_live:
+            text_in = self.live_prompt()
+            if text_in is None:
+                self.call(f"/attempts/{self.id}/finish",
+                          {"epoch": self.epoch, "fencing_token": self.token, "exit_code": 1, "head_sha": None,
+                           "tree_clear": True, "failure_class": "workspace_error"}, key=f"runner-finish-{self.id}")
+                return
+            log.info("attempt %s: live provider %s", self.id, live.describe(self.a.dialect, self.stage))
+        # a fake provider never reads stdin; a live one reads its prompt there and nothing else (a pipe left open
+        # would make `codex exec` wait forever, so it is always written and closed)
+        proc = subprocess.Popen(self.provider_cmd(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,  # noqa: S603
+                                stdin=subprocess.PIPE if text_in is not None else subprocess.DEVNULL,
                                 text=True, env=self.provider_env(), start_new_session=True, cwd=str(cwd))
         self.proc = proc
         CURRENT[:] = [proc]
+        if text_in is not None:
+            threading.Thread(target=_feed, args=(proc, text_in), daemon=True).start()
         try:
             with self.raw.open("a", encoding="utf-8") as rawf:
                 for line in proc.stdout or ():
@@ -491,7 +533,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--engine-url", required=True)
     ap.add_argument("--agent-id", required=True)
     ap.add_argument("--token-file", required=True)
-    ap.add_argument("--provider", required=True, help="provider CLI path (S1/S2: tests/fixtures/fake_provider/fake_cli.py)")
+    ap.add_argument("--provider-kind", default="fake", choices=("fake", "live"),
+                    help="live = the real claude/codex CLI of this Unix account (ADR-0027)")
+    ap.add_argument("--provider", help="fake provider CLI path (tests/fixtures/fake_provider/fake_cli.py); not used with live")
     ap.add_argument("--scenario", default="success")
     ap.add_argument("--dialect", default="claude", choices=("claude", "codex"))
     ap.add_argument("--barrier")
@@ -501,6 +545,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--raw-dir", required=True)
     ap.add_argument("--poll-s", type=float, default=1.0)
     a = ap.parse_args(argv)
+    if a.provider_kind == "fake" and not a.provider:
+        ap.error("--provider is required with --provider-kind fake")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     token = Path(a.token_file).read_text().strip()
     gw = Gateway(a.engine_url, token)
@@ -512,7 +558,8 @@ def main(argv: list[str] | None = None) -> int:
             threading.Thread(target=stop_group, args=(p, a.grace_s), daemon=True).start()
 
     signal.signal(signal.SIGTERM, on_term)
-    log.info("runner for agent %s started (provider dialect %s, scenario %s)", a.agent_id, a.dialect, a.scenario)
+    log.info("runner for agent %s started (%s provider, dialect %s, scenario %s)", a.agent_id, a.provider_kind, a.dialect,
+             a.scenario if a.provider_kind == "fake" else "-")
     while not stopping.is_set():
         try:
             st, body = gw.post("/runner/claim", {"agent_id": a.agent_id})
