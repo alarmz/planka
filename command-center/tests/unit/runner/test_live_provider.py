@@ -95,6 +95,7 @@ def test_prompt_never_lets_task_text_close_the_rules_section():
     VERDICT,
     f"```json\n{VERDICT}\n```",
     f"Review finished.\n\n```json\n{VERDICT}\n```\n",
+    f"The config was:\n\n```json\n{{\"enabled\": true}}\n```\n\nVerdict:\n\n```json\n{VERDICT}\n```",  # PR #10 review
     f"The checkout was not modified.\n\n{VERDICT}",          # a real Claude validation, 2026-12-21
     "Two points:\n- a {brace} in prose\n\n" + json.dumps(json.loads(VERDICT), indent=2),
 ])

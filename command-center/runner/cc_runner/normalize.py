@@ -137,8 +137,8 @@ def _message(ctx: Ctx, text: str) -> dict[str, Any]:
     o = _json_object(body)
     if o is None:  # a real model often explains first (ADR-0027): the verdict is then the fenced or bare LAST paragraph
         fenced = _FENCED_JSON.search(body)
-        if fenced:
-            o = _json_object(fenced.group(1))
+        if fenced:  # only the LAST fence: an earlier fenced example must not be joined to it
+            o = _json_object(fenced.group(1).rsplit("```", 1)[-1].split("\n", 1)[-1].strip() if "```" in fenced.group(1) else fenced.group(1))
         else:
             for m in _PARAGRAPH_BRACE.finditer(body):  # the first paragraph start from which the rest is one JSON object
                 o = _json_object(body[m.end() - 1:])
