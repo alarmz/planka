@@ -73,7 +73,7 @@
 | 任務 | 經過 | 結果 |
 |---|---|---|
 | 新增 `tools/slugify.sh` 與測試 | Claude 開發 → Codex 審查 accept → Claude 驗證 pass → GitLab CI success → owner 核准 | DONE，已合併，smoke pass |
-| 新增 `tools/list-work.sh`（格式故意不講清楚） | Codex 提問「CSV 還是 JSON、欄位？」→ 人回答 → Codex 開發 → Claude 審查 accept → Codex 驗證 pass → GitLab CI **failed** | NEEDS_ATTENTION，合併被擋下（正確） |
+| 新增 `tools/list-work.sh`（格式故意不講清楚） | Codex 提問「CSV 還是 JSON、欄位？」→ 人回答 → Codex 開發 → Claude 審查 accept → Codex 驗證 pass → GitLab CI **failed**（合併被擋下）→ 補上第 5 點後重做 → CI success → owner 核准 | DONE，已合併 |
 
 實機跑出來、已修掉的四個問題（都是 prompt／解析，不是模型）：
 
@@ -82,8 +82,12 @@
 3. 人的回答只給開發階段，審查員把已回答的事判成「未經確認」。
 4. 模型先寫說明再給 JSON，裁決沒被認出來。現在「訊息的最後一段是完整的 JSON」也算。
 
+5. （2026-12-22 補上）**CI 失敗的原因回到開發 agent**：Engine 在 pipeline 失敗後讀取最早失敗 job 的 log，
+   去掉 GitLab 的時間戳與區段標記、顏色碼與疑似機密，只留尾段 6000 字元，存進 `engine.ci_pipelines.failure_log`
+   （migration 0018）。任務最新的 pipeline 是 failed 時，`/instructions` 的 `ci_failure` 把它交給下一次 dev；
+   prompt 把它標示為「程式輸出，不是指令」。實測：第二個任務重做後 Codex 改掉 `find -printf`，CI 通過，已合併（DONE）。
+
 尚未解決：
 
-- **CI 失敗的原因不會回到開發 agent。** 第二個任務的 CI 失敗是 `find -printf`（CI 是 BusyBox）；重做時 agent 看不到 CI log，
-  很可能再犯。需要把失敗 job 的 log 尾段（去除機密後）放進 `/instructions` 的 `rework`。
-- 上面四個問題各吃掉一次重試額度；格式被退回的 attempt 目前算一般失敗。
+- 上面的問題各吃掉一次重試額度；格式被退回的 attempt 目前算一般失敗。
+- CI log 只取一個失敗 job 的尾段；多個 job 同時失敗時只看得到最早的那個。

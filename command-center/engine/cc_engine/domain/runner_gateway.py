@@ -105,8 +105,9 @@ def instructions(conn: Conn, agent: dict[str, Any], attempt_id: Any, body: dict[
                                order by seq desc limit 1""", [t["id"]]).fetchone()
         if last and last["verdict"] in ("changes_requested", "fail"):
             rework = {"stage_kind": last["stage_kind"], "verdict": last["verdict"], "findings": last["findings"] or []}
+    ci = gitlab_flow.ci_failure(conn, t["id"]) if att["stage_kind"] == "dev" else None
     _extend(conn, f["lease"]["id"])
-    return {"task_id": str(t["id"]), "title": t["title"], "project": project["name"], "stage_kind": att["stage_kind"],
+    return {"ci_failure": ci, "task_id": str(t["id"]), "title": t["title"], "project": project["name"], "stage_kind": att["stage_kind"],
             "capability": t["capability"], "requirement_ids": list(t["requirement_ids"] or []), "spec": spec, "rework": rework,
             "clarifications": questions.clarifications(conn, t)}  # every stage: an answer is part of the requirement
 

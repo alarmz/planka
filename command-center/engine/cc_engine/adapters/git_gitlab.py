@@ -103,6 +103,9 @@ def _is_tls(exc: BaseException) -> bool:
     return False
 
 
+TRACE_TAIL = 200_000  # characters of a job trace worth reading: the failure is at its end
+
+
 class GitLabClient:
     def __init__(self, cfg: GitLabConfig, transport: httpx.BaseTransport | None = None, timeout: float = 15.0) -> None:
         self.cfg = cfg
@@ -115,7 +118,7 @@ class GitLabClient:
     def _p(self, suffix: str) -> str:
         return f"/projects/{self.cfg.project_id}{suffix}"
 
-    def request(self, method: str, path: str, *, allow_404: bool = False, **kw: Any) -> Any:
+    def request(self, method: str, path: str, *, allow_404: bool = False, text: bool = False, **kw: Any) -> Any:
         try:
             r = self._http.request(method, path, **kw)
         except httpx.TimeoutException as e:
@@ -129,6 +132,8 @@ class GitLabClient:
         if r.status_code >= 400:
             msg = r.text[:300].replace(self.cfg.token, "***")
             raise GitLabError(f"GitLab {method} {r.status_code}: {msg}", r.status_code)
+        if text:
+            return r.text
         return r.json() if r.content else None
 
     # -- branches / MRs -------------------------------------------------------------------------------------------
@@ -189,6 +194,17 @@ class GitLabClient:
     def pipeline(self, pipeline_id: int) -> dict[str, Any] | None:
         out = self.request("GET", self._p(f"/pipelines/{int(pipeline_id)}"), allow_404=True)
         return dict(out) if out else None
+
+    def failed_job_log(self, pipeline_id: int) -> dict[str, str] | None:
+        """{job, trace} of the earliest failed job of a pipeline (the raw trace: the caller cleans it); None when there is none."""
+        jobs = self.request("GET", self._p(f"/pipelines/{int(pipeline_id)}/jobs"), params={"scope[]": "failed", "per_page": 100}) or []
+        failed = sorted((j for j in jobs if isinstance(j, dict) and j.get("status") == "failed"), key=lambda j: int(j["id"]))
+        if not failed:
+            return None
+        trace = self.request("GET", self._p(f"/jobs/{int(failed[0]['id'])}/trace"), allow_404=True, text=True)
+        if not trace:
+            return None
+        return {"job": str(failed[0].get("name") or ""), "trace": str(trace)[-TRACE_TAIL:]}
 
     def commit(self, sha: str) -> dict[str, Any] | None:
         out = self.request("GET", self._p(f"/repository/commits/{sha}"), allow_404=True)

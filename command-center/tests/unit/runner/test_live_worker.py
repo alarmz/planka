@@ -37,7 +37,7 @@ class Gateway:
         self.calls.append((path, body))
         if path.endswith("/instructions"):
             return self.instructions_status, {"task_id": "t-1", "title": "匯出月報表", "project": "報表", "requirement_ids": [],
-                                              "spec": None, "rework": None, "clarifications": []}
+                                              "spec": None, "rework": None, "clarifications": [], "ci_failure": None}
         if path.endswith("/events"):
             return 202, {}
         return 200, {"attempt_state": "succeeded"}

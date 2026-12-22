@@ -159,3 +159,14 @@ def test_severities_in_the_prompt_are_the_ones_the_engine_accepts():
         body = {"candidate_sha": SHA, "verdict": "changes_requested", "evidence_refs": [],
                 "findings": [{"severity": severity, "title": "t", "path": "a.sh", "line": 3, "reason": "r", "test_gap": False}]}
         assert review_schema_errors(body) == []
+
+
+def test_dev_prompt_shows_why_the_last_pipeline_failed():
+    """2026-12-21: a candidate failed CI on `find -printf` (BusyBox); the next dev attempt has to see that."""
+    ci = {"pipeline_id": 485, "candidate_sha": SHA, "job": "test", "log": "find: unrecognized: -printf\nFAIL tests/list-work.sh"}
+    p = live.prompt({**INSTR, "ci_failure": ci}, envelope("dev"))
+    assert "find: unrecognized: -printf" in p and "pipeline 485" in p and "job `test`" in p
+    assert p.index("find: unrecognized") < p.rindex("# Rules")
+    assert "CI" in p[p.rindex("# Rules"):], "the rules tell the agent the CI environment decides"
+    assert "find: unrecognized" not in live.prompt({**INSTR, "ci_failure": ci}, envelope("review"))
+    assert "CI pipeline failed" not in live.prompt(INSTR, envelope("dev"))
