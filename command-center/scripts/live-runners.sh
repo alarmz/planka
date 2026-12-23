@@ -7,6 +7,9 @@
 #   live-runners.sh restart [--users "..."]       same agent identity, new process (after install)
 #   live-runners.sh stop   [--users "..."]         stops exactly the recorded runner pids
 #   live-runners.sh status [--users "..."]         one JSON line per account
+#   live-runners.sh boot                           what runs after a reboot: start the stack's containers, wait for the
+#                                                  Engine, restart the runners (same identities)
+#   live-runners.sh install-boot | remove-boot | boot-status    the @reboot line in this user's crontab
 #
 # Each start registers a fresh agent identity (dev + review + validation) for the given projects and disables the
 # account's previous one. The runner token is written into the account's own HOME (0600) and never printed.
@@ -19,6 +22,7 @@ ALL_USERS="claude-ai01 claude-ai02 claude-mis claude-alarmchang codex-ai01 codex
 SHARED="${CC_LIVE_SHARED:-/home/cc-dev-shared}"
 CODE="$SHARED/cc-runner"
 PY="${CC_LIVE_PYTHON:-$(ls "$SHARED"/python/*/bin/python3 2>/dev/null | head -1)}"
+BOOT_MARK="# cc-live-runners-boot"
 LDIR="$STATE_DIR/live"; mkdir -p "$LDIR"; chmod 700 "$LDIR"
 action="${1:-}"; shift || true
 users="$ALL_USERS"; projects=()
@@ -92,5 +96,25 @@ case "$action" in
       printf '{"user":"%s","agent_id":"%s","runner":"%s","pid":%s,"last_log":%s}\n' "$u" "$aid" "$([ -n "$pid" ] && echo up || echo down)" \
         "${pid:-null}" "$(printf '%s' "$last" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')"
     done ;;
-  *) echo "usage: live-runners.sh install|start|restart|stop|status" >&2; exit 64 ;;
+  boot)   # after a reboot: the test stack's own containers first, then the runners with their recorded identities
+    echo "$(date -Is) boot: start"
+    for _ in $(seq 1 60); do docker info >/dev/null 2>&1 && break; sleep 5; done
+    docker info >/dev/null 2>&1 || { echo "$(date -Is) boot: docker is not up; giving up"; exit 1; }
+    # the sandbox GitLab of this host, when there is one (ADR-0018): started, never created
+    for c in $(docker ps -a --format '{{.Names}}' | grep -E '^ccs4-(gitlab|runner)-[0-9]+$' || true); do docker start "$c" >/dev/null || true; done
+    dc start >/dev/null 2>&1 || echo "$(date -Is) boot: compose start reported an error"
+    up=""; for _ in $(seq 1 120); do curl -fsS -o /dev/null "$CC_ENGINE_URL/healthz" 2>/dev/null && { up=1; break; }; sleep 5; done
+    [ -n "$up" ] || { echo "$(date -Is) boot: Engine not healthy after 10 minutes; runners not started"; exit 1; }
+    "$0" restart --users "$users"
+    echo "$(date -Is) boot: done" ;;
+  install-boot)   # one marked @reboot line in this user's crontab; nothing else in it is touched
+    line="@reboot PATH=/usr/local/bin:/usr/bin:/bin CC_STAGE=$CC_STAGE $CC_ROOT/scripts/live-runners.sh boot >> $LDIR/boot.log 2>&1 $BOOT_MARK"
+    { crontab -l 2>/dev/null | grep -vF "$BOOT_MARK" || true; echo "$line"; } | crontab -
+    echo "{\"boot\":\"installed\",\"log\":\"$LDIR/boot.log\"}" ;;
+  remove-boot)
+    { crontab -l 2>/dev/null | grep -vF "$BOOT_MARK" || true; } | crontab -
+    echo '{"boot":"removed"}' ;;
+  boot-status)
+    if crontab -l 2>/dev/null | grep -qF "$BOOT_MARK"; then echo '{"boot":"installed"}'; else echo '{"boot":"not_installed"}'; fi ;;
+  *) echo "usage: live-runners.sh install|start|restart|stop|status|boot|install-boot|remove-boot|boot-status" >&2; exit 64 ;;
 esac

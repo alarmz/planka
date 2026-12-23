@@ -156,3 +156,15 @@ def test_a_run_whose_case_was_flaky_within_the_run_makes_the_case_flaky():
     from cc_engine.evidence import policy
     t = datetime(2027, 1, 1, tzinfo=UTC)
     assert policy.flaky_state([{"status": "FLAKY", "candidate_sha": "c", "env_digest": "e", "at": t}]) == "FLAKY"
+
+
+def test_a_new_run_counts_each_blob_once_and_only_blobs_the_project_lacks():
+    """E5-009 failed once on 2026-12-22 (first import after an empty DB): a run whose 109 artifacts held 5.2 MB but only
+    0.57 MB of distinct content was counted at 5.2 MB, so 85% of the quota was reported as critical, not warning."""
+    from cc_engine.domain import testcenter
+
+    arts = [{"sha256": "a" * 64, "bytes": 100}, {"sha256": "a" * 64, "bytes": 100}, {"sha256": "b" * 64, "bytes": 30},
+            {"sha256": "c" * 64, "bytes": 7}]
+    assert testcenter.new_bytes(arts, set()) == 137, "the same content twice is stored once"
+    assert testcenter.new_bytes(arts, {"b" * 64}) == 107, "content the project already stores costs nothing"
+    assert testcenter.new_bytes([], {"a" * 64}) == 0
