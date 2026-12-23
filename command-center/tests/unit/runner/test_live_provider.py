@@ -171,3 +171,44 @@ def test_dev_prompt_shows_why_the_last_pipeline_failed():
     assert "CI" in p[p.rindex("# Rules"):], "the rules tell the agent the CI environment decides"
     assert "find: unrecognized" not in live.prompt({**INSTR, "ci_failure": ci}, envelope("review"))
     assert "CI pipeline failed" not in live.prompt(INSTR, envelope("dev"))
+
+
+# ---- one repair turn for an answer in the wrong form (ADR-0027 §8) ----
+def _verdict(**over):
+    return {"verdict": "accept", "candidate_sha": SHA, "findings": [], **over}
+
+
+def test_verdict_problem_names_what_the_engine_would_refuse():
+    finding = {"severity": "major", "title": "t", "path": "a.sh", "line": 3, "reason": "r", "test_gap": False}
+    assert live.verdict_problem("review", _verdict(), SHA) is None
+    assert live.verdict_problem("review", _verdict(verdict="changes_requested", findings=[finding]), SHA) is None
+    assert live.verdict_problem("validation", _verdict(verdict="pass"), SHA) is None
+    assert "no verdict" in live.verdict_problem("review", None, SHA)
+    assert "pass" in live.verdict_problem("review", _verdict(verdict="pass"), SHA), "a validation word in a review"
+    assert SHA in live.verdict_problem("review", _verdict(candidate_sha="b" * 40), SHA)
+    assert "at least one finding" in live.verdict_problem("validation", _verdict(verdict="fail"), SHA)
+    for bad, word in (({"severity": "blocker"}, "severity"), ({"line": 0}, "line"), ({"path": "../x"}, "path"), ({"reason": " "}, "reason")):
+        why = live.verdict_problem("review", _verdict(verdict="changes_requested", findings=[{**finding, **bad}]), SHA)
+        assert why and word in why
+    missing = {k: v for k, v in finding.items() if k != "test_gap"}
+    assert "test_gap" in live.verdict_problem("review", _verdict(verdict="changes_requested", findings=[missing]), SHA)
+
+
+def test_verdict_problem_agrees_with_the_engine_schema():
+    from cc_engine.domain.gitlab_flow import review_schema_errors
+
+    for f in ({"severity": "info", "title": "t", "path": "a", "line": None, "reason": "r", "test_gap": True},
+              {"severity": "blocker", "title": "t", "path": "a", "line": 1, "reason": "r", "test_gap": True},
+              {"severity": "minor", "title": "t", "path": "/abs", "line": 1, "reason": "r", "test_gap": True},
+              {"severity": "minor", "title": "t", "path": "a", "line": True, "reason": "r", "test_gap": True}):
+        body = {"candidate_sha": SHA, "verdict": "changes_requested", "findings": [f], "evidence_refs": []}
+        ours = live.verdict_problem("review", {"verdict": "changes_requested", "candidate_sha": SHA, "findings": [f]}, SHA)
+        assert (ours is None) == (review_schema_errors(body) == []), f
+
+
+def test_repair_prompt_says_what_was_wrong_and_asks_only_for_the_form():
+    p = live.repair_prompt("review", "ORIGINAL PROMPT", "finding 1: severity must be one of critical, major, minor, info", "my old answer")
+    assert p.startswith("ORIGINAL PROMPT") and "severity must be one of" in p and "my old answer" in p
+    assert "only the JSON object" in p and "Do not repeat the review" in p
+    q = live.repair_prompt("dev", "ORIGINAL PROMPT", "option 1 must have key 1 as a string", "")
+    assert ".cc/question.json" in q and "option 1 must have key 1" in q and "change no other file" in q

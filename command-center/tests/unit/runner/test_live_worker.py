@@ -82,3 +82,93 @@ def test_no_instructions_means_no_provider_and_a_recorded_failure(tmp_path, monk
     gw = Gateway(instructions_status=422)  # 409 is "lease lost" and takes the recovery path instead
     assert run(tmp_path, monkeypatch, "claude", gw) is None, "nothing is started without the task text"
     assert gw.finish()["failure_class"] == "workspace_error"
+
+
+# ---- one repair turn (ADR-0027 §8): the answer was right, its form was not ----
+REPAIR_STUB = """#!/usr/bin/env python3
+import json, os, sys
+count_file = os.environ["HOME"] + "/calls"
+n = int(open(count_file).read()) + 1 if os.path.exists(count_file) else 1
+open(count_file, "w").write(str(n))
+prompt = sys.stdin.read()
+open(os.environ["HOME"] + f"/prompt-{n}.txt", "w").write(prompt)
+texts = %(texts)s
+text = texts[min(n, len(texts)) - 1]
+questions = %(questions)s
+if questions:
+    os.makedirs(".cc", exist_ok=True)
+    open(".cc/question.json", "w").write(json.dumps(questions[min(n, len(questions)) - 1]))
+print(json.dumps({"type": "system", "subtype": "init", "session_id": "s"}), flush=True)
+print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}), flush=True)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False}), flush=True)
+"""
+SHA = "c" * 40
+GOOD = json.dumps({"cc_verdict": "accept", "candidate_sha": SHA, "findings": [], "evidence_refs": []})
+BAD = json.dumps({"cc_verdict": "changes_requested", "candidate_sha": SHA, "evidence_refs": [],
+                  "findings": [{"severity": "blocker", "title": "t", "path": "a.sh", "line": 1, "reason": "r", "test_gap": False}]})
+
+
+class RepairGateway(Gateway):
+    """Refuses the first question event the way the Engine does (HTTP 422 with the reason)."""
+
+    def __init__(self, refuse_questions: int = 0) -> None:
+        super().__init__()
+        self.refuse_questions = refuse_questions
+
+    def post(self, path, body, key=None):
+        if path.endswith("/events") and body["events"][0]["kind"] == "question" and self.refuse_questions > 0:
+            self.refuse_questions -= 1
+            self.calls.append((path, body))
+            return 422, {"code": "validation_error", "message": "option 1 must have key 1 as a string"}
+        return super().post(path, body, key)
+
+
+def run_repair(tmp: Path, monkeypatch, stage: str, texts, gw, questions=()) -> tuple[int, Path]:
+    home, bindir = tmp / "home", tmp / "bin"
+    home.mkdir()
+    bindir.mkdir()
+    exe = bindir / "claude"
+    exe.write_text(REPAIR_STUB % {"texts": repr(list(texts)), "questions": repr(list(questions))})
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+    claim = {"attempt_id": "a-1", "epoch": 1, "fencing_token": "t",
+             "envelope": {"task_id": "t-1", "stage_kind": stage, "candidate_sha": SHA, "deadlines": {"heartbeat_s": 5, "lease_s": 60}}}
+    args = argparse.Namespace(provider=None, provider_kind="live", scenario="success", dialect="claude", grace_s=1.0,
+                              raw_dir=str(tmp / "raw"), barrier=None, fake_trace=None, fake_env=None)
+    w.Attempt(gw, claim, args).run()
+    return int((home / "calls").read_text()), home
+
+
+def test_a_verdict_in_the_wrong_form_gets_one_repair_turn(tmp_path, monkeypatch):
+    gw = Gateway()
+    calls, home = run_repair(tmp_path, monkeypatch, "review", [BAD, GOOD], gw)
+    assert calls == 2
+    second = (home / "prompt-2.txt").read_text()
+    assert "severity" in second and "blocker" in second, "the repair prompt names the problem and shows the old answer"
+    fin = gw.finish()
+    assert fin["verdict"] == "accept" and fin["exit_code"] == 0
+    kinds = [e["kind"] for p, b in gw.calls if p.endswith("/events") for e in b["events"]]
+    assert kinds.count("finished") == 1 and kinds[-1] == "finished", "one attempt, one finished event"
+
+
+def test_a_good_verdict_is_never_asked_again(tmp_path, monkeypatch):
+    gw = Gateway()
+    calls, _ = run_repair(tmp_path, monkeypatch, "review", [GOOD, BAD], gw)
+    assert calls == 1 and gw.finish()["verdict"] == "accept"
+
+
+def test_only_one_repair_turn_then_the_engine_decides(tmp_path, monkeypatch):
+    gw = Gateway()
+    calls, _ = run_repair(tmp_path, monkeypatch, "review", ["no json at all", "still no json"], gw)
+    assert calls == 2 and "verdict" not in gw.finish()
+
+
+def test_a_refused_question_gets_one_repair_turn(tmp_path, monkeypatch):
+    bad = {"kind": "single", "prompt": "格式？", "options": [{"key": "a", "label": "CSV"}, {"key": "b", "label": "JSON"}]}
+    good = {"kind": "single", "prompt": "格式？", "options": [{"key": "1", "label": "CSV"}, {"key": "2", "label": "JSON"}]}
+    gw = RepairGateway(refuse_questions=1)
+    calls, home = run_repair(tmp_path, monkeypatch, "dev", ["asked", "asked again"], gw, questions=[bad, good])
+    assert calls == 2 and "option 1 must have key 1" in (home / "prompt-2.txt").read_text()
+    fin = gw.finish()
+    assert fin.get("outcome") == "needs_input" and "failure_class" not in fin

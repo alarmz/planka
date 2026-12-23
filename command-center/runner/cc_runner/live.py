@@ -160,3 +160,54 @@ def prompt(instr: dict[str, Any], envelope: dict[str, Any]) -> str:
 def describe(dialect: str, stage: str) -> str:
     """One line for the runner log (no prompt text)."""
     return json.dumps({"provider": dialect, "stage": stage, "argv": command(dialect, stage)[:3]})
+
+
+# ---- one repair turn (ADR-0027 §8) --------------------------------------------------------------------------------------
+SEVERITIES = ("critical", "major", "minor", "info")
+_VERDICTS = {"review": ("accept", "changes_requested"), "validation": ("pass", "fail")}
+
+
+def _unsafe_path(path: object) -> bool:
+    return (not isinstance(path, str) or not 1 <= len(path) <= 300 or path.startswith("/") or "\x00" in path
+            or ".." in path.split("/"))
+
+
+def verdict_problem(stage: str, verdict: dict[str, Any] | None, candidate_sha: str | None) -> str | None:
+    """Why the Engine would refuse this stage verdict, in words a model can act on; None when its form is fine.
+    The Engine stays the judge: this only decides whether the provider gets one turn to restate its answer."""
+    good, bad = _VERDICTS[stage]
+    if not verdict:
+        return "no verdict was found: the last message was not one JSON object with `cc_verdict`"
+    if verdict.get("verdict") not in (good, bad):
+        return f'`cc_verdict` is "{verdict.get("verdict")}"; a {stage} answers "{good}" or "{bad}"'
+    if candidate_sha and verdict.get("candidate_sha") != candidate_sha:
+        return f"`candidate_sha` must be exactly {candidate_sha}, the commit of this checkout"
+    findings = verdict.get("findings") or []
+    if verdict["verdict"] == bad and not findings:
+        return f'"{bad}" needs at least one finding'
+    for i, f in enumerate(findings, 1):
+        if f.get("severity") not in SEVERITIES:
+            return f"finding {i}: severity must be one of {', '.join(SEVERITIES)}"
+        if _unsafe_path(f.get("path")):
+            return f"finding {i}: path must be a file path inside the repository (relative, no `..`)"
+        line = f.get("line", "missing")
+        if not (line is None or (isinstance(line, int) and not isinstance(line, bool) and line >= 1)):
+            return f"finding {i}: line must be a line number from 1 or null"
+        if not isinstance(f.get("reason"), str) or not f["reason"].strip():
+            return f"finding {i}: reason must be a non-empty string"
+        if not isinstance(f.get("test_gap"), bool):
+            return f"finding {i}: test_gap must be true or false"
+    return None
+
+
+def repair_prompt(stage: str, original: str, problem: str, last_message: str) -> str:
+    """The original prompt plus what was wrong with the form of the answer. Asked once per attempt."""
+    out = [original.rstrip("\n"), "", "# Your previous answer was not accepted", f"Reason: {redact(problem)[:500]}"]
+    if stage == "dev":
+        out += ["- Write `.cc/question.json` again in exactly the form the rules above describe, and change no other file.",
+                "- If you no longer need to ask, do the task instead and do not write the file."]
+    else:
+        out += ["Your previous last message was:", "", *["    " + line for line in redact(last_message)[:4000].splitlines()], "",
+                "- Do not repeat the review or validation work: your judgement stands, only its form is wrong.",
+                "- Reply with only the JSON object in the exact form the rules above describe, and nothing else."]
+    return "\n".join(out) + "\n"
