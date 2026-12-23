@@ -195,16 +195,17 @@ class GitLabClient:
         out = self.request("GET", self._p(f"/pipelines/{int(pipeline_id)}"), allow_404=True)
         return dict(out) if out else None
 
-    def failed_job_log(self, pipeline_id: int) -> dict[str, str] | None:
-        """{job, trace} of the earliest failed job of a pipeline (the raw trace: the caller cleans it); None when there is none."""
+    def failed_job_logs(self, pipeline_id: int, limit: int = 3) -> list[dict[str, str]]:
+        """[{job, trace}] of a pipeline's failed jobs that have a trace, oldest first, at most `limit` jobs asked
+        (the raw trace: the caller cleans it)."""
         jobs = self.request("GET", self._p(f"/pipelines/{int(pipeline_id)}/jobs"), params={"scope[]": "failed", "per_page": 100}) or []
         failed = sorted((j for j in jobs if isinstance(j, dict) and j.get("status") == "failed"), key=lambda j: int(j["id"]))
-        if not failed:
-            return None
-        trace = self.request("GET", self._p(f"/jobs/{int(failed[0]['id'])}/trace"), allow_404=True, text=True)
-        if not trace:
-            return None
-        return {"job": str(failed[0].get("name") or ""), "trace": str(trace)[-TRACE_TAIL:]}
+        out: list[dict[str, str]] = []
+        for j in failed[:limit]:
+            trace = self.request("GET", self._p(f"/jobs/{int(j['id'])}/trace"), allow_404=True, text=True)
+            if trace:
+                out.append({"job": str(j.get("name") or ""), "trace": str(trace)[-TRACE_TAIL:]})
+        return out
 
     def commit(self, sha: str) -> dict[str, Any] | None:
         out = self.request("GET", self._p(f"/repository/commits/{sha}"), allow_404=True)
