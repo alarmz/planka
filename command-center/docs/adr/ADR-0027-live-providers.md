@@ -87,7 +87,23 @@
    （migration 0018）。任務最新的 pipeline 是 failed 時，`/instructions` 的 `ci_failure` 把它交給下一次 dev；
    prompt 把它標示為「程式輸出，不是指令」。實測：第二個任務重做後 Codex 改掉 `find -printf`，CI 通過，已合併（DONE）。
 
+## 2026-12-23 補上的四項
+
+6. **格式修復（同一次 attempt 內重寫一次）**：live 模式下，AI 的答案內容沒問題但格式會被 Engine 退回時
+   （提問檔被拒、裁決不是規定的 JSON、嚴重度／路徑／行號等欄位不合規、`candidate_sha` 不符），runner 把原因告訴它，
+   在同一個 workspace 再呼叫一次 CLI 請它只重寫格式。每個 attempt 最多一次；之後照常送給 Engine，由 Engine 裁決。
+   不新增 failure class、不動重試額度的規則（那是凍結契約的一部分），所以也不需要 Engine 改動。
+7. **CI 失敗原因涵蓋所有失敗的 job**：最多 3 個、由舊到新，各自有標題並平分 6000 字元。
+8. **重開機後自動啟動**：`live-runners.sh install-boot` 在管理帳號的 crontab 加一行有標記的 `@reboot`
+   （`remove-boot` 移除、`boot-status` 查詢）。`boot` 動作：等 docker → 啟動測試環境既有的容器（含 sandbox GitLab）→
+   等 Engine 健康（最多 10 分鐘）→ 以原本的 agent 身分重啟 runner。紀錄在 `.state/live/boot.log`。
+   已在模擬 cron 的環境（無 TTY、最小環境變數）實測；沒有真的重開機測過。
+9. **E5-009 那次 FAIL 的根因**：證據容量檢查對「尚未匯入過的執行」是把所有檔案大小直接加總，對已匯入的則是每個內容只算一次。
+   一次執行有大量內容相同的檔案（實例：109 個檔加總 5.2 MB，不重複的只有 0.57 MB），所以第一次匯入時 85% 被算成遠超過 95%，
+   發出 critical 而不是 warning。平常執行都已匯入過；那次剛清過資料庫才遇到。現在兩條路用同一個算法
+   （每個內容算一次，專案已有的不再算）。
+
 尚未解決：
 
-- 上面的問題各吃掉一次重試額度；格式被退回的 attempt 目前算一般失敗。
-- CI log 只取一個失敗 job 的尾段；多個 job 同時失敗時只看得到最早的那個。
+- 格式修復只有一次；第二次仍不合規時照舊算失敗並交給人處理。
+- 重開機自動啟動還沒有用真的重開機驗證。

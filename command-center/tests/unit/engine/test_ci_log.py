@@ -46,26 +46,38 @@ def client(handler, tmp_path: Path, monkeypatch) -> git_gitlab.GitLabClient:
     return git_gitlab.GitLabClient(cfg, httpx.MockTransport(handler))
 
 
-def test_failed_job_log_reads_the_trace_of_the_first_failed_job(tmp_path, monkeypatch):
+def test_failed_job_logs_reads_every_failed_job_oldest_first(tmp_path, monkeypatch):
     seen: list[str] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
         seen.append(f"{req.url.path}?{req.url.query.decode()}")
         if req.url.path.endswith("/pipelines/485/jobs"):
-            return httpx.Response(200, json=[{"id": 9, "name": "test", "status": "failed"}, {"id": 8, "name": "lint", "status": "failed"}])
+            return httpx.Response(200, json=[{"id": 9, "name": "test", "status": "failed"}, {"id": 8, "name": "lint", "status": "failed"},
+                                             {"id": 7, "name": "docs", "status": "failed"}, {"id": 6, "name": "build", "status": "failed"}])
         if req.url.path.endswith("/jobs/8/trace"):
             return httpx.Response(200, text=TRACE)
-        return httpx.Response(404)
+        if req.url.path.endswith("/jobs/7/trace"):
+            return httpx.Response(200, text="docs broke")
+        return httpx.Response(404)   # job 6 has no trace: it is skipped, not an error
 
-    got = client(handler, tmp_path, monkeypatch).failed_job_log(485)
-    assert got == {"job": "lint", "trace": TRACE}, "the earliest failed job is the cause"
+    got = client(handler, tmp_path, monkeypatch).failed_job_logs(485, limit=3)
+    assert got == [{"job": "docs", "trace": "docs broke"}, {"job": "lint", "trace": TRACE}], "at most `limit` jobs, oldest first"
     assert "scope[]=failed" in seen[0].replace("%5B%5D", "[]")
+    assert not any("/jobs/9/" in u for u in seen)
 
 
-def test_failed_job_log_is_none_without_a_failed_job_or_a_trace(tmp_path, monkeypatch):
-    assert client(lambda r: httpx.Response(200, json=[]), tmp_path, monkeypatch).failed_job_log(1) is None
+def test_failed_job_logs_is_empty_without_a_failed_job(tmp_path, monkeypatch):
+    assert client(lambda r: httpx.Response(200, json=[]), tmp_path, monkeypatch).failed_job_logs(1) == []
 
-    def no_trace(req: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=[{"id": 9, "name": "test", "status": "failed"}]) if req.url.path.endswith("/jobs") else httpx.Response(404)
 
-    assert client(no_trace, tmp_path, monkeypatch).failed_job_log(1) is None
+def test_combine_gives_every_failed_job_its_share_of_the_log():
+    """A pipeline with a lint job and a test job failing: the dev agent has to see both reasons."""
+    one = ci_log.combine([{"job": "test", "trace": TRACE}])
+    assert one == ("test", ci_log.clean(TRACE)), "a single job is stored as before, without a heading"
+    names, text = ci_log.combine([{"job": "lint", "trace": "x" * 9000 + "\nlint error at end"}, {"job": "test", "trace": TRACE},
+                                  {"job": "empty", "trace": "\x1b[0K"}])
+    assert names == "lint, test"
+    assert "== job `lint` ==" in text and "== job `test` ==" in text and "empty" not in text
+    assert "lint error at end" in text and "find: unrecognized: -printf" in text
+    assert len(text) <= ci_log.MAX_CHARS + 200
+    assert ci_log.combine([]) == ("", "")

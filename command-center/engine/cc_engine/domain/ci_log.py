@@ -34,8 +34,20 @@ def redact(text: str) -> str:
     return _KEY_VALUE.sub(lambda m: f"{m.group(1)}{m.group(2)}[REDACTED]", text)
 
 
-def clean(trace: str) -> str:
-    """The script part of a job trace (everything, when the trace has no sections), cleaned, at most MAX_CHARS from its end."""
+def combine(jobs: list[dict[str, str]]) -> tuple[str, str]:
+    """(job names, log) for the failed jobs of one pipeline: each job gets an equal share of MAX_CHARS, under its own heading
+    when there is more than one. Jobs whose cleaned log is empty are left out."""
+    kept = [(j["job"][:80], j["trace"]) for j in jobs if clean(j["trace"], 200)]
+    if not kept:
+        return "", ""
+    if len(kept) == 1:
+        return kept[0][0], clean(kept[0][1])
+    share = MAX_CHARS // len(kept)
+    return ", ".join(n for n, _ in kept), "\n\n".join(f"== job `{n}` ==\n{clean(t, share)}" for n, t in kept)
+
+
+def clean(trace: str, limit: int = MAX_CHARS) -> str:
+    """The script part of a job trace (everything, when the trace has no sections), cleaned, at most `limit` characters from its end."""
     lines: list[str] = []
     for raw in trace.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         line = _CONTROL.sub("", _ANSI.sub("", _FRAME.sub("", raw))).rstrip()
@@ -46,7 +58,7 @@ def clean(trace: str) -> str:
             continue
         lines.append(line)
     text = redact("\n".join(lines).strip("\n"))
-    if len(text) > MAX_CHARS:
-        text = text[-MAX_CHARS:]
+    if len(text) > limit:
+        text = text[-limit:]
         text = text[text.find("\n") + 1:] if "\n" in text else text
     return text

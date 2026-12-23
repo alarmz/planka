@@ -69,6 +69,18 @@ def project_bytes(conn: Conn, project_id: Any) -> int:
     return int(r["used"]) if r else 0
 
 
+def new_bytes(artifacts: list[dict[str, Any]], stored: set[str]) -> int:
+    """What a not yet indexed run adds to a project: each distinct blob once, and nothing for blobs the project already
+    stores. The same rule as project_bytes, so a first import and a repeated one see the same level."""
+    return sum({a["sha256"]: int(a["bytes"]) for a in artifacts if a["sha256"] not in stored}.values())
+
+
+def project_blobs(conn: Conn, project_id: Any) -> set[str]:
+    return {r["sha256"] for r in conn.execute("""select distinct e.sha256 from engine.evidence e join engine.test_run_links l
+                                                 on l.run_id = e.run_id where l.project_id = %s and e.state = 'stored'""",
+                                              [project_id]).fetchall()}
+
+
 class QuotaRefused(ValueError):  # noqa: N818 - a refusal, raised to roll back the import
     def __init__(self, project_id: Any, level: str) -> None:
         super().__init__("evidence quota >= 95%: optional evidence is not stored (required evidence still is)")
@@ -109,7 +121,7 @@ def index_run(conn: Conn, run_dir: Path, m: dict[str, Any], project_id: Any, sto
     q = conn.execute("select evidence_quota_bytes from engine.projects where id = %s", [project_id]).fetchone()
     limit = int(q["evidence_quota_bytes"]) if q else 0
     # the run is already linked to the project: an indexed run is counted by project_bytes, a new one is added here
-    used = project_bytes(conn, project_id) + (0 if indexed else sum(int(a["bytes"]) for a in m["artifacts"]))
+    used = project_bytes(conn, project_id) + (0 if indexed else new_bytes(m["artifacts"], project_blobs(conn, project_id)))
     level = policy.quota_level(used, limit)
     required = bool(conn.execute("select 1 from engine.test_cases where case_id = any(%s) and required", [[r["case_id"] for r in m["results"]]]).fetchone())
     if level != "ok":

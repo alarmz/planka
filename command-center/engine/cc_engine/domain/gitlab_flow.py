@@ -250,18 +250,17 @@ def collect_ci_logs(dsn: str) -> None:
         targets = {str(r["project_id"]): repos.target_of_project(conn, r["project_id"]) for r in rows}
     for row in rows:
         tg = targets.get(str(row["project_id"]))
-        job, log = None, None
+        job: str | None = None
+        text: str | None = None
         try:
             if tg is not None:
-                got = client_for(repos.config_for_row(tg)).failed_job_log(int(row["pipeline_id"]))
-                if got:
-                    job, log = got["job"][:200], ci_log.clean(got["trace"])
+                job, text = ci_log.combine(client_for(repos.config_for_row(tg)).failed_job_logs(int(row["pipeline_id"])))
         except (repos.SecretUnavailable, ValueError, git_gitlab.GitLabError):
             pass
         with tx(dsn) as conn:  # updated_at stays: it orders a task's pipelines
             conn.execute("""update engine.ci_pipelines set failure_job = %s, failure_log = %s, failure_log_tries = failure_log_tries + 1
                             where task_id = %s and candidate_sha = %s and pipeline_id = %s and failure_log is null""",
-                         [job, log or None, row["task_id"], row["candidate_sha"], row["pipeline_id"]])
+                         [job or None, text or None, row["task_id"], row["candidate_sha"], row["pipeline_id"]])
 
 
 def ci_failure(conn: Conn, task_id: Any) -> dict[str, Any] | None:

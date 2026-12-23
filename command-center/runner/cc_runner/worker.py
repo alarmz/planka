@@ -146,6 +146,7 @@ class Attempt:
         self.heartbeat_s, self.lease_s = float(d["heartbeat_s"]), float(d["lease_s"])
         self.seq = 0
         self.events: list[dict[str, Any]] = []
+        self.last_text = ""
         self.lost = threading.Event()        # Engine said the lease is gone (409)
         self.fenced = threading.Event()      # we could not reach the Engine for lease_s
         self.done = threading.Event()
@@ -359,15 +360,55 @@ class Attempt:
         (cwd / CLARIFICATIONS_PATH).unlink(missing_ok=True)
         return payload
 
-    def send_question(self, question: dict[str, Any]) -> bool:
+    def send_question(self, question: dict[str, Any]) -> str | None:
+        """None when the Engine took the question, else why it did not."""
         event = {**self.ctx(), "kind": "question", "data": question}
         status, resp = self.call(f"/attempts/{self.id}/events", {"events": [event], "fencing_token": self.token}, retries_5xx=5)
         if status == 202:
             self.seq += 1
-            return True
+            return None
         why = normalize.redact(str(resp.get("message") or resp.get("code") or "")) if isinstance(resp, dict) else ""
         log.warning("attempt %s: question refused HTTP %s %s", self.id, status, why[:300])  # the reason, never the question text
-        return False
+        return why or f"refused (HTTP {status})"
+
+    def _last_message(self) -> str:
+        """The model's last message, whole: the message event holds only its first 2000 characters."""
+        return self.last_text
+
+    def _start(self, text_in: str | None, cwd: Path) -> subprocess.Popen[str]:
+        # a fake provider never reads stdin; a live one reads its prompt there and nothing else (a pipe left open
+        # would make `codex exec` wait forever, so it is always written and closed)
+        proc = subprocess.Popen(self.provider_cmd(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,  # noqa: S603
+                                stdin=subprocess.PIPE if text_in is not None else subprocess.DEVNULL,
+                                text=True, env=self.provider_env(), start_new_session=True, cwd=str(cwd))
+        self.proc = proc
+        CURRENT[:] = [proc]
+        if text_in is not None:
+            threading.Thread(target=_feed, args=(proc, text_in), daemon=True).start()
+        return proc
+
+    def _stream(self, proc: subprocess.Popen[str]) -> tuple[int, bool]:
+        """Forward the provider's output until it exits: (exit code, whether its process group is gone)."""
+        with self.raw.open("a", encoding="utf-8") as rawf:
+            for line in proc.stdout or ():
+                line = line.rstrip("\n")
+                if not line.strip():
+                    continue
+                rawf.write(json.dumps({"seq": self.seq, "line": normalize.redact(line)}) + "\n")
+                rawf.flush()
+                ev = normalize.normalize_line(self.a.dialect, line, self.ctx())
+                if ev.get("kind") == "message":
+                    self.last_text = normalize.message_text(self.a.dialect, line) or ""
+                self.events.append(ev)
+                self.send(ev)
+                if self.lost.is_set() or self.fenced.is_set():
+                    break
+        if self.lost.is_set() or self.fenced.is_set():
+            raise LeaseLost("lease lost while streaming")
+        rc = proc.wait()
+        # whatever the provider left in its group is stopped too; the finish says whether that succeeded
+        clear = self.wait_stopped(proc) if self.stop_reason else (stop_group(proc, self.a.grace_s) if pg_members(proc.pid) else True)
+        return rc, clear
 
     def git_result(self, body: dict[str, Any], rc: int) -> None:
         """Hand the work back: dev = commits as a bundle; stages = which candidate was checked and whether it stayed untouched."""
@@ -434,45 +475,34 @@ class Attempt:
                            "tree_clear": True, "failure_class": "workspace_error"}, key=f"runner-finish-{self.id}")
                 return
             log.info("attempt %s: live provider %s", self.id, live.describe(self.a.dialect, self.stage))
-        # a fake provider never reads stdin; a live one reads its prompt there and nothing else (a pipe left open
-        # would make `codex exec` wait forever, so it is always written and closed)
-        proc = subprocess.Popen(self.provider_cmd(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,  # noqa: S603
-                                stdin=subprocess.PIPE if text_in is not None else subprocess.DEVNULL,
-                                text=True, env=self.provider_env(), start_new_session=True, cwd=str(cwd))
-        self.proc = proc
-        CURRENT[:] = [proc]
-        if text_in is not None:
-            threading.Thread(target=_feed, args=(proc, text_in), daemon=True).start()
+        proc = self._start(text_in, cwd)
         try:
-            with self.raw.open("a", encoding="utf-8") as rawf:
-                for line in proc.stdout or ():
-                    line = line.rstrip("\n")
-                    if not line.strip():
-                        continue
-                    rawf.write(json.dumps({"seq": self.seq, "line": normalize.redact(line)}) + "\n")
-                    rawf.flush()
-                    ev = normalize.normalize_line(self.a.dialect, line, self.ctx())
-                    self.events.append(ev)
-                    self.send(ev)
-                    if self.lost.is_set() or self.fenced.is_set():
-                        break
-            if self.lost.is_set() or self.fenced.is_set():
-                raise LeaseLost("lease lost while streaming")
-            rc = proc.wait()
-            # whatever the provider left in its group is stopped too; the finish says whether that succeeded
-            clear = self.wait_stopped(proc) if self.stop_reason else (stop_group(proc, self.a.grace_s) if pg_members(proc.pid) else True)
-            body = {"epoch": self.epoch, "fencing_token": self.token, "exit_code": rc, "head_sha": None, "tree_clear": clear}
-            if self.stage == "dev" and clear:
-                try:
-                    question = self.take_question(cwd)
-                except OSError:
-                    body["failure_class"] = "evidence_missing"
-                else:
-                    if rc == 0 and not self.stop_reason and question is not None:
-                        if self.send_question(question):
-                            body["outcome"] = "needs_input"
-                        else:
-                            body["failure_class"] = "evidence_missing"
+            repaired = False
+            while True:
+                rc, clear = self._stream(proc)
+                body: dict[str, Any] = {"epoch": self.epoch, "fencing_token": self.token, "exit_code": rc, "head_sha": None,
+                                        "tree_clear": clear}
+                problem: str | None = None  # the form of the answer, when the Engine would refuse it for that alone
+                if self.stage == "dev" and clear:
+                    try:
+                        question = self.take_question(cwd)
+                    except OSError:
+                        body["failure_class"] = "evidence_missing"
+                    else:
+                        if rc == 0 and not self.stop_reason and question is not None:
+                            problem = self.send_question(question)
+                            if problem is None:
+                                body["outcome"] = "needs_input"
+                            else:
+                                body["failure_class"] = "evidence_missing"
+                elif self.stage in ("review", "validation") and self.is_live:
+                    problem = live.verdict_problem(self.stage, normalize.verdict_of(self.events), self.candidate_sha if self.repo else None)
+                # ADR-0027 §8: a live model whose answer has the wrong form restates it once, in the same attempt
+                if not (problem and self.is_live and text_in is not None and not repaired and rc == 0 and clear and not self.stop_reason):
+                    break
+                repaired = True
+                log.info("attempt %s: one repair turn (%s)", self.id, problem[:200])
+                proc = self._start(live.repair_prompt(self.stage, text_in, problem, self._last_message()), cwd)
             fin = normalize.finish_event(rc, {**self.ctx(), "raw_ref": None})
             fin["data"]["tree_clear"] = clear
             self.send(fin)
