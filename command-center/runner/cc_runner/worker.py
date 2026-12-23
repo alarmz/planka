@@ -146,6 +146,7 @@ class Attempt:
         self.heartbeat_s, self.lease_s = float(d["heartbeat_s"]), float(d["lease_s"])
         self.seq = 0
         self.events: list[dict[str, Any]] = []
+        self.last_text = ""
         self.lost = threading.Event()        # Engine said the lease is gone (409)
         self.fenced = threading.Event()      # we could not reach the Engine for lease_s
         self.done = threading.Event()
@@ -371,10 +372,8 @@ class Attempt:
         return why or f"refused (HTTP {status})"
 
     def _last_message(self) -> str:
-        for e in reversed(self.events):
-            if e.get("kind") == "message":
-                return str((e.get("data") or {}).get("text") or "")
-        return ""
+        """The model's last message, whole: the message event holds only its first 2000 characters."""
+        return self.last_text
 
     def _start(self, text_in: str | None, cwd: Path) -> subprocess.Popen[str]:
         # a fake provider never reads stdin; a live one reads its prompt there and nothing else (a pipe left open
@@ -398,6 +397,8 @@ class Attempt:
                 rawf.write(json.dumps({"seq": self.seq, "line": normalize.redact(line)}) + "\n")
                 rawf.flush()
                 ev = normalize.normalize_line(self.a.dialect, line, self.ctx())
+                if ev.get("kind") == "message":
+                    self.last_text = normalize.message_text(self.a.dialect, line) or ""
                 self.events.append(ev)
                 self.send(ev)
                 if self.lost.is_set() or self.fenced.is_set():

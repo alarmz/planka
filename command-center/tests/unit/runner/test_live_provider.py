@@ -212,3 +212,22 @@ def test_repair_prompt_says_what_was_wrong_and_asks_only_for_the_form():
     assert "only the JSON object" in p and "Do not repeat the review" in p
     q = live.repair_prompt("dev", "ORIGINAL PROMPT", "option 1 must have key 1 as a string", "")
     assert ".cc/question.json" in q and "option 1 must have key 1" in q and "change no other file" in q
+
+
+def test_dev_prompt_keeps_every_failed_job_of_a_full_sized_ci_log():
+    """PR #11 review: the Engine hands over up to ci_log.MAX_CHARS for several jobs; the prompt cut that to the first 2000."""
+    from cc_engine.domain import ci_log
+
+    jobs = [{"job": name, "trace": "noise line\n" * 600 + f"FAIL marker-{name}"} for name in ("lint", "test", "build")]
+    names, text = ci_log.combine(jobs)
+    assert len(text) > ci_log.MAX_CHARS - 100 and live.CI_LOG_MAX >= len(text)
+    p = live.prompt({**INSTR, "ci_failure": {"pipeline_id": 9, "candidate_sha": SHA, "job": names, "log": text}}, envelope("dev"))
+    for name in ("lint", "test", "build"):
+        assert f"FAIL marker-{name}" in p, f"the end of job {name} reaches the developer"
+
+
+def test_repair_prompt_shows_the_whole_previous_answer_and_still_redacts_it():
+    long_answer = "first finding " + "x" * 3000 + " SECOND-FINDING-MARKER " + "y" * 3000 + " tail-marker glpat-abcdefghijklmnopqrst"
+    p = live.repair_prompt("review", "ORIGINAL", "candidate_sha is not the candidate", long_answer)
+    assert "SECOND-FINDING-MARKER" in p and "tail-marker" in p
+    assert "glpat-abcdefghijklmnopqrst" not in p

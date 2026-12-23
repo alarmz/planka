@@ -35,11 +35,12 @@ _KEY_VALUE = re.compile(r"""(?ix)
     (["']?)(?!(?:\d+(?:\.\d+)?|true|false|null)\b)[^\s"',;}]+""")
 
 
-def redact(text: str) -> str:
+def redact(text: str, limit: int = MAX_TEXT) -> str:
+    """Secrets masked, then the first `limit` characters (event data keeps MAX_TEXT; a prompt may ask for more)."""
     for p in _SECRET_PATTERNS:
         text = p.sub("[REDACTED]", text)
     text = _KEY_VALUE.sub(lambda m: f"{m.group(1)}{m.group(2)}[REDACTED]", text)
-    return text[:MAX_TEXT]
+    return text[:limit]
 
 
 def classify(*texts: object) -> str | None:
@@ -217,6 +218,26 @@ def _codex(o: dict[str, Any], ctx: Ctx) -> dict[str, Any]:
         err: dict[str, Any] = o["error"] if isinstance(o.get("error"), dict) else {}
         return _error(ctx, err.get("message"), err.get("code"))
     return _ev("unknown", ctx, {"provider_type": redact(str(t))[:100]})
+
+
+def message_text(dialect: str, line: str) -> str | None:
+    """The whole text of an agent message line, else None. The message event keeps only its first MAX_TEXT characters."""
+    try:
+        o = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(o, dict):
+        return None
+    if dialect == "codex":
+        item = o.get("item")
+        if o.get("type") == "item.completed" and isinstance(item, dict) and item.get("type") == "agent_message":
+            return str(item.get("text", ""))
+        return None
+    content = (o.get("message") or {}).get("content") if isinstance(o.get("message"), dict) else None
+    if o.get("type") in ("assistant", "user") and isinstance(content, list) and content and isinstance(content[0], dict) \
+            and content[0].get("type") == "text":
+        return str(content[0].get("text", ""))
+    return None
 
 
 def normalize_line(dialect: str, line: str, ctx: Ctx) -> dict[str, Any]:

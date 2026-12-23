@@ -172,3 +172,14 @@ def test_a_refused_question_gets_one_repair_turn(tmp_path, monkeypatch):
     assert calls == 2 and "option 1 must have key 1" in (home / "prompt-2.txt").read_text()
     fin = gw.finish()
     assert fin.get("outcome") == "needs_input" and "failure_class" not in fin
+
+
+def test_the_repair_turn_gets_a_long_previous_answer_whole(tmp_path, monkeypatch):
+    """PR #11 review: the message event keeps 2000 characters; the model that restates its verdict needs all of it."""
+    bad = json.dumps({"cc_verdict": "changes_requested", "candidate_sha": SHA, "evidence_refs": [], "findings": [
+        {"severity": "major", "title": "one", "path": "a.sh", "line": 1, "reason": "r" * 2500, "test_gap": False},
+        {"severity": "blocker", "title": "SECOND-FINDING-MARKER", "path": "b.sh", "line": 2, "reason": "s", "test_gap": False}]})
+    gw = Gateway()
+    calls, home = run_repair(tmp_path, monkeypatch, "review", [bad, GOOD], gw)
+    assert calls == 2
+    assert "SECOND-FINDING-MARKER" in (home / "prompt-2.txt").read_text()
