@@ -15,7 +15,7 @@ import { GuidancePage } from './guidance';
 import { InboxBadge, InboxPage } from './inbox';
 import { InsightsPage } from './insights';
 import { MilestoneSelect, MilestonesPage } from './milestones';
-import { Palette } from './palette';
+import { Palette, PaletteButton } from './palette';
 import { NAV_EVENT } from './route';
 import { TasksPage } from './tasks';
 const ATTEMPT_LABEL: Record<Attempt['state'], string> = {
@@ -91,7 +91,7 @@ function Shell({ children, go }: { children: ReactNode; go: (p: string) => void 
             <a href="/settings/repos" data-testid="nav-repos" onClick={(e) => { e.preventDefault(); go('/settings/repos'); }}>Repo 設定</a>
           )}
         </nav>
-        <div className="top-right"><SyncStatus /><button className="link" onClick={logout}>登出</button></div>
+        <div className="top-right"><PaletteButton /><SyncStatus /><button className="link" onClick={logout}>登出</button></div>
       </header>
       <main><PollWarnings>{children}</PollWarnings></main>
       <Palette go={go} />

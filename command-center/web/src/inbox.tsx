@@ -33,35 +33,11 @@ const COUNTED = 'cc:inbox-unread';    // the page just loaded the whole inbox: d
 
 const typeOf = (t: string) => TYPE[t as InboxItemType] ?? OTHER;
 /** Where the item is handled. Only a path of this app is followed; anything else falls back to the task. */
-const hrefOf = (it: InboxItem) => (typeof it.link === 'string' && it.link.startsWith('/') && !it.link.startsWith('//') ? it.link
+const pageOf = (it: InboxItem) => (typeof it.link === 'string' && it.link.startsWith('/') && !it.link.startsWith('//') ? it.link
   : it.task_id ? `/tasks/${it.task_id}` : '/inbox');
-
-/** A question is answered in the question area of the task page: when that page draws it - however long its data takes -
- *  bring it into view, once. Given up when the user leaves the page or starts to move around it themselves. */
-function revealQuestion() {
-  const path = window.location.pathname;
-  const TOOK_OVER = ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const;
-  const watch = new MutationObserver(() => look());
-  const stop = () => {
-    watch.disconnect();
-    window.removeEventListener('popstate', left);
-    window.removeEventListener(NAV_EVENT, left);
-    TOOK_OVER.forEach((t) => window.removeEventListener(t, stop, true));
-  };
-  const left = () => { if (window.location.pathname !== path) stop(); };
-  const look = () => {
-    if (window.location.pathname !== path) { stop(); return; }
-    const panel = document.querySelector<HTMLElement>('[data-testid="question-panel"]');
-    if (!panel) return;
-    stop();
-    panel.scrollIntoView({ block: 'center' });
-  };
-  watch.observe(document.body, { childList: true, subtree: true });
-  window.addEventListener('popstate', left);
-  window.addEventListener(NAV_EVENT, left);
-  TOOK_OVER.forEach((t) => window.addEventListener(t, stop, { capture: true, passive: true }));
-  look();
-}
+/** Where the item is handled. A question is answered in the question area of the task page: `#questions` makes that page
+ *  bring the area into view when it draws it, also in a new tab or from a pasted link (PM-R7 #5). */
+const hrefOf = (it: InboxItem) => (it.type === 'question' && !pageOf(it).includes('#') ? `${pageOf(it)}#questions` : pageOf(it));
 
 type Loaded = Inbox & { fetchedFor: Filter };
 type LoadError = ApiError & { fetchedFor?: Filter };
@@ -157,7 +133,6 @@ export function InboxPage({ go }: { go: (p: string) => void }) {
 
   const follow = (it: InboxItem) => {
     go(hrefOf(it));
-    if (it.type === 'question') revealQuestion();
   };
   /** Mark it read, then go where it is handled. If the mark cannot be saved I stay here - the message would be gone with
    *  the page - and offer to try again or to go without marking. */

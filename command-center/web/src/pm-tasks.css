@@ -93,3 +93,6 @@
 
 /* 總覽：每個專案的狀態數字是進任務頁的連結；沒有自己顏色的狀態維持原本的文字色 */
 td a:where(.pm-count-link) { color: var(--ink); }
+
+/* the task page holds the view list, the list or board and the preview side by side: it may use a wider page than the rest */
+main:has(.tasks-layout) { max-width: 1680px; }
