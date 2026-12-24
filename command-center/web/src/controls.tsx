@@ -1,7 +1,7 @@
 // Small shared controls of the PM pages (PM-2; reused by PM-3, PM-4, PM-5): relative time, chip, labelled select, segmented
 // buttons, popup menu, checkbox list, filter menu, error with retry. Styles are in pm-tasks.css (loaded by tasks.tsx, which the
 // shell always imports).
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 
 
 /** Relative time for lists (PM-CONTRACT §3.3). Written in viewstate.ts so it can be tested without a browser. */
@@ -23,16 +23,23 @@ export function Chip({ children, onRemove, removeLabel = '移除', testid = 'chi
   );
 }
 
-/** A native select with its label on the same line. */
-export function SelectField<T extends string>({ label, value, options, onChange, testid }: { label: string; value: T;
-  options: { value: T; label: string }[]; onChange: (v: T) => void; testid?: string }) {
+/** A native select with its label on the same line. `disabled` with a `hint` says why it cannot be changed: as the tooltip of
+ *  the whole field (a disabled control gets no hover of its own in every browser) and as its description for a screen reader. */
+export function SelectField<T extends string>({ label, value, options, onChange, testid, disabled, hint }: { label: string; value: T;
+  options: { value: T; label: string }[]; onChange: (v: T) => void; testid?: string; disabled?: boolean; hint?: string }) {
+  const hintId = useId();
   return (
-    <label className="pm-field">
-      <span>{label}</span>
-      <select data-testid={testid} value={value} onChange={(e) => onChange(e.target.value as T)}>
-        {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-      </select>
-    </label>
+    <>
+      <label className={`pm-field${disabled ? ' pm-off' : ''}`} title={hint}>
+        <span>{label}</span>
+        <select data-testid={testid} value={value} disabled={disabled} aria-describedby={hint ? hintId : undefined}
+          onChange={(e) => onChange(e.target.value as T)}>
+          {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+        </select>
+      </label>
+      {/* outside the label, or the reason would be read as part of the control's name */}
+      {hint && <span id={hintId} className="pm-sr" data-testid={testid ? `${testid}-hint` : undefined}>{hint}</span>}
+    </>
   );
 }
 
@@ -51,9 +58,11 @@ export function Segmented<T extends string>({ label, value, options, onChange, t
 
 /** A button that opens a panel under it. Esc closes and returns focus to the button; a click or Tab outside closes;
  *  ↑/↓ move between the panel's controls. The open state is the menu's own, so a data refresh of the page does not close it. */
-export function Menu({ label, title, testid, align = 'start', onOpen, children }: { label: ReactNode; title: string; testid?: string;
-  align?: 'start' | 'end'; onOpen?: () => void; children: (close: () => void) => ReactNode }) {
-  const [open, setOpen] = useState(false);
+export function Menu({ label, title, testid, align = 'start', onOpen, disabled, hint, children }: { label: ReactNode; title: string;
+  testid?: string; align?: 'start' | 'end'; onOpen?: () => void; disabled?: boolean; hint?: string; children: (close: () => void) => ReactNode }) {
+  const [isOpen, setOpen] = useState(false);
+  const open = isOpen && !disabled; // switched off while open: the panel goes with it
+  const hintId = useId();
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -79,10 +88,11 @@ export function Menu({ label, title, testid, align = 'start', onOpen, children }
     items[e.key === 'ArrowDown' ? Math.min(items.length - 1, i + 1) : Math.max(0, i - 1)].focus();
   };
   return (
-    <div className="pm-menu" ref={root} onKeyDown={onKeyDown}
+    <div className="pm-menu" ref={root} onKeyDown={onKeyDown} title={hint}
       onBlur={(e) => { if (open && e.relatedTarget instanceof Node && !root.current?.contains(e.relatedTarget)) setOpen(false); }}>
       <button ref={button} type="button" className="secondary" aria-haspopup="dialog" aria-expanded={open} data-testid={testid}
-        onClick={() => setOpen((o) => !o)}>{label}</button>
+        disabled={disabled} aria-describedby={hint ? hintId : undefined} onClick={() => setOpen(!open)}>{label}</button>
+      {hint && <span id={hintId} className="pm-sr">{hint}</span>}
       {open && (
         <div ref={panel} className={`pm-menu-panel pm-menu-${align}`} role="dialog" aria-label={title} data-testid={testid ? `${testid}-panel` : undefined}>
           {children(close)}
