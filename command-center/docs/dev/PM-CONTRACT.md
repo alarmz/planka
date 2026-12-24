@@ -77,3 +77,27 @@ PM-3 看板、PM-4 的畫面（view 側欄）、PM-7 在總覽與任務頁上的
 - 專案頁籤：`<Crumb projectId={...} go={go} trail={[{ label: '…' }]} tab="milestones" />`（空殼檔已示範）。
 - 相對時間：W5 在 `controls.tsx` 匯出 `ago(ts: string | null): string`（「剛剛」「3 分鐘前」「2 小時前」「昨天」「3 天前」，超過 7 天用日期）；其他包在第一波先各自用 `fmt()`，第二波統一。
 - README 的 UX 規則每一條都適用：三種狀態（載入、空白、錯誤）、鍵盤可操作、`data-testid`、1024px 不橫向捲動。
+
+## 4. 第二波（第一波修正合併之後）
+
+工作方式同 §1。第二波的畫面測試一樣由整合者執行。
+
+| 包 | 工作單 | 擁有的檔案 |
+|---|---|---|
+| X1 | PM-3 看板；PM-7 在任務頁清單上的里程碑（R12 的畫面部分）；把 X2、X4 的元件掛進任務頁 | `web/src/tasks.tsx`、`web/src/viewstate.ts`、`web/src/controls.tsx`、`web/src/pm-tasks.css`、新檔 `web/src/board.tsx`、`web/src/pm-board.css`、`tests/web-unit/viewstate.spec.ts`、新檔 `tests/web-unit/board.spec.ts`、`tests/e2e/ui/PM3-*.spec.ts`、`tests/e2e/ui/PM7-1*.spec.ts`（清單的里程碑篩選與分組） |
+| X2 | PM-4 的畫面（R1–R4、R7–R9、R12、R13） | `web/src/views.tsx`、`web/src/pm-views.css`、`tests/web-unit/views.spec.ts`、`tests/e2e/ui/PM4-*.spec.ts` |
+| X3 | PM-7 在總覽與任務頁的顯示（R8、R10、R14）；PM-9 的 R13（attempt 顯示指引版本） | `web/src/overview.tsx`（專案表：健康度標記、下一個里程碑欄、依健康度排序）、`web/src/App.tsx`（**只改** `TaskPage` 的資訊區與 attempt 清單）、`tests/e2e/ui/PM7-2*.spec.ts`、`tests/e2e/ui/PM9-1*.spec.ts` |
+| X4 | PM-8 全部 | `web/src/palette.tsx`、`web/src/peek.tsx`、新檔 `web/src/hotkeys.ts`、`web/src/pm-palette.css`、`tests/web-unit/hotkeys.spec.ts`、`tests/e2e/ui/PM8-*.spec.ts` |
+
+### 4.1 元件接口（空殼檔已放好，名稱與 props 不要改）
+- **`views.tsx`（X2 實作，X1 掛載）**
+  - `ViewSidebar({ go }: { go: (p: string) => void })`：任務頁左側的 view 清單（內建／我的／專案共用）。自己用 `useSearch()` 讀目前網址判斷哪一個是目前的 view。
+  - `ViewActions({ go })`：工具列右側的「儲存檢視／更新檢視／另存新檢視」與名稱旁的「已修改」。
+  - **網址規則**：網址永遠帶完整的畫面條件，`view=<id>` 只是標示來源。點 view → `go('/tasks?view=<id>&<該 view 存的 query>')`。網址只有 `view=<id>`（別人貼的短連結）時，`ViewSidebar` 讀到該 view 後用 `navigate(url, true)`（replace）補上完整條件；view 不存在時顯示「這個檢視已不存在」並改成 `/tasks`。所以 `tasks.tsx` 不需要知道 view 的內容，`viewstate.ts` 只要保留並忽略 `view` 這個鍵。
+  - 內建 view 的 id 用 `builtin-active`、`builtin-attention`、`builtin-hold`、`builtin-merge`、`builtin-done`。
+  - 「已修改」＝目前網址的條件（去掉 `view`、排序鍵後比較）與該 view 存的 `query` 不同；比較寫成純函式放在 `views.tsx` 匯出並有 web-unit 測試。
+- **`peek.tsx`（X4 實作，X1 掛載）**：`PeekPanel({ taskId, onClose, go }: { taskId: string; onClose: () => void; go: (p: string) => void })`。唯讀；`Esc` 與 `Space` 由面板自己處理並呼叫 `onClose`。
+- **`board.tsx`（X1）**：`Board({ items, go, onPeek })`，由 `tasks.tsx` 在 `layout=board` 時顯示。
+- **`tasks.tsx`（X1）的掛載點**：頁面最外層 `<div className="tasks-layout">`：左 `<ViewSidebar go={go} />`、中間是原本的內容（工具列右側加 `<ViewActions go={go} />`）、右 `<PeekPanel … />`（有選到任務時）。清單列與看板卡片：`Enter` 開啟任務、`Space` 或列尾的「預覽」按鈕開預覽（呼叫掛載的 `PeekPanel`）。
+- **`palette.tsx`（X4）**：`Palette({ go })` 已掛在外殼。`Ctrl/Cmd+K` 開啟；外殼右上角的「搜尋 Ctrl K」按鈕由 X4 以 `PaletteButton()` 匯出，整合者掛進 `App.tsx`。`?` 的快捷鍵說明也在這個檔。
+- **`milestones.tsx` 既有匯出（X3、X1 使用，不要改它）**：`HealthBadge`、`NextMilestone`、`MilestoneSelect`、`HEALTH_LABEL`。需要改動時寫在回報。
