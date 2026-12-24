@@ -14,14 +14,21 @@ const focused = (page: Page): Promise<Focus> => page.evaluate(() => {
   const e = document.activeElement;
   return { testid: e?.getAttribute('data-testid') ?? null, viewId: e?.closest('[data-testid="view-item"]')?.getAttribute('data-view-id') ?? null };
 });
-/** Tab forward until `hit` (bounded: a missing element fails instead of looping). */
-async function tabTo(page: Page, hit: (f: Focus) => boolean, what: string, max = 120): Promise<Focus> {
+/** Tab forward until `hit`. Bounded, so a missing element fails instead of looping — by one full round of the page's own
+ *  controls, not by a fixed number: the operator account is shared by every run and each saved view in the sidebar is two
+ *  tab stops (its link and its 「⋯」), so a fixed 120 is too few once the account holds many views (FIX-X2 整合者補充 2).
+ *  A failure lists where the focus went, so a real trap can be told from a long way. */
+async function tabTo(page: Page, hit: (f: Focus) => boolean, what: string): Promise<Focus> {
+  const controls = await page.evaluate(() => document.querySelectorAll('a[href], button, input, select, textarea, [tabindex]').length);
+  const max = controls + 20;
+  const seen: string[] = [];
   for (let i = 0; i < max; i++) {
     await page.keyboard.press('Tab');
     const f = await focused(page);
     if (hit(f)) return f;
+    seen.push(f.testid ?? '-');
   }
-  throw new Error(`Tab did not reach ${what} within ${max} presses`);
+  throw new Error(`Tab did not reach ${what} within ${max} presses (the page has ${controls} controls). Focus went through: ${seen.join(' ')}`);
 }
 
 test('PM4-008 | 只用鍵盤：開儲存對話框、輸入名稱、儲存', {
@@ -38,6 +45,8 @@ test('PM4-008 | 只用鍵盤：開儲存對話框、輸入名稱、儲存', {
     await page.goto(`${engineUrl()}/tasks?project_id=${seeded.projectId}&state=DRAFT`);
     await expect(page.getByTestId('task-row')).toHaveCount(1);
     await expect(page.getByTestId('view-save')).toBeVisible();
+    await expect(page.getByTestId('view-save'), 'the button can take the focus').toBeEnabled();
+    await expect(page.getByTestId('views-loading'), 'the sidebar has its list: the tab stops no longer change').toHaveCount(0);
 
     // 開對話框 → Esc
     await tabTo(page, (f) => f.testid === 'view-save', '儲存檢視');
@@ -70,6 +79,8 @@ test('PM4-008 | 只用鍵盤：開儲存對話框、輸入名稱、儲存', {
     const saved = page.locator(`[data-testid="view-item"][data-view-id="${id}"]`);
     await expect(saved).toHaveAttribute('data-active', 'true');
     await expect(page.getByTestId('view-modified')).toHaveCount(0);
+    // 「儲存檢視」 is gone now (nothing is modified): the keyboard goes on from the new view, not from <body> (PM-RX2 R12 row)
+    await expect(saved.getByTestId('view-link'), 'focus after saving').toBeFocused();
 
     // 左側的 view 可以用鍵盤到達與套用
     await page.goto(`${engineUrl()}/tasks`);
