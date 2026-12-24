@@ -234,3 +234,11 @@ test('PM2-R2 | FIX-W5 #8: project choices are /projects plus every project that 
   expect(projectOptions(listed, undefined)).toHaveLength(200);
   expect(projectOptions([{ id: 'b', name: 'beta' }, { id: 'a', name: 'Alpha' }], []).map((o) => o.label)).toEqual(['Alpha', 'beta']);
 });
+
+test('PM-CONTRACT §4.1 | the `view` key of a saved view is kept in the address and ignored by the page state', () => {
+  const url = 'layout=board&state=RUNNING&view=builtin-active';
+  expect(parseView(url), 'not part of the state').toEqual({ ...DEFAULT_VIEW, state: ['RUNNING'], layout: 'board' });
+  // a change of the page writes only its own keys: the mark of the view stays for views.tsx to compare
+  expect(mergeSearch(url, { layout: viewParams({ ...parseView(url), layout: 'list' }).layout })).toBe('state=RUNNING&view=builtin-active');
+  expect(mergeSearch(url, CLEAR_FILTERS), '清除全部 leaves it too').toBe('layout=board&view=builtin-active');
+});
