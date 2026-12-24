@@ -178,7 +178,8 @@ def _agent(conn: Conn, authorization: str | None, wind_down: bool = True) -> JSO
 
 
 def attempt_json(a: JSON_T) -> JSON_T:
-    return {"id": str(a["id"]), "task_id": str(a["task_id"]), "stage_kind": a["stage_kind"], "seq": a["seq"],
+    return {"guidance_revision": a["guidance_revision"],
+            "id": str(a["id"]), "task_id": str(a["task_id"]), "stage_kind": a["stage_kind"], "seq": a["seq"],
             "agent_id": str(a["agent_id"]) if a["agent_id"] else None, "lease_epoch": a["lease_epoch"], "state": a["state"],
             "lease_active": bool(a.get("lease_active")), "exit_code": a["exit_code"], "failure_class": a["failure_class"],
             "started_at": service.iso(a["started_at"]), "finished_at": service.iso(a["finished_at"])}
