@@ -23,6 +23,19 @@ test('PM7-201 | 總覽健康度與下一個里程碑', {
   await page.goto(`${engineUrl()}/`);
   const rows = page.getByTestId('dashboard-project');
   await expect(rows.locator('td:first-child strong')).toHaveText(['專案4', '專案2', '專案3', '專案1', '專案0']);
+  // FIX-X3 待確認 1：表頭內圓角須貼合卡片，提示仍可超出表格。
+  const table = page.locator('table').first();
+  await expect(table).toHaveCSS('overflow', 'visible');
+  for (const side of ['left', 'right'] as const) {
+    const radius = `border-top-${side}-radius`;
+    const inner = await table.evaluate((el, prop) => {
+      const style = getComputedStyle(el);
+      return parseFloat(style.getPropertyValue(prop)) - parseFloat(style.borderTopWidth);
+    }, radius);
+    expect(inner).toBeGreaterThan(0);
+    const headers = table.locator('thead th');
+    await expect(side === 'left' ? headers.first() : headers.last()).toHaveCSS(radius, `${inner}px`);
+  }
   const badge = rows.first().getByTestId('health-badge');
   await expect(badge).toContainText('落後');
   await badge.hover();
