@@ -10,6 +10,7 @@ import { api } from './api';
 import { PROJECT_TABS, STATE_LABEL } from './common';
 import { readAllProjects } from './duration';
 import { globalShortcut, modKeyLabel, moveIndex, SHORTCUTS } from './hotkeys';
+import { viewUrl, type ViewRef } from './views';
 import './pm-palette.css';
 
 // ------------------------------------------------------------------ pure parts
@@ -31,13 +32,13 @@ export type PaletteItem = { id: string; kind: 'page' | 'project' | 'tab' | 'task
 export type PaletteSection = { key: 'pages' | 'projects' | 'tasks' | 'views'; title: string; items: PaletteItem[] };
 type ProjectLike = { id: string; name: string };
 type TaskLike = { id: string; title: string; state: string; project_name?: string | null };
-type ViewLike = { id: string; name: string; query: string; project_name?: string | null };
+type ViewLike = { id: string; name: string; query: string; project_id?: string | null; project_name?: string | null };
 
 export const MAX_TASKS = 8;
 
-/** The address of a saved view (views.tsx rule, PM-CONTRACT §4.1): `view=<id>` first, then the saved query. */
-export function viewHref(v: { id: string; query: string }): string {
-  return `/tasks?view=${encodeURIComponent(v.id)}${v.query ? `&${v.query}` : ''}`;
+/** The address of a saved view: the one rule of views.tsx (a shared view also carries its project). */
+export function viewHref(v: ViewRef): string {
+  return viewUrl(v);
 }
 
 const contains = (text: string, q: string) => text.toLocaleLowerCase().includes(q.toLocaleLowerCase());

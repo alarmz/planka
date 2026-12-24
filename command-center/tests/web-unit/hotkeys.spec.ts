@@ -147,7 +147,7 @@ test('PM8-R1 PM8-R6 | tasks as the server found them (at most 8), views by name,
 
   const v: Section[] = paletteResults({ q: '待辦', roles: [], projects, tasks: [], views });
   expect(v.find((x) => x.key === 'views')!.items).toEqual([expect.objectContaining({ kind: 'view', label: '我的待辦',
-    href: '/tasks?view=v1&state=READY&group=project' })]);
+    href: '/tasks?group=project&state=READY&view=v1' })]);
   expect(paletteResults({ q: 'zzz-none', roles: [], projects, tasks: [], views }), 'R6: no section at all').toEqual([]);
   expect(paletteResults({ q: 'repo', roles: [], projects, tasks: [], views: [] }), 'R3: a hidden page is not found').toEqual([]);
   expect(paletteResults({ q: 'repo', roles: ['repo_admin'], projects, tasks: [], views: [] })[0].items[0].href).toBe('/settings/repos');
@@ -162,9 +162,10 @@ test('PM8 | sections not loaded yet (null) are left out; flatItems keeps the on-
   expect(new Set(flatItems(all).map((i: Item) => i.id)).size, 'ids are unique (they are the option ids)').toBe(flatItems(all).length);
 });
 
-test('PM8 | viewHref follows the views.tsx address rule (view=<id> then the saved query)', () => {
-  expect(viewHref({ id: 'v1', query: 'state=READY' })).toBe('/tasks?view=v1&state=READY');
-  expect(viewHref({ id: 'v1', query: '' })).toBe('/tasks?view=v1');
+test('PM8 | viewHref is the views.tsx address rule: the whole conditions plus view=<id>; a shared view carries its project', () => {
+  expect(viewHref({ id: 'v1', query: 'state=READY' })).toBe('/tasks?state=READY&view=v1');
+  expect(viewHref({ id: 'v1', query: '' }), 'never the bare short link').toBe('/tasks?layout=list&view=v1');
+  expect(viewHref({ id: 'v1', query: 'state=READY', project_id: '11111111-1111-4111-8111-111111111111' })).toContain('project_id=11111111-1111-4111-8111-111111111111');
 });
 
 // ------------------------------------------------------------------ FIX-X4 (PM-RX4 review)
