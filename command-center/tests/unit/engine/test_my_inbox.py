@@ -137,3 +137,17 @@ def test_assignment_does_not_restart_release_wait(db):  # PM5-R7
     assert not items(db)["release:r"]["unread"]
     db.execute("""insert into engine.outbox values ('r','task.transitioned','{"to":"HOLD"}',6)""")
     assert items(db)["release:r"]["unread"]
+
+
+@pytest.mark.parametrize("user", ["o", "op", "v", "other"])
+def test_agent_fault_with_project(db, user):  # PM5-R1 PM5-R9 FIX-W2 M1/T3
+    db.execute("insert into engine.attentions values ('mixed','p','t','g','fault','open','Agent',7,7,0)")
+    key = "attention:mixed"
+    assert key not in items(db, user)
+    fault = items(db, user, True)[key]
+    assert fault["unread"]
+    if user == "other":
+        assert fault["project_id"] is fault["project_name"] is fault["task_id"] is None
+        assert fault["link"] == "/agents"
+    elif user in ("o", "op"):
+        assert fault["project_id"] == "p" and fault["link"] == "/tasks/t"

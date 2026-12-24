@@ -1,7 +1,10 @@
 """PM-5 against the isolated stack. Stage transient GitLab states without a live broker."""
+import json
 from uuid import uuid4
 
 import pytest
+from cc_engine.domain import gitflow, pipeline, service
+from cc_engine.domain.canonical import sha256_hex
 from cc_testkit.dbw import execute
 from cc_testkit.fleet import RunnerIdentity, command, held_task, now_iso, ready_task, register
 from cc_testkit.stack import Stack, admin, idem
@@ -50,10 +53,24 @@ def fault(pid):
 
 
 def merge(pid, tid):
+    # These held tasks have no review or validation attempts (pipeline.merge_digest).
+    task = json.loads(execute("select row_to_json(t) from engine.tasks t where id=:'tid'", tid=tid)[0])
+    digest = sha256_hex({"task": service.task_digest(task), "candidate": gitflow.merge_binding(task), "stages": []})
     return execute("""with a as (insert into engine.approvals(project_id,task_id,subject,digest,policy_version)
-                    values (:'pid',:'tid','merge:' || :'tid','fixture','fixture') returning id)
+                    values (:'pid',:'tid','merge:' || :'tid',:'digest',:'policy') returning id)
                     update engine.tasks set state='MERGE_PENDING', merge_approval_id=a.id from a
-                    where tasks.id=:'tid' returning a.id""", pid=pid, tid=tid)[0]
+                    where tasks.id=:'tid' returning a.id""", pid=pid, tid=tid, digest=digest, policy=pipeline.MERGE_POLICY)[0]
+
+
+def decide(owner, aid, decision, status):
+    url = f"/api/v1/approvals/{aid}"
+    approval = owner.get(url).body
+    assert approval["decision"] == "pending"
+    response = owner.post(url + "/decision", {"decision": decision, "digest": approval["digest"],
+                                              "expected_version": approval["version"]}, headers={"Idempotency-Key": idem()})
+    assert response.status == status
+    assert response.body["decision"] == decision
+    return approval["subject"].split(":")[-1]
 
 
 def ask(st, op, pid, tmp_path):
@@ -97,6 +114,16 @@ def test_six_sources_and_completion(project, tmp_path):  # PM5-R1 PM5-R4 PM5-R6
     post(owner, f"/api/v1/attentions/{fid}/resolve", {"reason": "處理完畢"})
     assert set(keys(owner, pid)) == {f"task-approval:{aid}", f"merge:{mid}"}
     assert inbox(owner)["unread_count"] == before - 4
+    pending = inbox(owner, "?type=approval")["unread_count"]
+    approved = decide(owner, aid, "approve", 200)
+    assert set(keys(owner, pid)) == {f"release:{approved}", f"merge:{mid}"}
+    decide(owner, mid, "reject", 200)
+    assert inbox(owner, "?type=approval")["unread_count"] == pending - 2
+    assert set(keys(owner, pid)) == {f"release:{approved}"}
+    assert inbox(owner)["unread_count"] == before - 5
+    assert command(op, approved, "ready").status == 200
+    assert not keys(owner, pid)
+    assert inbox(owner)["unread_count"] == before - 6
 
 
 def test_four_eyes_and_revision(project):  # PM5-R2 PM5-R3
@@ -117,10 +144,23 @@ def test_gitlab_pending_window(project):  # PM5-R5
     _, pid, op, owner = project
     tid = held_task(op, pid, "GitLab")["id"]
     execute("update engine.projects set repo_binding='gitlab' where id=:'pid'", pid=pid)
-    old = merge(pid, tid)
-    post(owner, URL + "/read", {"keys": [f"merge:{old}"], "read": True})
-    execute("update engine.approvals set decision='approve', decided_at=now() where id=:'aid'", aid=old)
-    assert not keys(owner, pid)
+    # Keep the broker behind a future operation for this task until the assertions finish.
+    execute("""update engine.tasks set candidate_sha=repeat('a',40), target_sha=repeat('b',40), candidate_tree=repeat('c',40)
+               where id=:'tid';
+               insert into engine.ci_pipelines(task_id,candidate_sha,ref,pipeline_id,status,source)
+               values (:'tid',repeat('a',40),'cc/candidate/test',1,'success','poll');
+               insert into engine.git_ops(project_id,task_id,kind,op_key,payload,next_at)
+               values (:'pid',:'tid','push_candidate','pm5:' || :'tid','{}','infinity')""", pid=pid, tid=tid)
+    try:
+        old = merge(pid, tid)
+        post(owner, URL + "/read", {"keys": [f"merge:{old}"], "read": True})
+        assert not keys(owner, pid)[f"merge:{old}"]["unread"]
+        decide(owner, old, "approve", 202)
+        assert owner.get(f"/api/v1/tasks/{tid}").body["state"] == "MERGE_PENDING"
+        assert not keys(owner, pid)
+    finally:
+        execute("delete from engine.git_ops where task_id=:'tid' and kind in ('push_candidate','merge')", tid=tid)
+    execute("update engine.tasks set target_sha=repeat('d',40) where id=:'tid'", tid=tid)
     new = merge(pid, tid)
     assert keys(owner, pid)[f"merge:{new}"]["unread"] is True
 
@@ -170,9 +210,30 @@ def test_fleet_scope(project, tmp_path):  # PM5-R9 PM5-R8
         admin("grant", "--username", username, "--role", "fleet_admin")
         assert f"attention:{fid}" in keys(op, None)
         assert f"attention:{fid}" not in keys(owner, None)
+        before = inbox(owner)["unread_count"]
+        mixed = execute("""insert into engine.attentions(project_id,agent_id,dedup_key,severity,message)
+                           values (:'pid',:'agent',gen_random_uuid()::text,'critical','Agent fault') returning id""",
+                        pid=pid, agent=agent["agent_id"])[0]
+        key = f"attention:{mixed}"
+        assert key not in keys(owner, pid)
+        assert inbox(owner)["unread_count"] == before
+        assert owner.post(URL + "/read", {"keys": [key], "read": True}).status == 404
+        assert keys(op, pid)[key]["unread"]
+        post(op, f"/api/v1/attentions/{mixed}/ack", {})
+        # The owner has no grant on the other board, even after gaining the fleet role.
+        remote = execute("""insert into engine.attentions(project_id,agent_id,dedup_key,severity,message)
+                            values (:'pid',:'agent',gen_random_uuid()::text,'critical','Remote fault') returning id""",
+                         pid=other, agent=agent["agent_id"])[0]
+        admin("grant", "--username", owner_name, "--role", "fleet_admin")
+        item = keys(owner, None)[f"attention:{remote}"]
+        assert item["project_name"] is None and item["task_id"] is None and item["link"] == "/agents"
+        post(owner, f"/api/v1/attentions/{remote}/ack", {})
     finally:
         if not existing:
             execute("""delete from engine.user_roles where role='fleet_admin'
                        and user_id=(select id from engine.users where username=:'username')""", username=username)
         if owner_was_admin:
             admin("grant", "--username", owner_name, "--role", "fleet_admin")
+        else:
+            execute("""delete from engine.user_roles where role='fleet_admin'
+                       and user_id=(select id from engine.users where username=:'username')""", username=owner_name)
