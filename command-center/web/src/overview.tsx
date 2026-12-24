@@ -176,10 +176,15 @@ export function Overview({ go }: { go: (p: string) => void }) {
                   <td>{ratio === null ? <span title="沒有已核准的任務範圍">N/A</span>
                     : <span title={`${p.progress_numerator} / ${p.progress_denominator}`}>{Math.round(ratio * 100)}%（{p.progress_numerator}/{p.progress_denominator}）</span>}</td>
                   <td className="counts">
-                    {STATES.map((s) => (
-                      <span key={s} data-testid="state-count" data-project-id={p.id} data-state={s} data-count={p.counts[s] ?? 0}
-                        className={`pill st-${s} ${(p.counts[s] ?? 0) === 0 ? 'zero' : ''}`}>{STATE_LABEL[s]} {p.counts[s] ?? 0}</span>
-                    ))}
+                    {STATES.map((s) => {
+                      const n = p.counts[s] ?? 0;
+                      const to = `/tasks?project_id=${p.id}&state=${s}`; // PM-2: the number opens the task page with that filter
+                      return n === 0
+                        ? <span key={s} data-testid="state-count" data-project-id={p.id} data-state={s} data-count={0} className={`pill st-${s} zero`}>{STATE_LABEL[s]} 0</span>
+                        : <a key={s} href={to} data-testid="state-count" data-project-id={p.id} data-state={s} data-count={n}
+                            className={`pill st-${s} pm-count-link`} title={`查看「${STATE_LABEL[s]}」的任務`}
+                            onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); go(to); }}>{STATE_LABEL[s]} {n}</a>;
+                    })}
                   </td>
                   <td>{fmt(p.last_updated)}</td>
                   <td>
