@@ -184,13 +184,13 @@ export function TasksPage({ go }: { go: (p: string) => void }) {
   const data = tasks.data;
   const items = data?.items ?? [];
   const fields: FilterFieldDef[] = useMemo(() => [
-    { key: 'project_id', label: '專案', options: projects.data ?? [], status: choiceStatus(projects), onRetry: reloadProjects },
+    { key: 'project_id', label: '專案', options: projects.data ?? [], status: choiceStatus(projects), onRetry: reloadChoices },
     { key: 'state', label: '狀態', options: FLOW_ORDER.map((s) => ({ value: s, label: STATE_LABEL[s] ?? s })) },
     { key: 'priority', label: '優先度', options: [0, 1, 2, 3, 4].map((p) => ({ value: String(p), label: `P${p}` })) },
     { key: 'agent_id', label: 'Agent', options: [...[...(agents.data?.items ?? [])].sort((a, b) => a.unix_user.localeCompare(b.unix_user))
       .map((a) => ({ value: a.id, label: `${a.unix_user}（${a.id.slice(0, 8)}）` })), { value: NONE, label: NONE_LABEL.agent! }],
-      status: choiceStatus(agents), onRetry: reloadAgents },
-  ], [projects.data, projects.failed, agents.data, agents.failed, reloadProjects, reloadAgents]);
+      status: choiceStatus(agents), onRetry: reloadChoices },
+  ], [projects.data, projects.failed, agents.data, agents.failed, reloadChoices]);
   // a chip must read as text even before the choices have loaded, or for a value that is not among them
   const valueLabel = (field: FilterField, v: string): string => {
     const known = fields.find((f) => f.key === field)?.options.find((o) => o.value === v)?.label;

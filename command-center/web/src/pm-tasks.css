@@ -47,7 +47,7 @@
 .pm-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 10px; }
 .pm-result { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
 
-.pm-list { overflow-x: auto; } /* many optional columns scroll inside the card, never the page */
+.pm-list { overflow-x: auto; overflow-anchor: none; } /* many optional columns scroll inside the card, never the page; no scroll anchoring: a refresh that reorders the rows must not drag the page along with a moved row */
 .pm-busy { opacity: .6; transition: opacity .2s .15s; }
 .pm-table { width: 100%; border-collapse: separate; border-spacing: 0; }
 .pm-table th, .pm-table td { text-align: left; padding: 7px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: middle; }

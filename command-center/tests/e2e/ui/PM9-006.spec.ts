@@ -24,7 +24,7 @@ async function hold(page: Page, method: string, projectId: string) {
     await gate;
     return route.continue();
   });
-  return { open: async () => { open(); await page.unroute(pattern); }, seen: () => seen };
+  return { open: async () => { open(); }, seen: () => seen };  // the handler stays: unrouting while it waits made Playwright settle the route twice
 }
 
 test('PM9-006 | 等待回應時的輸入不丟失，也不覆蓋別人的新版本', {

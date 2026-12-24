@@ -20,7 +20,7 @@ async function hold(page: Page, method: string, suffix: string) {
     await gate;
     return route.continue();
   });
-  return { open: async () => { open(); await page.unroute(pattern); }, seen: () => seen };
+  return { open: async () => { open(); }, seen: () => seen };  // the handler stays: unrouting while it waits made Playwright settle the route twice
 }
 
 test('PM7-005 | 儲存等待期間表單鎖住，不會丟失或蓋掉輸入', {
