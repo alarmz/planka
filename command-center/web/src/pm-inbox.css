@@ -1,0 +1,44 @@
+/* PM-5 收件匣 (ADR-0028 §6). Colours come from the variables of styles.css only. */
+.inbox-badge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--accent);
+  color: var(--card); font-size: 12px; font-weight: 600; line-height: 18px; text-align: center; vertical-align: 1px; }
+
+.inbox-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
+.inbox-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.inbox-chip { padding: 5px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); color: var(--ink); }
+.inbox-chip:hover { border-color: var(--accent); }
+.inbox-chip.on { background: var(--accent); border-color: var(--accent); color: var(--card); font-weight: 600; }
+.inbox-chip:focus-visible, .inbox-bar button:focus-visible, .inbox-state button:focus-visible, .inbox-toggle:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.inbox-state { margin: 0; }
+.inbox-state p { margin: 0 0 10px; } .inbox-state p:last-child { margin-bottom: 0; }
+
+.inbox-list { list-style: none; margin: 0; padding: 0; overflow: hidden; }
+.inbox-row { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
+.inbox-row:last-child { border-bottom: 0; }
+.inbox-row:hover, .inbox-row:focus-within { background: var(--bg); }
+.inbox-open { flex: 1; min-width: 0; display: grid; grid-template-columns: 8px 104px minmax(0, 1fr) auto; align-items: center; gap: 12px;
+  padding: 10px 12px 10px 14px; color: var(--ink); font-weight: 400; }
+.inbox-open:hover { text-decoration: none; }
+.inbox-open:focus { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 6px; }
+.inbox-row.unread .inbox-open { font-weight: 700; }
+.inbox-dot, .inbox-dot-space { width: 8px; height: 8px; border-radius: 50%; }
+.inbox-dot { background: var(--accent); }
+.inbox-type { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.inbox-icon { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; border: 1px solid currentColor;
+  font-size: 11px; line-height: 1; }
+.inbox-type.tone-accent { color: var(--accent); } .inbox-type.tone-warn { color: var(--warn); }
+.inbox-type.tone-ok { color: var(--ok); } .inbox-type.tone-bad { color: var(--bad); }
+.inbox-title { min-width: 0; overflow-wrap: anywhere; }
+.inbox-time { white-space: nowrap; font-weight: 400; }
+/* shown on hover or when the row has the keyboard focus; it stays in the tab order either way */
+.inbox-toggle { margin: 0 14px 0 4px; white-space: nowrap; opacity: 0; }
+.inbox-row:hover .inbox-toggle, .inbox-row:focus-within .inbox-toggle { opacity: 1; }
+@media (hover: none) { .inbox-toggle { opacity: 1; } }
+
+.inbox-hint { margin-top: 12px; }
+.inbox-hint kbd { font-family: inherit; font-size: 11px; padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--card); }
+@media (max-width: 720px) {
+  .inbox-open { grid-template-columns: 8px minmax(0, 1fr); }
+  .inbox-type { grid-column: 2; } .inbox-title { grid-column: 2; } .inbox-time { grid-column: 2; }
+}
