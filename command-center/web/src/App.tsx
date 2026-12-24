@@ -1,6 +1,6 @@
 // Command Center web shell (W5/W7, ADR-0010 §7): login, project list, task detail, test-run page.
 // data-testid / data-state attributes carry raw enums for tests; visible text is zh-TW.
-import { Fragment, useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, ApiError, post, put, type Agent, type Approval, type Attempt, type Attention, type Dashboard, type EligibleAgents, type Project,
   type Question, type Sync, type Task, type TestRun } from './api';
 import { AGENT_LABEL, canWrite, Crumb, Denied, fmt, Link, PollWarnings, STATE_LABEL, usePoll } from './common';
@@ -14,7 +14,7 @@ import { CasePage, RunEvidence, TestCenter } from './tests';
 import { GuidancePage } from './guidance';
 import { InboxBadge, InboxPage } from './inbox';
 import { InsightsPage } from './insights';
-import { MilestonesPage } from './milestones';
+import { MilestoneSelect, MilestonesPage } from './milestones';
 import { Palette } from './palette';
 import { NAV_EVENT } from './route';
 import { TasksPage } from './tasks';
@@ -191,7 +191,15 @@ const BLOCK_LABEL = (r: string, title: (id: string) => string) => (r.startsWith(
   : r.startsWith('prerequisite_canceled:') ? `前置任務「${title(r.slice(22))}」已取消，需重新規劃` : r);
 
 function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
-  const task = usePoll(() => api<Task>(`/tasks/${taskId}`), 2000, [taskId]);
+  const task = usePoll(() => api<Task & { milestone_id: string | null }>(`/tasks/${taskId}`), 2000, [taskId]);
+  // TaskPage is keyed by taskId. Polls and ref reattachments must not steal the reader's scroll position.
+  const revealed = useRef(false);
+  const revealQuestion = useCallback((panel: HTMLDivElement | null) => {
+    if (panel && !revealed.current && window.location.hash === '#questions') {
+      revealed.current = true;
+      panel.scrollIntoView({ block: 'center' });
+    }
+  }, []);
   const pid = task.data?.project_id;
   const roleQ = usePoll(() => (pid ? api<Dashboard>(`/dashboard?project_id=${pid}`) : Promise.resolve(null)), 0, [pid]);
   const role = roleQ.data?.projects.find((p) => p.id === pid)?.role ?? null;
@@ -199,7 +207,9 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
   const questions = usePoll(() => (denied ? Promise.resolve({ items: [] as Question[] })
     : api<{ items: Question[] }>(`/tasks/${taskId}/questions`)), 2000, [taskId, denied, task.data?.open_question_id]);
   const [answerError, setAnswerError] = useState<{ id: string; message: string } | null>(null);
-  const attempts = usePoll(() => (denied ? Promise.resolve({ items: [] as Attempt[] }) : api<{ items: Attempt[] }>(`/tasks/${taskId}/attempts`)), 2000, [taskId, denied]);
+  type AttemptList = { items: (Attempt & { guidance_revision?: number | null })[] };
+  const attempts = usePoll(() => (denied ? Promise.resolve<AttemptList>({ items: [] })
+    : api<AttemptList>(`/tasks/${taskId}/attempts`)), 2000, [taskId, denied]);
   const runs = usePoll(() => (denied ? Promise.resolve({ items: [] as TestRun[] }) : api<{ items: TestRun[] }>(`/tasks/${taskId}/test-runs`)), 5000, [taskId, denied]);
   const blocked = (task.data?.block_reasons.length ?? 0) > 0;
   const siblings = usePoll(() => (pid && blocked ? api<{ items: Task[] }>(`/projects/${pid}/tasks`) : Promise.resolve({ items: [] as Task[] })), 0, [pid, blocked]);
@@ -227,6 +237,9 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
           <div><span className="muted">版本</span><span data-testid="task-version">{t.version}</span></div>
           <div><span className="muted">租約</span><span data-testid="lease-state" data-state={active ? 'active' : 'none'}>
             {active ? `有效（epoch ${active.lease_epoch}）` : '無'}</span></div>
+          <div><span className="muted">里程碑</span>
+            <MilestoneSelect taskId={taskId} projectId={t.project_id} value={t.milestone_id} canEdit={canWrite(role)} onChange={task.reload} />
+          </div>
           <div><span className="muted">Planka 卡片</span><span data-testid="card-state" data-state={t.card_state}>
             {t.card_state === 'deleted' ? '已在 Planka 被刪除（等待 owner 決定：還原卡片或取消任務）' : (t.planka_card_id ?? '投影中…')}</span></div>
           {t.spec_revision_id && <div><span className="muted">規格版本</span><code data-testid="spec-revision" data-revision-id={t.spec_revision_id}>
@@ -249,9 +262,9 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
             <span data-testid="retry-at" data-at={t.not_before}>{fmt(t.not_before)}</span></div>}
         </div>
       </div>
-      {openQuestion ? <QuestionPanel key={openQuestion.id} question={openQuestion} reload={reloadQuestions}
+      {openQuestion ? <div ref={revealQuestion}><QuestionPanel key={openQuestion.id} question={openQuestion} reload={reloadQuestions}
         error={answerError?.id === openQuestion.id ? answerError.message : undefined}
-        setError={(message) => setAnswerError(message ? { id: openQuestion.id, message } : null)} />
+        setError={(message) => setAnswerError(message ? { id: openQuestion.id, message } : null)} /></div>
         : answerError && <div className="banner error" data-testid="question-error" role="alert">{answerError.message}</div>}
       {t.open_question_id && !openQuestion && questions.error && <Denied error={questions.error} />}
       {canWrite(role) && <TaskControls t={t} role={role} reload={task.reload} />}
@@ -262,7 +275,9 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
         <tbody>
           {rows.map((a) => (
             <tr key={a.id} data-testid="attempt-row" data-state={a.state} data-failure-class={a.failure_class ?? ''}>
-              <td>{a.seq}</td><td>{a.stage_kind}</td>
+              <td>{a.seq}</td><td>{a.stage_kind}
+                {a.guidance_revision != null && <div className="muted small" data-testid="attempt-guidance">指引 第 {a.guidance_revision} 版</div>}
+              </td>
               <td><span className={`pill at-${a.state}`}>{ATTEMPT_LABEL[a.state] ?? a.state}</span></td>
               <td>{a.agent_id ? <>{agentOf(a.agent_id) ?? ''} <code className="muted">{a.agent_id.slice(0, 8)}</code></> : '—'}</td><td>{a.lease_epoch ?? '—'}</td>
               <td>{a.exit_code ?? '—'}</td><td>{a.failure_class ?? '—'}</td><td>{fmt(a.started_at)}</td><td>{fmt(a.finished_at)}</td>
