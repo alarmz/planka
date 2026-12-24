@@ -66,7 +66,7 @@ test('PM8-011 | 預覽：首次失敗、重試與里程碑改名', {
 
   projectsFail = false;
   await project.getByTestId('peek-retry').click();
-  await expect(project).toHaveText(`${label} 專案`);
+  await expect(project).toHaveText(`${label} 看板`); // the Engine project is named after the seeded board
 
   questionsFail = false;
   await questions.getByTestId('peek-retry').click();

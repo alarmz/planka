@@ -53,7 +53,15 @@ test('PM8-005 | 任務清單的 Space 預覽', {
   await expect(rows.nth(1)).toBeFocused();
   await expect(panel).toHaveAttribute('data-peek-task', secondId);
   await expect(panel.getByTestId('peek-title')).toHaveText(second.title as string);
-  await expect(panel.getByTestId('peek-agent')).toContainText('claude-ai01'); // the pinned agent (no runner: nothing claimed)
+  // the list is newest first, so which row holds the pinned task is read from the tasks themselves; one of the two is pinned
+  const agentText = (t: Record<string, unknown>) => (t.pinned_agent ? 'claude-ai01' : '未指定'); // no runner: nothing claimed
+  expect([first, second].filter((t) => t.pinned_agent).length, 'exactly one of the two tasks is pinned').toBe(1);
+  await expect(panel.getByTestId('peek-agent')).toContainText(agentText(second));
+  await page.keyboard.press('k');
+  await expect(panel).toHaveAttribute('data-peek-task', firstId);
+  await expect(panel.getByTestId('peek-agent')).toContainText(agentText(first));
+  await page.keyboard.press('j');
+  await expect(panel).toHaveAttribute('data-peek-task', secondId);
   await checkpoint(page, info, '02-peek-second');
 
   // R7: Esc closes it and the focus is back on the row
