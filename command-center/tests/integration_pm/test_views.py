@@ -5,10 +5,14 @@ Users of the stack: operator (operator grant on every seeded project), owner (ow
 uses first: the stack is shared with the other suites."""
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from uuid import uuid4
 
 import pytest
+from cc_testkit import dbw
 from cc_testkit.dbq import query
 from cc_testkit.http import Client, Resp
 from cc_testkit.stack import Stack, admin
@@ -47,6 +51,80 @@ def clear_mine(c: Client) -> None:
 
 def audits(view_id: str) -> list[dict[str, Any]]:
     return query("select actor, action, result, correlation_id from engine.audit where object = %s order by id", [f"view:{view_id}"])
+
+
+def view_audits_of(r: Resp) -> list[dict[str, Any]]:
+    """Every view.* audit row written by the request that got this answer (found by its correlation id, so what other
+    suites write on the shared stack at the same time does not count)."""
+    cid = {k.lower(): val for k, val in r.headers.items()}.get("x-correlation-id")
+    assert cid, f"the answer carries no correlation id: HTTP {r.status} {r.body}"
+    return query("select action, object, result from engine.audit where correlation_id = %s and action like 'view.%%'", [cid])
+
+
+# ---- a second database session that holds a lock, so a request can be made to wait at a known place (FIX-W7 #1)
+# The session takes the lock the request will need (the advisory lock of a project's list of shared views, or the row of
+# one view) and keeps it until the owner's grant on the project is no longer "owner" - each statement of the loop sees
+# what is committed by then - or for 20 seconds at most. `tag` is a second advisory lock that only names the session.
+HOLD = """
+select set_config('cc.tag', :'tag', false), set_config('cc.scope', :'scope', false), set_config('cc.view', :'view', false),
+       set_config('cc.project', :'project', false), set_config('cc.username', :'username', false);
+do $$
+declare i int := 0;
+begin
+  if current_setting('cc.scope') <> '' then
+    perform pg_advisory_xact_lock(hashtextextended(current_setting('cc.scope'), 0));
+  end if;
+  if current_setting('cc.view') <> '' then
+    perform 1 from engine.saved_views where id = current_setting('cc.view')::uuid for update;
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended(current_setting('cc.tag'), 0));
+  while i < 200 and exists (select 1 from engine.project_grants g join engine.users u on u.id = g.user_id
+                            where g.project_id = current_setting('cc.project')::uuid
+                              and u.username = current_setting('cc.username') and g.role = 'owner') loop
+    perform pg_sleep(0.1);
+    i := i + 1;
+  end loop;
+end $$;
+"""
+HOLDER = """select pid from pg_locks where locktype = 'advisory' and granted and objsubid = 1
+            and ((classid::bigint << 32) | objid::bigint) = hashtextextended(%s, 0)"""
+WAITING = "select count(*)::int as n from pg_locks w where not w.granted and %s = any(pg_blocking_pids(w.pid))"
+
+
+def wait_for(what: str, fn: Callable[[], Any], timeout: float = 15.0) -> Any:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        v = fn()
+        if v:
+            return v
+        time.sleep(0.1)
+    raise AssertionError(f"precondition: {what}")
+
+
+def change_grant(stack: Stack, project_id: str, to: str) -> None:
+    """Take the owner's grant away ("revoke") or make it another role."""
+    username = stack.env["CC_OWNER_USERNAME"]
+    if to == "revoke":
+        assert admin("revoke", "--username", username, "--project-id", project_id) == {"revoked": 1}
+    else:
+        admin("grant", "--username", username, "--project-id", project_id, "--role", to)
+
+
+def while_waiting(stack: Stack, project_id: str, request: Callable[[], Resp], to: str, scope: str = "", view: str = "") -> Resp:
+    """The answer to `request` when the owner's grant changes to `to` while the request waits for the lock (`scope`: the
+    advisory lock of a list of views; `view`: the row of a view). The grant change is committed before the lock is free."""
+    tag = f"pm4-race:{uuid4()}"
+    with ThreadPoolExecutor(2) as pool:
+        holder = pool.submit(dbw.execute, HOLD, tag=tag, scope=scope, view=view, project=project_id,
+                             username=stack.env["CC_OWNER_USERNAME"])
+        pid = wait_for("the other session holds the lock", lambda: [r["pid"] for r in query(HOLDER, [tag])])[0]
+        answer = pool.submit(request)
+        wait_for("the request waits for the lock of the other session", lambda: query(WAITING, [pid])[0]["n"])
+        assert not answer.done(), "precondition: the request is still waiting when the grant changes"
+        change_grant(stack, project_id, to)
+        r = answer.result(timeout=60)
+        holder.result(timeout=60)
+    return r
 
 
 @pytest.fixture
@@ -168,6 +246,48 @@ def test_pm4_r5_validation_does_not_reveal_a_hidden_view(world):
     assert patch(who["operator"], team["id"], name="").status == 403
 
 
+# ---------------------------------------------------------------- PM4-R5 (FIX-W7 #1): the grant changes while the write waits
+REFUSED = {"revoke": (404, "not_found"), "operator": (403, "forbidden")}
+
+
+@pytest.mark.parametrize("to", ["revoke", "operator"])
+@pytest.mark.parametrize("full", [False, True])
+def test_pm4_r5_create_shared_is_refused_when_the_grant_changes_while_it_waits_for_the_list(world, to, full):
+    """The owner check passes, the request waits for the project's list of shared views, an administrator takes the
+    grant away (or makes it operator) and commits: the write must be refused like any request without the role - also
+    when the list is full, where a 409 would tell that the project exists and how many views it has."""
+    stack, project_id, _label, who = world
+    kept = [create(who["owner"], f"共用 {i + 1}", "state=RUNNING", project_id).body for i in range(20 if full else 1)]
+    r = while_waiting(stack, project_id, lambda: create(who["owner"], "等待時被撤權", "state=DONE", project_id), to,
+                      scope=f"saved_views:project:{project_id}")
+    assert (r.status, r.body["code"]) == REFUSED[to], r.body
+    assert "limit" not in str(r.body)
+    if to == "revoke":
+        ghost = create(who["outsider"], "外人", "state=DONE", str(uuid4()))
+        assert r.body["message"] == ghost.body["message"], "reads like a project that does not exist"
+    assert view_audits_of(r) == []
+    assert query("select id::text as id, name, query from engine.saved_views where project_id = %s order by created_at, id",
+                 [project_id]) == [{"id": v["id"], "name": v["name"], "query": v["query"]} for v in kept]
+
+
+@pytest.mark.parametrize("to", ["revoke", "operator"])
+def test_pm4_r5_update_and_delete_shared_are_refused_when_the_grant_changes_while_they_wait_for_the_view(world, to):
+    stack, project_id, _label, who = world
+    acts: list[Callable[[str], Resp]] = [lambda vid: patch(who["owner"], vid, name="等待時被撤權", query="state=DONE"),
+                                         lambda vid: delete(who["owner"], vid)]
+    for act in acts:
+        admin("grant", "--username", stack.env["CC_OWNER_USERNAME"], "--project-id", project_id, "--role", "owner")
+        v = create(who["owner"], "共用", "state=RUNNING", project_id).body
+        before = audits(v["id"])
+        r = while_waiting(stack, project_id, lambda act=act, v=v: act(v["id"]), to, view=v["id"])
+        assert (r.status, r.body["code"]) == REFUSED[to], r.body
+        if to == "revoke":
+            assert r.body["message"] == delete(who["outsider"], str(uuid4())).body["message"], "reads like a view that does not exist"
+        assert view_audits_of(r) == []
+        assert audits(v["id"]) == before
+        assert by_id(who["operator"], v["id"]) == {**v, "can_edit": False}, "the view is as it was"
+
+
 # ---------------------------------------------------------------- PM4-R6
 def test_pm4_r6_shared_views_of_a_project_i_have_no_grant_on_are_not_listed(world):
     stack, project_id, _label, who = world
@@ -268,6 +388,20 @@ def test_pm4_r10_the_21st_shared_view_of_a_project_is_409(world):
     assert create(who["owner"], "我的不受影響", "state=RUNNING").status == 201
 
 
+def test_pm4_r10_two_requests_for_the_last_free_place_only_one_gets_it(world):
+    """Without the lock per list every request counts 19 (or 49) and every one inserts."""
+    _stack, project_id, _label, who = world
+    for pid, limit in ((project_id, 20), (None, 50)):
+        for i in range(limit - 1):
+            assert create(who["owner"], f"第 {i + 1} 個", "state=RUNNING", pid).status == 201, i
+        with ThreadPoolExecutor(4) as pool:
+            racing = [pool.submit(create, who["owner"], f"搶最後一格 {n}", "state=RUNNING", pid) for n in range(4)]
+            answers = [f.result(timeout=60) for f in racing]
+        assert sorted(r.status for r in answers) == [201, 409, 409, 409], [r.body for r in answers]
+        assert all(r.body["code"] == "view_limit" for r in answers if r.status == 409)
+        assert len([v for v in listed(who["owner"]) if v["project_id"] == pid]) == limit
+
+
 def test_views_are_listed_oldest_first(world):
     _stack, _project_id, _label, who = world
     ids = [create(who["operator"], name, "state=RUNNING").body["id"] for name in ("丙", "甲", "乙")]
@@ -303,12 +437,22 @@ def test_pm4_r11_create_update_delete_each_write_one_audit_row(world):
 def test_pm4_r11_refused_writes_leave_no_audit_row(world):
     _stack, project_id, _label, who = world
     before = query("select count(*)::int as n from engine.audit where action like 'view.%%'")[0]["n"]
-    v = create(who["owner"], "共用", "state=RUNNING", project_id).body
-    assert create(who["operator"], "", "state=RUNNING").status == 400
-    assert create(who["operator"], "想共用", "state=RUNNING", project_id).status == 403
-    assert patch(who["operator"], v["id"], name="x").status == 403
-    assert delete(who["outsider"], v["id"]).status == 404
-    assert patch(who["owner"], v["id"], query="page=2").status == 400
+    made = create(who["owner"], "共用", "state=RUNNING", project_id)
+    v = made.body
+    assert [(a["action"], a["object"], a["result"]) for a in view_audits_of(made)] == [("view.create", f"view:{v['id']}", "ok")], \
+        "precondition: the rows of one request are found by its correlation id"
+    refused = [(create(who["operator"], "", "state=RUNNING"), 400),
+               (create(who["operator"], "想共用", "state=RUNNING", project_id), 403),
+               (create(who["outsider"], "想共用", "state=RUNNING", project_id), 404),
+               (patch(who["operator"], v["id"], name="x"), 403),
+               (delete(who["operator"], v["id"]), 403),
+               (patch(who["outsider"], v["id"], name="x"), 404),
+               (delete(who["outsider"], v["id"]), 404),
+               (patch(who["owner"], v["id"], query="page=2"), 400)]
+    for r, status in refused:
+        assert r.status == status, r.body
+        # FIX-W7 #8: nothing at all under view.* for the refused request - not for this view, not for any other object
+        assert view_audits_of(r) == [], (status, r.body)
     assert [a["action"] for a in audits(v["id"])] == ["view.create"]
     # other suites may write view.* rows at the same time on a shared stack, so only this view's own rows are exact;
     # the total can only have grown by what this test did successfully (one create) or by others
