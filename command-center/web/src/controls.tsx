@@ -51,13 +51,16 @@ export function Segmented<T extends string>({ label, value, options, onChange, t
 
 /** A button that opens a panel under it. Esc closes and returns focus to the button; a click or Tab outside closes;
  *  ↑/↓ move between the panel's controls. The open state is the menu's own, so a data refresh of the page does not close it. */
-export function Menu({ label, title, testid, align = 'start', children }: { label: ReactNode; title: string; testid?: string;
-  align?: 'start' | 'end'; children: (close: () => void) => ReactNode }) {
+export function Menu({ label, title, testid, align = 'start', onOpen, children }: { label: ReactNode; title: string; testid?: string;
+  align?: 'start' | 'end'; onOpen?: () => void; children: (close: () => void) => ReactNode }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const close = useCallback(() => { setOpen(false); button.current?.focus(); }, []);
+  const opened = useRef(onOpen);
+  opened.current = onOpen;
+  useEffect(() => { if (open) opened.current?.(); }, [open]); // each opening: the place to read the choices again
   useEffect(() => {
     if (!open) return;
     if (!panel.current?.contains(document.activeElement)) focusFirst(panel.current);
@@ -111,14 +114,16 @@ export function CheckList({ options, selected, onToggle, testid = 'check-option'
   );
 }
 
-export type FilterFieldDef = { key: string; label: string; options: Option[] };
+/** `status` is for choices that come from the server: `loading` before the first answer, `error` when the last read failed
+ *  (the choices shown may be old or missing); `onRetry` reads them again. Fixed choices leave both out. */
+export type FilterFieldDef = { key: string; label: string; options: Option[]; status?: 'loading' | 'error'; onRetry?: () => void };
 
 /** 「＋ 篩選」: pick a field, then tick its values (several values of one field are OR). Every tick applies at once and the
- *  menu stays open; 「‹ 欄位」 goes back to the fields. */
-export function FilterMenu({ fields, selected, onToggle, testid = 'filter-menu' }: { fields: FilterFieldDef[];
-  selected: Record<string, string[]>; onToggle: (field: string, value: string) => void; testid?: string }) {
+ *  menu stays open; 「‹ 欄位」 goes back to the fields. `onOpen` runs each time the menu opens. */
+export function FilterMenu({ fields, selected, onToggle, onOpen, testid = 'filter-menu' }: { fields: FilterFieldDef[];
+  selected: Record<string, string[]>; onToggle: (field: string, value: string) => void; onOpen?: () => void; testid?: string }) {
   return (
-    <Menu label="＋ 篩選" title="篩選" testid={testid}>
+    <Menu label="＋ 篩選" title="篩選" testid={testid} onOpen={onOpen}>
       {() => <FilterBody fields={fields} selected={selected} onToggle={onToggle} />}
     </Menu>
   );
@@ -135,6 +140,12 @@ function FilterBody({ fields, selected, onToggle }: { fields: FilterFieldDef[]; 
     last.current = field;
   }, [field]);
   const def = fields.find((f) => f.key === field);
+  const status = def?.status;
+  const count = def?.options.length;
+  useEffect(() => {
+    // the choices arrived or 「重試」 went away while it had the focus: the keyboard must not fall out of the menu
+    if (document.activeElement === document.body || document.activeElement === null) focusFirst(box.current, 'input:not(:disabled)');
+  }, [status, count]);
   return (
     <div ref={box} className="pm-filter">
       {!def ? (
@@ -156,7 +167,15 @@ function FilterBody({ fields, selected, onToggle }: { fields: FilterFieldDef[]; 
             <button type="button" className="link" data-testid="filter-back" onClick={() => setField(null)}>‹ 欄位</button>
             <strong>{def.label}</strong>
           </div>
-          <CheckList options={def.options} selected={selected[def.key] ?? []} onToggle={(v) => onToggle(def.key, v)} testid="filter-option" />
+          {def.status === 'error' && (
+            <p className="pm-menu-note pm-menu-error" role="alert" data-testid="filter-options-error">
+              <span>選項載入失敗，顯示的可能不完整。</span>
+              {def.onRetry && <button type="button" className="link" data-testid="filter-options-retry" onClick={def.onRetry}>重試</button>}
+            </p>
+          )}
+          {def.status === 'loading' && def.options.length === 0 ? <p className="muted small pm-menu-note" data-testid="filter-options-loading">載入中…</p>
+            : (def.status !== 'error' || def.options.length > 0)
+              && <CheckList options={def.options} selected={selected[def.key] ?? []} onToggle={(v) => onToggle(def.key, v)} testid="filter-option" />}
         </>
       )}
     </div>
