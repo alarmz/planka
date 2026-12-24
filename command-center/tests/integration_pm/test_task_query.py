@@ -112,3 +112,44 @@ def test_effective_agent(boards, tmp_path):  # PM1-R3 PM1-R4 PM1-R7
     assert get(viewer, project_id=a, agent_id=x["agent_id"])["total"] == 0
     assert [t["id"] for t in get(viewer, project_id=a, agent_id="none")["items"]] == [free]
     assert runner.finish(claim, exit_code=1).status == 200
+
+
+def test_unrecognized_agent(boards, tmp_path):  # PM1-R4 PM1-R7 FIX-W1 M1/m1
+    _, viewer, a, _, c = boards
+    foreign = register(tmp_path, "codex-ai01", [c])["agent_id"]
+    # Both foreign and nonexistent pins are unassigned within this project.
+    missing = str(uuid4())
+    execute("""insert into engine.tasks(project_id,title,capability,acceptance_policy,pinned_agent) values
+               (:'a','Foreign','dev','s1-default',:'foreign'),
+               (:'a','Missing','dev','s1-default',:'missing')""", a=a, foreign=foreign, missing=missing)
+    body = get(viewer, project_id=a, group_by="agent")
+    assert body["groups"] == [{"key": "none", "label": "未指定", "count": 2}]
+    assert {t["pinned_agent"] for t in body["items"]} == {foreign, missing}
+    for item in body["items"]:
+        assert item["agent_id"] is item["agent_unix_user"] is item["pinned_agent_unix_user"] is None
+    assert get(viewer, project_id=a, agent_id="none", group_by="agent") == body
+    assert get(viewer, project_id=a, agent_id=[foreign, missing])["total"] == 0
+
+
+def test_state_flow_in_both_directions(boards):  # PM1-R5 FIX-W1 M2
+    _, viewer, a, _, _ = boards
+    execute("""insert into engine.tasks(project_id,title,capability,acceptance_policy,state)
+               select :'a', s, 'dev', 's1-default', s from unnest(array['DONE','DRAFT','RUNNING']) as states(s)""", a=a)
+    for sort, expected in (("state", ["DRAFT", "RUNNING", "DONE"]), ("-state", ["DONE", "RUNNING", "DRAFT"])):
+        assert [t["state"] for t in get(viewer, project_id=a, sort=sort)["items"]] == expected
+
+
+def test_recent_updates_first_by_default(boards):  # PM1-R5 FIX-W1
+    _, viewer, a, _, _ = boards
+    execute("""insert into engine.tasks(project_id,title,capability,acceptance_policy,priority,created_at,updated_at) values
+               (:'a','A','dev','s1-default',2,'2026-01-01','2026-01-05'),
+               (:'a','B','dev','s1-default',1,'2026-01-02','2026-01-04'),
+               (:'a','C','dev','s1-default',0,'2026-01-03','2026-01-06')""", a=a)
+
+    def titles(**params):
+        return [t["title"] for t in get(viewer, project_id=a, **params)["items"]]
+
+    assert titles() == titles(sort="-updated_at") == ["C", "A", "B"]
+    assert titles(sort="updated_at") == ["B", "A", "C"]
+    assert titles(sort="created_at") == ["A", "B", "C"]
+    assert titles(sort="priority") == ["B", "A", "C"]

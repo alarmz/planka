@@ -24,7 +24,7 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
 
     @app.get(f"{api}/tasks")
     def tasks(request: Request, project_id: Repeated = None, state: Repeated = None, priority: Repeated = None,
-              agent_id: Repeated = None, milestone_id: Repeated = None, q: str | None = None, sort: str = "updated_at",
+              agent_id: Repeated = None, milestone_id: Repeated = None, q: str | None = None, sort: str = "-updated_at",
               group_by: str | None = None, limit: str = "50", cursor: str | None = None) -> dict[str, Any]:
         with tx(cfg.db_dsn) as conn:
             conn.execute("set transaction isolation level repeatable read, read only")
