@@ -3,8 +3,8 @@
 import { expect, test } from '@playwright/test';
 import { mergeSearch } from '../../web/src/route';
 import { FLOW_ORDER } from '../../web/src/stages';
-import { ago, CLEAR_FILTERS, DEFAULT_COLUMNS, DEFAULT_VIEW, groupKey, hasFilters, orderGroups, parseColumns, parseView, sectionsOf,
-  serializeColumns, tasksQuery, toggleValue, viewParams, viewToSearch, type TaskItem } from '../../web/src/viewstate';
+import { ago, CLEAR_FILTERS, columnsKey, DEFAULT_COLUMNS, DEFAULT_VIEW, footMode, groupKey, hasFilters, listPhase, orderGroups, parseColumns,
+  parseView, projectOptions, sectionsOf, serializeColumns, tasksQuery, toggleValue, viewParams, viewToSearch, type TaskItem } from '../../web/src/viewstate';
 
 const P1 = '11111111-1111-4111-8111-111111111111';
 const P2 = '22222222-2222-4222-8222-222222222222';
@@ -172,4 +172,65 @@ test('PM-CONTRACT §3.3 | ago: 剛剛, minutes, hours, 昨天, days, then the da
   expect(ago(at(3 * DAY), now)).toBe('3 天前');
   expect(ago(at(7 * DAY), now)).toBe('7 天前');
   expect(ago(at(8 * DAY), now)).toBe(new Date(now - 8 * DAY).toLocaleDateString('zh-TW'));
+});
+
+// ------------------------------------------------------------------ FIX-W5 (review PM-R5)
+
+test('PM2-R1 | FIX-W5 #1: 最近更新 is the API default (newest first, no sort sent); its reverse asks for the ascending order', () => {
+  expect(tasksQuery(DEFAULT_VIEW, 50), 'the default is left to the API: -updated_at since FIX-W1').toBe('/tasks?group_by=state&limit=50');
+  expect(tasksQuery(parseView('sort=updated_at'), 50)).toBe('/tasks?group_by=state&limit=50');
+  expect(tasksQuery(parseView('sort=-updated_at&group=none'), 50), '（反向）of newest-first is oldest-first, not the same list again')
+    .toBe('/tasks?sort=updated_at&limit=50');
+  expect(tasksQuery(parseView('sort=-priority&group=none'), 50), 'the other keys go out as they are').toBe('/tasks?sort=-priority&limit=50');
+  expect(tasksQuery(parseView('sort=created_at&group=none'), 50)).toBe('/tasks?sort=created_at&limit=50');
+  expect(viewToSearch(parseView('sort=-updated_at')), 'the address keeps the choice').toBe('sort=-updated_at');
+});
+
+test('PM2-R2 R9 | FIX-W5 #2: a result is shown only under the conditions it was read with', () => {
+  const A = 'state=DRAFT', B = 'state=RUNNING';
+  expect(listPhase({ shown: null, wanted: A, failed: false })).toBe('loading');
+  expect(listPhase({ shown: null, wanted: A, failed: true }), 'first load failed: error and 重試').toBe('error');
+  expect(listPhase({ shown: A, wanted: A, failed: false })).toBe('ready');
+  expect(listPhase({ shown: A, wanted: A, failed: true }), 'same conditions, a refresh failed: keep the list (shared warning)').toBe('ready');
+  expect(listPhase({ shown: A, wanted: B, failed: true }), 'the new conditions failed: the old rows are not theirs').toBe('error');
+  expect(listPhase({ shown: A, wanted: B, failed: false, total: 12 }), 'still on its way: old rows, marked as loading').toBe('switching');
+  expect(listPhase({ shown: A, wanted: B, failed: false, total: 0 }), 'an old empty result says nothing about the new conditions').toBe('loading');
+});
+
+test('PM2-R7 | FIX-W5 #2: the 200-row hint depends on what was loaded, not on what was asked for', () => {
+  expect(footMode(50, 205, 50)).toBe('more');
+  expect(footMode(150, 205, 150), '150 → 200 failed: 150 rows are on screen, 載入更多 stays').toBe('more');
+  expect(footMode(200, 205, 200)).toBe('narrow');
+  expect(footMode(40, 40, 50)).toBe('done');
+  expect(footMode(200, 200, 200)).toBe('done');
+  expect(footMode(199, 205, 200), 'a row left the result between two reads: still at the cap').toBe('narrow');
+});
+
+test('PM2-R6 | FIX-W5 #6: the column choice is stored per signed-in user', () => {
+  expect(columnsKey('alice')).toBe('cc.pm.tasks.columns:alice');
+  expect(columnsKey('alice')).not.toBe(columnsKey('bob'));
+  expect(columnsKey(null), 'who is signed in is not known yet: nothing is read or written').toBeNull();
+  expect(columnsKey(''), 'no shared key for a nameless user').toBeNull();
+});
+
+test('PM2-R14 | FIX-W5 #7: a search with a NUL character is dropped, the rest of the address stays', () => {
+  const v = parseView('state=READY&q=%00');
+  expect(v.q).toBe('');
+  expect(v.state).toEqual(['READY']);
+  expect(parseView('q=a%00b').q).toBe('');
+  expect(tasksQuery(v, 50)).toBe('/tasks?state=READY&group_by=state&limit=50');
+  expect(viewToSearch(v)).toBe('state=READY');
+  expect(tasksQuery({ ...DEFAULT_VIEW, q: 'a\u0000b' }, 50), 'never sent, whatever built the state').toBe('/tasks?group_by=state&limit=50');
+});
+
+test('PM2-R2 | FIX-W5 #8: project choices are /projects plus every project that has tasks (the 201st too), by name', () => {
+  const listed = Array.from({ length: 200 }, (_, i) => ({ id: `p${i}`, name: `專案 ${String(i).padStart(3, '0')}` }));
+  const groups = [{ key: 'p5', label: '專案 005', count: 3 }, { key: 'old', label: '專案 000 之前', count: 2 }];
+  const options = projectOptions(listed, groups);
+  expect(options).toHaveLength(201);
+  expect(options.map((o) => o.value).slice(0, 3), 'the oldest project, missing from the newest 200, in its place by name').toEqual(['p0', 'old', 'p1']);
+  expect(options[1]).toEqual({ value: 'old', label: '專案 000 之前' });
+  expect(options.filter((o) => o.value === 'p5'), 'no project twice').toEqual([{ value: 'p5', label: '專案 005' }]);
+  expect(projectOptions(listed, undefined)).toHaveLength(200);
+  expect(projectOptions([{ id: 'b', name: 'beta' }, { id: 'a', name: 'Alpha' }], []).map((o) => o.label)).toEqual(['Alpha', 'beta']);
 });
