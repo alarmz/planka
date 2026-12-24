@@ -29,6 +29,7 @@
 .pm-menu-item:hover, .pm-check:hover { background: var(--bg); }
 .pm-menu-head { display: flex; align-items: center; gap: 10px; padding: 4px 10px 8px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
 .pm-menu-note { padding: 8px 10px; }
+.pm-menu-error { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0; font-size: 13px; color: var(--bad); }
 .pm-check { flex-direction: row; align-items: center; gap: 8px; font-weight: 400; font-size: 14px; padding: 6px 10px; border-radius: 6px; cursor: pointer; }
 .pm-check input { margin: 0; padding: 0; flex: none; }
 .pm-check span { overflow-wrap: anywhere; }

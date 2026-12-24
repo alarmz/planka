@@ -42,6 +42,8 @@ const VALID: Record<FilterField, (v: string) => boolean> = {
   agent_id: (v) => v === NONE || UUID.test(v),
   milestone_id: (v) => v === NONE || UUID.test(v),
 };
+/** What PM-1 accepts as `q`: 1–100 characters, no NUL. Anything else would be answered 400 on every refresh. */
+const validSearch = (q: string): boolean => q.length >= 1 && q.length <= 100 && !q.includes('\u0000');
 const uniq = (xs: string[]) => [...new Set(xs)];
 const oneOf = <T extends string>(allowed: readonly T[], v: string | null, fallback: T): T => (allowed.includes(v as T) ? (v as T) : fallback);
 
@@ -54,7 +56,7 @@ export function parseView(search: string): ViewState {
   const group = oneOf(GROUPS, p.get('group'), DEFAULT_VIEW.group);
   return {
     ...filters,
-    q: q.length <= 100 ? q : '',
+    q: validSearch(q) ? q : '',
     sort: (SORT_KEYS as readonly string[]).includes(sort.replace(/^-/, '')) ? (sort as Sort) : DEFAULT_VIEW.sort,
     group,
     layout: oneOf(LAYOUTS, p.get('layout'), DEFAULT_VIEW.layout),
@@ -83,15 +85,50 @@ export const hasFilters = (v: ViewState): boolean => v.q !== '' || FILTER_FIELDS
 
 export const toggleValue = (list: string[], value: string): string[] => (list.includes(value) ? list.filter((x) => x !== value) : [...list, value]);
 
+/** The view's sort as PM-1's `sort`. 「最近更新」 is the API default (`-updated_at`, newest first: FIX-W1), so nothing is sent
+ *  for it and its reverse is the ascending `updated_at`. The other keys mean the same on both sides. */
+function apiSort(sort: Sort): string | null {
+  if (sort === 'updated_at') return null;
+  return sort === '-updated_at' ? 'updated_at' : sort;
+}
+
 /** The PM-1 request for this view. `limit` is the number of rows to show: a refresh re-reads them in one request. */
 export function tasksQuery(v: ViewState, limit: number): string {
   const p = new URLSearchParams();
   for (const f of FILTER_FIELDS) v[f].forEach((x) => p.append(f, x));
-  if (v.q) p.set('q', v.q);
-  if (v.sort !== DEFAULT_VIEW.sort) p.set('sort', v.sort);
+  if (validSearch(v.q)) p.set('q', v.q);
+  const sort = apiSort(v.sort);
+  if (sort) p.set('sort', sort);
   if (v.group !== 'none') p.set('group_by', v.group);
   p.set('limit', String(Math.min(MAX_ROWS, Math.max(1, Math.trunc(limit)))));
   return `/tasks?${p.toString()}`;
+}
+
+/** What the list area shows. A result belongs to the conditions (filters, search, sort) it was read with:
+ *  - same conditions → `ready`, also when a refresh failed (the list stays, the shared warning says so);
+ *  - other conditions, their request failed → `error` (the old rows are not an answer to the new question);
+ *  - other conditions, request on its way → `switching` (old rows dimmed and marked as loading, so the page does not jump),
+ *    or `loading` when there is nothing to keep. `shown`/`wanted` are `tasksQuery` without grouping and paging. */
+export type ListPhase = 'loading' | 'error' | 'ready' | 'switching';
+export function listPhase(s: { shown: string | null; wanted: string; failed: boolean; total?: number }): ListPhase {
+  if (s.shown === s.wanted) return 'ready';
+  if (s.failed) return 'error';
+  return s.shown !== null && (s.total ?? 0) > 0 ? 'switching' : 'loading';
+}
+
+/** Under the list: nothing more to load, 「載入更多」, or the hint to narrow the filter. `loadedLimit` is the `limit` of the
+ *  request that produced the rows on screen, so a failed 150 → 200 keeps 「載入更多」 instead of claiming the cap was reached. */
+export function footMode(loaded: number, total: number, loadedLimit: number): 'done' | 'more' | 'narrow' {
+  if (loaded >= total) return 'done';
+  return loadedLimit >= MAX_ROWS ? 'narrow' : 'more';
+}
+
+/** The 專案 choices: `/projects` (the newest 200, with or without tasks) plus every project that has a task the user may see
+ *  (`groups` of `GET /tasks?group_by=project`, the whole result), so a project past the 200th can still be picked. By name. */
+export function projectOptions(projects: { id: string; name: string }[], groups: TaskGroup[] | undefined): { value: string; label: string }[] {
+  const byId = new Map(projects.map((p) => [p.id, p.name]));
+  for (const g of groups ?? []) if (!byId.has(g.key)) byId.set(g.key, g.label || g.key);
+  return [...byId].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label, 'zh-Hant'));
 }
 
 /** The group a task belongs to; the same keys PM-1 returns in `groups`. */
@@ -161,6 +198,9 @@ export const COLUMNS = ['project', 'agent', 'priority', 'updated_at', 'created_a
 export type Column = typeof COLUMNS[number];
 export const DEFAULT_COLUMNS: Column[] = ['project', 'agent', 'priority', 'updated_at'];
 export const COLUMNS_KEY = 'cc.pm.tasks.columns';
+/** Where one user's column choice is stored (only column names). Null while the signed-in user is not known: nothing is read
+ *  or written then, so two accounts in one browser never share or overwrite each other's choice. */
+export const columnsKey = (username: string | null | undefined): string | null => (username ? `${COLUMNS_KEY}:${username}` : null);
 
 export function parseColumns(raw: string | null): Column[] {
   if (raw === null) return [...DEFAULT_COLUMNS];

@@ -1,15 +1,15 @@
 // PM-2 任務頁 (ADR-0028 §3): every task the user may see, across projects — grouped, filtered, sorted, searched.
 // Filters, grouping, sorting, the search and the collapsed groups live in the address (viewstate.ts); the chosen columns are a
 // personal preference in localStorage. The list re-reads all loaded rows in one request every 5 s (`limit` = rows shown).
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
-import { api, type Agent, type Project } from './api';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent } from 'react';
+import { api, type Agent, type ApiError, type Project } from './api';
 import { fmt, Link, STATE_LABEL, usePoll } from './common';
 import { ago, CheckList, Chip, ErrorRetry, FilterMenu, Menu, Segmented, SelectField, type FilterFieldDef, type Option } from './controls';
 import { useSearch } from './route';
 import { FLOW_ORDER } from './stages';
-import { CLEAR_FILTERS, COLUMNS, COLUMNS_KEY, FILTER_FIELDS, hasFilters, MAX_ROWS, NONE, NONE_LABEL, PAGE_SIZE, parseColumns, parseView,
-  sectionsOf, serializeColumns, SORT_KEYS, tasksQuery, toggleValue, viewParams, type Column, type FilterField, type Group, type Layout,
-  type Sort, type SortKey, type TaskItem, type TaskPage, type ViewState } from './viewstate';
+import { CLEAR_FILTERS, COLUMNS, columnsKey, FILTER_FIELDS, footMode, hasFilters, listPhase, MAX_ROWS, NONE, NONE_LABEL, PAGE_SIZE, parseColumns,
+  parseView, projectOptions, sectionsOf, serializeColumns, SORT_KEYS, tasksQuery, toggleValue, viewParams, type Column, type FilterField,
+  type Group, type Layout, type Sort, type SortKey, type TaskItem, type TaskPage, type ViewState } from './viewstate';
 import './pm-tasks.css';
 
 const SORT_LABEL: Record<SortKey, string> = { updated_at: '最近更新', created_at: '建立時間', priority: '優先度', state: '狀態' };
@@ -24,10 +24,38 @@ const WAIT_LABEL: Record<string, string> = {
   project_concurrency_limit: '已達專案同時執行上限', retry_backoff: '重試退避中', no_idle_agent: '沒有閒置的 agent',
 };
 const SEARCH_DELAY_MS = 300;
+const CHOICES_MS = 60_000;
 
-function readColumns(): Column[] {
-  try { return parseColumns(window.localStorage.getItem(COLUMNS_KEY)); } catch { return parseColumns(null); }
+/** One user's column choice; the default columns while the signed-in user is not known. */
+function readColumns(username: string | null): Column[] {
+  const key = columnsKey(username);
+  try { return parseColumns(key ? window.localStorage.getItem(key) : null); } catch { return parseColumns(null); }
 }
+
+/** The choices of a filter that come from the server. Read on entry, every time the filter menu opens (`reload`) and once a
+ *  minute, so a project the user lost (or gained) is not offered (or missing) for the rest of the visit. This is not
+ *  `usePoll`: a failed read keeps what was read before and is reported in the menu itself (`failed`, with 重試), not by the
+ *  page's shared warning; a refusal (401/403/404) drops what was read. */
+function useChoices<T>(fn: () => Promise<T>): { data?: T; failed: boolean; reload: () => void } {
+  const [state, setState] = useState<{ data?: T; failed: boolean }>({ failed: false });
+  const read = useRef(fn);
+  read.current = fn;
+  const seq = useRef(0); // only the newest read may answer
+  const reload = useCallback(() => {
+    const mine = ++seq.current;
+    read.current().then(
+      (data) => { if (seq.current === mine) setState({ data, failed: false }); },
+      (e: ApiError) => { if (seq.current === mine) setState((s) => ({ data: [401, 403, 404].includes(e.status) ? undefined : s.data, failed: true })); },
+    );
+  }, []);
+  useEffect(() => {
+    reload();
+    const timer = window.setInterval(reload, CHOICES_MS);
+    return () => { seq.current += 1; window.clearInterval(timer); };
+  }, [reload]);
+  return { ...state, reload };
+}
+const choiceStatus = (c: { data?: unknown; failed: boolean }): FilterFieldDef['status'] => (c.failed ? 'error' : c.data === undefined ? 'loading' : undefined);
 
 function cell(c: Column, t: TaskItem) {
   if (c === 'project') return <span className="pm-clip" title={t.project_name}>{t.project_name}</span>;
@@ -63,18 +91,35 @@ export function TaskRow({ task: t, columns, go, tabIndex = -1, onFocus }: { task
   );
 }
 
-/** The title search: typing waits 300 ms, then replaces the address (one history entry per search, not per keystroke). */
-function SearchBox({ value, onCommit }: { value: string; onCommit: (q: string) => void }) {
+/** The title search: typing waits 300 ms, then replaces the address (one history entry per search, not per keystroke).
+ *  Text that is still waiting is dropped — never written later — when the address changes under it: browser back/forward
+ *  (the box then shows what that address says) and 「清除全部」 (`clearSignal` changes; the box empties). */
+function SearchBox({ value, onCommit, clearSignal }: { value: string; onCommit: (q: string) => void; clearSignal: number }) {
   const [text, setText] = useState(value);
   const written = useRef(value); // what this box last put in (or took from) the address
   const composing = useRef(false); // an input method is still building the word (注音、倉頡…): do not search half of it
   const timer = useRef<number | undefined>(undefined);
+  const reset = useCallback((q: string) => {
+    window.clearTimeout(timer.current);
+    written.current = q;
+    setText(q);
+  }, []);
   useEffect(() => {
-    if (value === written.current) return;
-    window.clearTimeout(timer.current); // back, a pasted link or 清除全部 changed it from outside
-    written.current = value;
-    setText(value);
-  }, [value]);
+    if (value !== written.current) reset(value); // back, a pasted link or 清除全部 changed the search itself
+  }, [value, reset]);
+  useEffect(() => {
+    // back/forward between two entries with the same `q` does not change `value`, but what was being typed belonged to the
+    // entry we left: without this the timer would write it over the entry we arrived at
+    const onPop = () => reset(parseView(window.location.search).q);
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [reset]);
+  const cleared = useRef(clearSignal);
+  useEffect(() => {
+    if (cleared.current === clearSignal) return;
+    cleared.current = clearSignal;
+    reset('');
+  }, [clearSignal, reset]);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const schedule = (next: string) => {
     window.clearTimeout(timer.current);
@@ -110,27 +155,42 @@ export function TasksPage({ go }: { go: (p: string) => void }) {
   const limit = more.key === rowsKey ? more.limit : PAGE_SIZE;
   const query = tasksQuery(view, limit);
   const group = view.group;
-  const tasks = usePoll(() => api<TaskPage>(query).then((d) => ({ ...d, query, group })), 5000, [query]);
-  const projects = usePoll(() => api<{ items: Project[] }>('/projects'), 0, []);
-  const agents = usePoll(() => api<{ items: Agent[] }>('/agents'), 0, []);
+  // every result carries what it was read with; an error carries the request it answers (a refresh of the previous
+  // conditions that failed says nothing about the new ones)
+  const tasks = usePoll(() => api<TaskPage>(query).then((d) => ({ ...d, query, group, key: rowsKey, limit }),
+    (e: ApiError) => { throw Object.assign(e, { query }); }), 5000, [query]);
+  const failed = (tasks.error as (ApiError & { query?: string }) | undefined)?.query === query;
+  // 專案: /projects is the newest 200 only, so the projects that have tasks are added from PM-1's whole-result groups
+  const projects = useChoices(() => Promise.all([api<{ items: Project[] }>('/projects'), api<TaskPage>('/tasks?group_by=project&limit=1')])
+    .then(([p, t]) => projectOptions(p.items, t.groups)));
+  const agents = useChoices(() => api<{ items: Agent[] }>('/agents'));
+  const reloadProjects = projects.reload, reloadAgents = agents.reload;
+  const reloadChoices = useCallback(() => { reloadProjects(); reloadAgents(); }, [reloadProjects, reloadAgents]);
 
-  const [columns, setColumns] = useState<Column[]>(readColumns);
+  // columns: each signed-in user's own choice (`/me` has no id; the username is the login name and does not change)
+  const me = usePoll(() => api<{ username: string }>('/me'), 0, []);
+  const user = me.data?.username ?? null;
+  const userKnown = me.data !== undefined || me.error !== undefined; // or it is not going to be: default columns, nothing stored
+  const stored = useMemo(() => readColumns(user), [user]);
+  const [picked, setPicked] = useState<{ user: string | null; columns: Column[] } | null>(null);
+  const columns = picked && picked.user === user ? picked.columns : stored;
   const toggleColumn = (c: string) => {
     const next = COLUMNS.filter((x) => (x === c ? !columns.includes(x) : columns.includes(x)));
-    setColumns(next);
-    try { window.localStorage.setItem(COLUMNS_KEY, serializeColumns(next)); } catch { /* private mode: the choice lasts for this visit */ }
+    setPicked({ user, columns: next });
+    const key = columnsKey(user);
+    try { if (key) window.localStorage.setItem(key, serializeColumns(next)); } catch { /* private mode: the choice lasts for this visit */ }
   };
 
   const data = tasks.data;
   const items = data?.items ?? [];
   const fields: FilterFieldDef[] = useMemo(() => [
-    { key: 'project_id', label: '專案', options: [...(projects.data?.items ?? [])].sort((a, b) => a.name.localeCompare(b.name, 'zh-Hant'))
-      .map((p) => ({ value: p.id, label: p.name })) },
+    { key: 'project_id', label: '專案', options: projects.data ?? [], status: choiceStatus(projects), onRetry: reloadProjects },
     { key: 'state', label: '狀態', options: FLOW_ORDER.map((s) => ({ value: s, label: STATE_LABEL[s] ?? s })) },
     { key: 'priority', label: '優先度', options: [0, 1, 2, 3, 4].map((p) => ({ value: String(p), label: `P${p}` })) },
     { key: 'agent_id', label: 'Agent', options: [...[...(agents.data?.items ?? [])].sort((a, b) => a.unix_user.localeCompare(b.unix_user))
-      .map((a) => ({ value: a.id, label: `${a.unix_user}（${a.id.slice(0, 8)}）` })), { value: NONE, label: NONE_LABEL.agent! }] },
-  ], [projects.data, agents.data]);
+      .map((a) => ({ value: a.id, label: `${a.unix_user}（${a.id.slice(0, 8)}）` })), { value: NONE, label: NONE_LABEL.agent! }],
+      status: choiceStatus(agents), onRetry: reloadAgents },
+  ], [projects.data, projects.failed, agents.data, agents.failed, reloadProjects, reloadAgents]);
   // a chip must read as text even before the choices have loaded, or for a value that is not among them
   const valueLabel = (field: FilterField, v: string): string => {
     const known = fields.find((f) => f.key === field)?.options.find((o) => o.value === v)?.label;
@@ -152,9 +212,44 @@ export function TasksPage({ go }: { go: (p: string) => void }) {
   const visible = sections.flatMap((s) => (collapsed(s.key) ? [] : s.rows.map((t) => t.id)));
   const [focusId, setFocusId] = useState<string | null>(null);
   const tabStop = focusId && visible.includes(focusId) ? focusId : visible[0];
-  const busy = data !== undefined && data.query !== query;
+  // what the list area shows: the result only under the conditions it was read with (viewstate.listPhase)
+  const phase = !userKnown ? 'loading' : listPhase({ shown: data?.key ?? null, wanted: rowsKey, failed, total: data?.total });
+  const switching = phase === 'switching';
+  // same conditions, other grouping or more rows on their way; a request that failed is not "on its way"
+  const busy = switching || (data !== undefined && data.query !== query && !failed);
+  const [clears, setClears] = useState(0);
+  const clearAll = () => { setClears((n) => n + 1); setSearch(CLEAR_FILTERS); }; // also drops text still waiting in the search box
+  const loadMore = () => {
+    if (!data) return;
+    const next = Math.min(MAX_ROWS, data.limit + PAGE_SIZE); // from what is on screen, not from what was asked for last
+    if (next === limit) tasks.reload(); // that request failed: ask again now
+    else setMore({ key: rowsKey, limit: next });
+  };
 
   const listRef = useRef<HTMLDivElement>(null);
+  // A refresh can move the focused task to another group (someone submitted it: 草稿 → 待核准). React then builds a new row
+  // and the focus would fall to <body>, so J/K and Enter stop working. Remember the row that holds the focus and, when that
+  // very element was removed while the focus was nowhere else, give the focus to the task's new row — without scrolling.
+  // Moving on purpose (Tab or a click elsewhere) forgets it: the focus is never pulled back from the toolbar or a menu.
+  const held = useRef<{ id: string; el: HTMLElement } | null>(null);
+  const onListFocus = (e: FocusEvent<HTMLDivElement>) => {
+    const el = e.target as HTMLElement;
+    held.current = el.matches('tr[data-task-id]') ? { id: el.dataset.taskId!, el } : null;
+  };
+  const onListBlur = (e: FocusEvent<HTMLDivElement>) => { if (e.relatedTarget) held.current = null; };
+  useEffect(() => {
+    const away = (e: PointerEvent) => { if (held.current && !held.current.el.contains(e.target as Node)) held.current = null; };
+    document.addEventListener('pointerdown', away);
+    return () => document.removeEventListener('pointerdown', away);
+  }, []);
+  useLayoutEffect(() => {
+    const h = held.current;
+    if (!h || h.el.isConnected) return;
+    held.current = null;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const row = [...(listRef.current?.querySelectorAll<HTMLElement>('tr[data-task-id]') ?? [])].find((r) => r.dataset.taskId === h.id);
+    row?.focus({ preventScroll: true }); // gone from the result or in a collapsed group: nothing to focus
+  });
   const onListKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const target = e.target as HTMLElement;
@@ -179,14 +274,16 @@ export function TasksPage({ go }: { go: (p: string) => void }) {
     ...(view.sort.startsWith('-') ? [{ value: view.sort, label: `${SORT_LABEL[view.sort.slice(1) as SortKey]}（反向）` }] : [])];
   const groupOptions = [...GROUP_CHOICES, ...(GROUP_CHOICES.includes(group) ? [] : [group])].map((g) => ({ value: g, label: GROUP_LABEL[g] }));
   const total = data?.total ?? 0;
+  const foot = footMode(items.length, total, data?.limit ?? PAGE_SIZE);
   const span = 2 + columns.length;
 
   return (
     <section className="pm-page" data-testid="tasks-page">
       <h2>任務</h2>
       <div className="pm-toolbar" data-testid="tasks-toolbar">
-        <SearchBox value={view.q} onCommit={(q) => update({ q }, true)} />
-        <FilterMenu fields={fields} selected={selected} onToggle={(f, v) => update({ [f]: toggleValue(view[f as FilterField], v) })} />
+        <SearchBox value={view.q} clearSignal={clears} onCommit={(q) => update({ q }, true)} />
+        <FilterMenu fields={fields} selected={selected} onOpen={reloadChoices}
+          onToggle={(f, v) => update({ [f]: toggleValue(view[f as FilterField], v) })} />
         <span className="pm-spacer" />
         <SelectField label="分組" testid="tasks-group" value={group} options={groupOptions} onChange={(g) => update({ group: g, collapsed: [] })} />
         <SelectField label="排序" testid="tasks-sort" value={view.sort} options={sortOptions} onChange={(s) => update({ sort: s })} />
@@ -204,24 +301,25 @@ export function TasksPage({ go }: { go: (p: string) => void }) {
               {f.label}：{view[f.key].map((v) => valueLabel(f.key, v)).join('、')}
             </Chip>
           ))}
-          <button type="button" className="link" data-testid="filter-clear" onClick={() => setSearch(CLEAR_FILTERS)}>清除全部</button>
+          <button type="button" className="link" data-testid="filter-clear" onClick={clearAll}>清除全部</button>
         </div>
       )}
 
-      {!data && tasks.error ? (
+      {phase === 'error' ? (
         <ErrorRetry testid="tasks-error" onRetry={tasks.reload}
-          text={tasks.error.status === 0 ? 'Engine 目前無法連線，任務沒有載入。' : `任務載入失敗（${tasks.error.code}）。`} />
-      ) : !data ? (
+          text={tasks.error?.status === 0 ? 'Engine 目前無法連線，任務沒有載入。' : `任務載入失敗（${tasks.error?.code ?? 'error'}）。`} />
+      ) : phase === 'loading' || !data ? (
         <p className="muted" data-testid="tasks-loading">載入中…</p>
       ) : (
         <>
-          <p className="pm-result" role="status" data-testid="tasks-total" data-count={total}>共 {total} 個任務</p>
+          {switching ? <p className="pm-result" role="status" data-testid="tasks-loading">載入中…</p> // the old total is not the new conditions'
+            : <p className="pm-result" role="status" data-testid="tasks-total" data-count={total}>共 {total} 個任務</p>}
           {total === 0 ? (
             <div className="card pm-empty" data-testid="tasks-empty">
               {filtered ? (
                 <>
                   <p>沒有符合的任務。</p>
-                  <button type="button" className="secondary" data-testid="tasks-empty-clear" onClick={() => setSearch(CLEAR_FILTERS)}>清除篩選</button>
+                  <button type="button" className="secondary" data-testid="tasks-empty-clear" onClick={clearAll}>清除篩選</button>
                 </>
               ) : (
                 <p className="muted">目前沒有任何任務。任務會在規格核准後建立，可以到「<Link to="/projects" go={go}>專案</Link>」開始。</p>
@@ -229,7 +327,7 @@ export function TasksPage({ go }: { go: (p: string) => void }) {
             </div>
           ) : (
             <div className={`card pm-list${busy ? ' pm-busy' : ''}`} ref={listRef} aria-busy={busy} data-testid="tasks-list" data-group={shownGroup}
-              onKeyDown={onListKey}>
+              onKeyDown={onListKey} onFocus={onListFocus} onBlur={onListBlur}>
               <table className="pm-table">
                 <thead>
                   <tr><th scope="col">狀態</th><th scope="col" className="pm-title-col">標題</th>
@@ -258,13 +356,11 @@ export function TasksPage({ go }: { go: (p: string) => void }) {
                 ))}
               </table>
               <div className="pm-foot" data-testid="tasks-foot">
-                <span data-testid="tasks-shown" data-shown={items.length} data-total={total}>已顯示 {items.length} / {total}</span>
-                {items.length < total && (limit < MAX_ROWS ? (
-                  <button type="button" className="secondary" data-testid="tasks-more" disabled={busy}
-                    onClick={() => setMore({ key: rowsKey, limit: Math.min(MAX_ROWS, limit + PAGE_SIZE) })}>{busy ? '載入中…' : '載入更多'}</button>
-                ) : (
-                  <span data-testid="tasks-narrow">還有 {total - items.length} 個，請用篩選縮小範圍</span>
-                ))}
+                {!switching && <span data-testid="tasks-shown" data-shown={items.length} data-total={total}>已顯示 {items.length} / {total}</span>}
+                {!switching && foot === 'more' && (
+                  <button type="button" className="secondary" data-testid="tasks-more" disabled={busy} onClick={loadMore}>{busy ? '載入中…' : '載入更多'}</button>
+                )}
+                {!switching && foot === 'narrow' && <span data-testid="tasks-narrow">還有 {total - items.length} 個，請用篩選縮小範圍</span>}
                 <span className="pm-keys small">J／K 或 ↑／↓ 移動，Enter 開啟</span>
               </div>
             </div>
