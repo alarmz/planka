@@ -7,8 +7,9 @@ import { expect, test } from '@playwright/test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ALERT_STATES, FLOW_ORDER, HIDDEN_STATES, STAGES } from '../../web/src/stages';
-import { BOARD_ACTIVE_STATES, BOARD_COLUMN_SHOWN, BOARD_DONE_SHOWN, boardModel, boardPlace, boardQueries, COLUMNS, DEFAULT_COLUMNS,
-  DEFAULT_VIEW, GROUP_CHOICES, milestoneOptions, parseColumns, parseView, tasksQuery, viewToSearch, type TaskItem } from '../../web/src/viewstate';
+import { BOARD_ACTIVE_STATES, BOARD_COLUMN_SHOWN, BOARD_DONE_SHOWN, boardData, boardModel, boardPlace, boardQueries, boardTopUps, COLUMNS,
+  DEFAULT_COLUMNS, DEFAULT_VIEW, GROUP_CHOICES, milestoneOptions, parseColumns, parseView, sortTasks, tasksQuery, viewToSearch, type TaskItem,
+  type TaskPage } from '../../web/src/viewstate';
 // The root tsconfig (which type-checks tests/) has no `jsx` option, so it cannot read a .tsx module (TS6142); web/src itself is
 // type-checked by `npx tsc -p web`. These imports are therefore untyped here.
 // @ts-ignore TS6142
@@ -140,10 +141,13 @@ test('PM3-R5 | the board reads with the list\'s filters, search and sort: two re
   expect(q.done).toBe(`/tasks?state=DONE&limit=${BOARD_DONE_SHOWN}`);
   const v = parseView(`project_id=${P1}&priority=0&q=登入&sort=priority&group=agent&collapsed=x&layout=board&milestone_id=none`);
   const f = boardQueries(v);
-  for (const part of [`project_id=${P1}`, 'priority=0', `q=${encodeURIComponent('登入')}`, 'sort=priority', 'milestone_id=none']) {
+  for (const part of [`project_id=${P1}`, 'priority=0', `q=${encodeURIComponent('登入')}`, 'milestone_id=none']) {
     expect(f.active, part).toContain(part);
     expect(f.done, part).toContain(part);
   }
+  expect(f.active).toContain('sort=priority');
+  // FIX-X1 (PM-RX1 #5): 完成 is always the 20 most recently updated; the sort setting orders those 20 on the page (boardData)
+  expect(f.done, 'which 20 are 完成 does not depend on the sort').not.toContain('sort=');
   expect(f.active, 'the board is always by stage: the list\'s grouping is not sent').toContain('group_by=state');
   expect(f.active).not.toContain('group_by=agent');
   // a state filter narrows both requests
@@ -219,6 +223,135 @@ test('PM3-R6 | a control can be switched off with the reason on it: the 分組 s
     hint: '看板的卡片內容是固定的', children: () => null }));
   expect(menu).toMatch(/<button[^>]*disabled=""/);
   expect(menu).toContain('看板的卡片內容是固定的');
+});
+
+// ---------------------------------------------------------------- FIX-X1 (docs/dev/tickets/pm/FIX-X1.md)
+
+const page = (items: TaskItem[], counts: Record<string, number>): TaskPage => ({ items, next_cursor: null,
+  total: Object.values(counts).reduce((n, c) => n + c, 0), groups: Object.entries(counts).map(([key, count]) => ({ key, label: key, count })) });
+const NO_DONE: TaskPage = { items: [], next_cursor: null, total: 0 };
+const DEV = ['LEASED', 'RUNNING', 'RECOVERY_PENDING'];
+const at = (minutes: number) => new Date(Date.UTC(2026, 11, 24, 0, minutes)).toISOString();
+
+test('FIX-X1 PM-RX1 #1 PM3-R1 R3 | the newest 200 are all drafts: the one older running task and the one alert are still read and drawn', () => {
+  const drafts = many('DRAFT', 200);
+  const running = task('RUNNING'), attention = task('NEEDS_ATTENTION');
+  const active = page(drafts, { DRAFT: 200, RUNNING: 1, NEEDS_ATTENTION: 1 }); // the two are past the 200 rows of the first request
+  const ups = boardTopUps(DEFAULT_VIEW, active);
+  expect(ups, 'only the parts that did not get min(count, 50) cards are asked for again').toEqual([
+    { states: DEV, query: `/tasks?${DEV.map((s) => `state=${s}`).join('&')}&limit=${BOARD_COLUMN_SHOWN}` },
+    { states: ALERT_STATES, query: `/tasks?${ALERT_STATES.map((s) => `state=${s}`).join('&')}&limit=${BOARD_COLUMN_SHOWN}` },
+  ]);
+  const data = boardData(DEFAULT_VIEW, active, NO_DONE, [{ states: DEV, items: [running] }, { states: ALERT_STATES, items: [attention] }]);
+  const m = boardModel(data.items, data.counts, DEFAULT_VIEW);
+  const dev = m.columns.find((c) => c.key === 'dev')!;
+  expect(dev.cards.map((t) => t.id), 'the task itself, not 「還有 1 個」').toEqual([running.id]);
+  expect([dev.count, dev.rest]).toEqual([1, 0]);
+  expect(m.alert.cards.map((t) => t.id)).toEqual([attention.id]);
+  expect([m.alert.count, m.alert.rest]).toEqual([1, 0]);
+  const planning = m.columns.find((c) => c.key === 'planning')!;
+  expect([planning.cards.length, planning.count, planning.rest]).toEqual([50, 200, 150]);
+  expect(data.total).toBe(202);
+  // without the second read the bug is back: counted, but no card
+  const bare = boardData(DEFAULT_VIEW, active, NO_DONE);
+  expect(boardModel(bare.items, bare.counts, DEFAULT_VIEW).columns.find((c) => c.key === 'dev')!.rest).toBe(1);
+});
+
+test('FIX-X1 PM-RX1 #1 | the extra reads keep the filters, the search, the sort and the state filter; none when the first read has enough', () => {
+  const v = parseView(`project_id=${P1}&q=a&sort=priority&state=DRAFT&state=RUNNING&state=FAILED&layout=board`);
+  const ups = boardTopUps(v, page(many('DRAFT', 200), { DRAFT: 300, RUNNING: 2, FAILED: 1 }));
+  expect(ups).toEqual([
+    { states: ['RUNNING'], query: `/tasks?project_id=${P1}&state=RUNNING&q=a&sort=priority&limit=50` },
+    { states: ['FAILED'], query: `/tasks?project_id=${P1}&state=FAILED&q=a&sort=priority&limit=50` },
+  ]);
+  // everything fits in the first read: nothing more is asked
+  expect(boardTopUps(DEFAULT_VIEW, page([...many('DRAFT', 60), task('RUNNING'), task('FAILED')], { DRAFT: 60, RUNNING: 1, FAILED: 1 }))).toEqual([]);
+  // a column with more than 50 that already has its 50 is complete
+  expect(boardTopUps(DEFAULT_VIEW, page(many('READY', 200), { READY: 500 }))).toEqual([]);
+  // sorted by state the 200 can end inside a column: 30 of 60 → the column is read again and gets its 50, in the order of that read
+  const planning = many('DRAFT', 30), again = many('DRAFT', 50);
+  const cut = page([...many('READY', 170), ...planning], { READY: 170, DRAFT: 60 });
+  expect(boardTopUps(DEFAULT_VIEW, cut).map((u) => u.states)).toEqual([['DRAFT', 'WAIT_APPROVAL', 'HOLD']]);
+  const data = boardData(DEFAULT_VIEW, cut, NO_DONE, [{ states: ['DRAFT', 'WAIT_APPROVAL', 'HOLD'], items: again }]);
+  const col = boardModel(data.items, data.counts).columns[0];
+  expect(col.cards.map((t) => t.id), 'the second read replaces the partial cards of that column').toEqual(again.map((t) => t.id));
+  expect(col.rest).toBe(10);
+  expect(data.items.filter((t) => t.state === 'READY')).toHaveLength(170);
+});
+
+test('FIX-X1 PM-RX1 #5 PM3-R8 | 完成 is the 20 most recently updated, whatever the sort; the sort orders those 20', () => {
+  for (const sort of ['updated_at', '-updated_at', 'priority', '-created_at', 'state']) {
+    expect(boardQueries(parseView(`sort=${sort}`)).done, sort).toBe(`/tasks?state=DONE&limit=${BOARD_DONE_SHOWN}`);
+  }
+  // 21 finished tasks; the server answers the default order (newest update first), so the oldest one is not among the 20
+  const newest20 = Array.from({ length: 20 }, (_, i) => task('DONE', { updated_at: at(100 - i), created_at: at(i), priority: i % 3 }));
+  const done: TaskPage = { items: newest20, next_cursor: 'p20', total: 21 };
+  const col = (sort: string) => {
+    const v = parseView(`sort=${sort}&layout=board`);
+    const d = boardData(v, page([], {}), done);
+    return boardModel(d.items, d.counts, v).columns[5];
+  };
+  expect(col('updated_at').cards.map((t) => t.id)).toEqual(newest20.map((t) => t.id));
+  const reversed = col('-updated_at');
+  expect(reversed.cards.map((t) => t.id), 'oldest update first — of the newest 20').toEqual([...newest20].reverse().map((t) => t.id));
+  expect(reversed.cards.map((t) => t.id), 'the most recently finished task is still there').toContain(newest20[0].id);
+  expect([reversed.count, reversed.rest]).toEqual([21, 1]);
+  expect(reversed.restHref, 'the link to the whole list keeps the sort').toBe('/tasks?sort=-updated_at&state=DONE');
+  expect(col('created_at').cards.map((t) => t.id)).toEqual(newest20.map((t) => t.id));
+  expect(col('-created_at').cards.map((t) => t.id)).toEqual([...newest20].reverse().map((t) => t.id));
+  const byPriority = col('priority').cards;
+  expect(byPriority.map((t) => t.priority)).toEqual([...newest20.map((t) => t.priority)].sort((a, b) => a - b));
+  expect(byPriority.filter((t) => t.priority === 0).map((t) => t.id), 'equal values: by id, as the server does')
+    .toEqual(newest20.filter((t) => t.priority === 0).map((t) => t.id).sort());
+});
+
+test('FIX-X1 PM-RX1 #5 | sortTasks orders like PM-1: the key, then the id; 「最近更新」 is newest first and `-` reverses', () => {
+  const a = task('RUNNING', { id: 'a', updated_at: at(1), created_at: at(9), priority: 2 });
+  const b = task('DRAFT', { id: 'b', updated_at: at(3), created_at: at(8), priority: 0 });
+  const c = task('DONE', { id: 'c', updated_at: at(2), created_at: at(7), priority: 2 });
+  const ids = (sort: string) => sortTasks([a, b, c], parseView(`sort=${sort}`).sort).map((t) => t.id);
+  expect(ids('updated_at')).toEqual(['b', 'c', 'a']);
+  expect(ids('-updated_at')).toEqual(['a', 'c', 'b']);
+  expect(ids('created_at')).toEqual(['c', 'b', 'a']);
+  expect(ids('-created_at')).toEqual(['a', 'b', 'c']);
+  expect(ids('priority')).toEqual(['b', 'a', 'c']);
+  expect(ids('-priority'), 'the id stays ascending inside equal values').toEqual(['a', 'c', 'b']);
+  expect(ids('state'), 'flow order').toEqual(['b', 'a', 'c']);
+  expect(ids('-state')).toEqual(['c', 'a', 'b']);
+  const input = [a, b, c];
+  sortTasks(input, 'priority');
+  expect(input.map((t) => t.id), 'a new list: the input is not reordered').toEqual(['a', 'b', 'c']);
+});
+
+test('FIX-X1 PM-RX1 #7 | a task read as 等待合併 by one request and as 完成 by the other is one card, counted once', () => {
+  const before = task('MERGE_PENDING', { id: 'x', updated_at: at(1) });
+  const after = { ...before, state: 'DONE', updated_at: at(2) };
+  const other = task('RUNNING');
+  const data = boardData(DEFAULT_VIEW, page([other, before], { RUNNING: 1, MERGE_PENDING: 1 }), { items: [after], next_cursor: null, total: 1 });
+  expect(data.items.map((t) => [t.id, t.state]), 'the newer reading wins').toEqual([[other.id, 'RUNNING'], ['x', 'DONE']]);
+  expect(data.counts).toMatchObject({ RUNNING: 1, MERGE_PENDING: 0, DONE: 1 });
+  expect(data.total).toBe(2);
+  const m = boardModel(data.items, data.counts);
+  expect(m.columns.map((c) => c.count)).toEqual([0, 0, 1, 0, 0, 1]);
+  expect(m.total).toBe(2);
+  // also between the first read and an extra read of another part
+  const moved = boardData(DEFAULT_VIEW, page([{ ...before, state: 'RUNNING' }], { RUNNING: 1, NEEDS_ATTENTION: 1 }), NO_DONE,
+    [{ states: ALERT_STATES, items: [{ ...before, state: 'NEEDS_ATTENTION', updated_at: at(5) }] }]);
+  expect(moved.items.map((t) => [t.id, t.state])).toEqual([['x', 'NEEDS_ATTENTION']]);
+  expect(moved.counts).toMatchObject({ RUNNING: 0, NEEDS_ATTENTION: 1 });
+  expect(moved.total).toBe(1);
+});
+
+test('FIX-X1 PM2-R11 | the list scrolls sideways inside its card: nothing positioned inside it can widen the page', () => {
+  // the 預覽 column header is text for a screen reader only (.pm-sr, position: absolute). Without a positioned ancestor its
+  // containing block is the page, so at the far end of a wide table it sat outside the viewport and made the page scroll
+  // (1024px, every column on: 263px) although .tasks-main (min-width: 0) and .pm-list (overflow-x: auto) held the table.
+  const css = fs.readFileSync(path.join(ROOT, 'web/src/pm-tasks.css'), 'utf8');
+  const rule = /\.pm-list\s*\{([^}]*)\}/.exec(css);
+  expect(rule, '.pm-list rule').not.toBeNull();
+  expect(rule![1]).toMatch(/overflow-x:\s*auto/);
+  expect(rule![1], 'the scroll container is the containing block of what is inside it').toMatch(/position:\s*relative/);
+  expect(css).toMatch(/\.tasks-main\s*\{[^}]*min-width:\s*0/);
 });
 
 // ---------------------------------------------------------------- PM-7 R12 (the task list)

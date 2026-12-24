@@ -3,8 +3,9 @@
 import { expect, test } from '@playwright/test';
 import { mergeSearch } from '../../web/src/route';
 import { FLOW_ORDER } from '../../web/src/stages';
-import { ago, CLEAR_FILTERS, columnsKey, DEFAULT_COLUMNS, DEFAULT_VIEW, footMode, groupKey, hasFilters, listPhase, orderGroups, parseColumns,
-  parseView, projectOptions, sectionsOf, serializeColumns, tasksQuery, toggleValue, viewParams, viewToSearch, type TaskItem } from '../../web/src/viewstate';
+import { ago, awaitsView, CLEAR_FILTERS, columnsKey, DEFAULT_COLUMNS, DEFAULT_VIEW, footMode, groupKey, hasFilters, listPhase, milestoneNames,
+  orderGroups, parseColumns, parseView, peekAfterFocus, peekAfterToggle, peekSurvives, projectOptions, sectionsOf, serializeColumns, tasksQuery,
+  toggleValue, viewParams, viewToSearch, VIEW_WAIT_MS, type TaskItem } from '../../web/src/viewstate';
 
 const P1 = '11111111-1111-4111-8111-111111111111';
 const P2 = '22222222-2222-4222-8222-222222222222';
@@ -241,4 +242,57 @@ test('PM-CONTRACT §4.1 | the `view` key of a saved view is kept in the address 
   // a change of the page writes only its own keys: the mark of the view stays for views.tsx to compare
   expect(mergeSearch(url, { layout: viewParams({ ...parseView(url), layout: 'list' }).layout })).toBe('state=RUNNING&view=builtin-active');
   expect(mergeSearch(url, CLEAR_FILTERS), '清除全部 leaves it too').toBe('layout=board&view=builtin-active');
+});
+
+// ---------------------------------------------------------------- FIX-X1 (docs/dev/tickets/pm/FIX-X1.md)
+
+test('FIX-X1 PM-RX1 #3 | a short link (only `view=`) is not queried until views.tsx has completed the address', () => {
+  expect(awaitsView('view=builtin-done'), 'a pasted short link: the conditions are not in the address yet').toBe(true);
+  expect(awaitsView('?view=11111111-1111-4111-8111-111111111111')).toBe(true);
+  expect(awaitsView('view=builtin-done&utm=x'), 'a key the page does not know is not a condition').toBe(true);
+  expect(awaitsView('state=DONE&view=builtin-done'), 'completed: this is the screen').toBe(false);
+  // every key of the page counts, also one that spells a default out (views.tsx keeps e.g. layout=list on a view that was emptied)
+  for (const k of ['project_id', 'state', 'priority', 'agent_id', 'milestone_id', 'q', 'sort', 'group', 'layout', 'collapsed']) {
+    expect(awaitsView(`view=builtin-done&${k}=x`), k).toBe(false);
+  }
+  expect(awaitsView('view=builtin-done&layout=list')).toBe(false);
+  expect(awaitsView(''), 'no view: nothing to wait for').toBe(false);
+  expect(awaitsView('view='), 'an empty view is no view').toBe(false);
+  expect(awaitsView('state=DONE')).toBe(false);
+  expect(VIEW_WAIT_MS, 'the wait is bounded: a view that stores no condition never changes the address').toBeLessThanOrEqual(2000);
+  expect(VIEW_WAIT_MS).toBeGreaterThan(0);
+});
+
+test('FIX-X1 PM-RX1 #2, PM-RX4 #1 | Space toggles the preview; while it is open it follows the focused task', () => {
+  expect(peekAfterToggle(null, 'a'), 'Space on a row opens it').toBe('a');
+  expect(peekAfterToggle('a', 'a'), 'the same task again closes it').toBeNull();
+  expect(peekAfterToggle('a', 'b'), '預覽 on another row shows that one').toBe('b');
+  expect(peekAfterFocus('a', 'b'), 'J / K / ↑ / ↓ / Tab moved the focus: the panel follows').toBe('b');
+  expect(peekAfterFocus('a', 'a')).toBe('a');
+  expect(peekAfterFocus(null, 'b'), 'moving never opens a closed preview').toBeNull();
+});
+
+test('FIX-X1 PM-RX4 #2 | the preview closes when the conditions changed and its task is not in the new result', () => {
+  expect(peekSurvives('a', 'k1', 'k1', ['a', 'b'])).toBe(true);
+  expect(peekSurvives('a', 'k1', 'k1', ['b']), 'same conditions, a refresh without it (it changed state): it stays open').toBe(true);
+  expect(peekSurvives('a', 'k1', 'k2', ['a', 'c']), 'other conditions that still show it').toBe(true);
+  expect(peekSurvives('a', 'k1', 'k2', ['c']), 'another project: the task is not there').toBe(false);
+  expect(peekSurvives('a', 'k1', 'k2', []), 'an empty result').toBe(false);
+  expect(peekSurvives(null, 'k1', 'k2', []), 'nothing open: nothing to keep').toBe(false);
+  expect(peekSurvives('a', null, 'k2', ['c']), 'opened before any result was known').toBe(false);
+});
+
+test('FIX-X1 PM-RX1 #4 | milestone names are those of the newest read only: a name lost with a grant is not shown from memory', () => {
+  const M1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', M2 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const before = milestoneNames({ data: [{ value: M1, label: '機密里程碑' }, { value: M2, label: 'v2' }, { value: 'none', label: '沒有里程碑' }], failed: false });
+  expect(before.get(M1)).toBe('機密里程碑');
+  expect(before.has('none'), '「沒有里程碑」 is not a milestone').toBe(false);
+  // the next read (the grant was revoked) does not list it any more
+  const after = milestoneNames({ data: [{ value: M2, label: 'v2' }, { value: 'none', label: '沒有里程碑' }], failed: false });
+  expect(after.has(M1), 'replaced, not added to').toBe(false);
+  expect(after.get(M2)).toBe('v2');
+  expect(milestoneNames({ data: undefined, failed: true }).size, 'refused: the choices were dropped').toBe(0);
+  expect(milestoneNames({ data: [{ value: M1, label: '機密里程碑' }], failed: true }).size,
+    'a read that failed cannot confirm the user may still see them: only the id from the address is shown').toBe(0);
+  expect(milestoneNames({ failed: false }).size, 'not read yet').toBe(0);
 });

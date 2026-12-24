@@ -66,7 +66,13 @@ test('PM2-003 | 任務頁：欄位選擇與鍵盤操作', {
   // R10: keyboard only from here on
   await page.goto(base);
   await expect(page.getByTestId('task-row')).toHaveCount(3);
-  await tabTo(page, 'filter-menu');
+  // FIX-X1: the walk starts at the first control of the toolbar. Before it come the shell's menu and the saved views (PM-4):
+  // one stop per view and per view menu, a number that grows with every view saved on this stack, so "40 presses from the top
+  // of the page" is not a property of this page. What is checked is unchanged: Tab reaches 「＋篩選」 (no focus trap on the
+  // way, tabTo is bounded), in the order of the toolbar, and everything after it is done with the keyboard only.
+  await page.getByTestId('tasks-search').focus();
+  expect((await focused(page)).testid, 'the toolbar starts with the search box').toBe('tasks-search');
+  expect((await tabTo(page, 'filter-menu', 3)).testid, 'Tab goes from the search box to 「＋篩選」').toBe('filter-menu');
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('filter-menu-panel')).toBeVisible();
   expect(await focused(page), 'opening moves focus into the menu').toMatchObject({ testid: 'filter-field', field: 'project_id' });
