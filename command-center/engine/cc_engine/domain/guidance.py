@@ -21,6 +21,11 @@ def current(conn: Conn, project_id: Any) -> Row | None:
                            where project_id = %s order by revision desc limit 1""", [project_id]).fetchone()
 
 
+def snapshot_revision(latest: Row | None) -> int | None:
+    """A blank revision clears guidance while remaining in the edit history."""
+    return int(latest["revision"]) if latest and latest["content"].strip() else None
+
+
 def at(conn: Conn, project_id: Any, revision: int) -> Row | None:
     return conn.execute("""select content, revision from engine.project_guidance
                            where project_id = %s and revision = %s""", [project_id, revision]).fetchone()
