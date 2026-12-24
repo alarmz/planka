@@ -46,13 +46,14 @@ with grants as (
     from work t join engine.approvals a on a.id = t.merge_approval_id
     where t.role = 'owner' and a.decision = 'pending'
     union all
-    select 'attention:' || x.id, 'attention', x.message, x.project_id, t.id,
+    select 'attention:' || x.id, 'attention', x.message, g.project_id, t.id,
            case when x.reopened_count > 0 then x.last_seen_at else x.created_at end,
            coalesce('/tasks/' || t.id, '/agents')
-    from engine.attentions x left join grants g on g.project_id = x.project_id
-    left join engine.tasks t on t.id = x.task_id and t.project_id = x.project_id
+    -- Agent faults require fleet_admin even on a project. Only expose granted links.
+    from engine.attentions x left join engine.project_grants g on g.project_id = x.project_id and g.user_id = %(uid)s
+    left join engine.tasks t on t.id = x.task_id and t.project_id = g.project_id
     where x.kind <> 'question' and x.state <> 'resolved'
-      and (g.project_id is not null or (x.project_id is null and x.agent_id is not null and %(admin)s))
+      and ((x.agent_id is null and g.role in ('owner', 'operator')) or (x.agent_id is not null and %(admin)s))
 )
 select i.*, p.name as project_name, (r.read_at is null or r.read_at < i.since) as unread
 from pending i left join engine.projects p on p.id = i.project_id
