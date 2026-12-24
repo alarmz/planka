@@ -1,8 +1,11 @@
 // PM-8 指令選單 (Ctrl/Cmd+K)、「搜尋」按鈕、快捷鍵說明 (?) (ADR-0028 §9). Go-to only: nothing here changes data.
 // Native <dialog> (showModal): the page behind is inert, Esc closes, and the focus goes back where it was. The search waits
 // 200 ms after typing; pages come from PAGES (one table, filtered by the user's roles), projects and saved views are read once
-// per opening, tasks are searched on the server (PM-1 `q`, at most 8). The pure parts are exported for tests/web-unit.
-import { Fragment, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+// per opening, tasks are searched on the server (PM-1 `q`, at most 8). Each source keeps its own loading / failed state: 「找不到」
+// only when every source has answered (paletteStatus), and the chosen item is kept by id while late results arrive (activeIndex).
+// The pure parts are exported for tests/web-unit.
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode,
+  type RefObject } from 'react';
 import { api } from './api';
 import { PROJECT_TABS, STATE_LABEL } from './common';
 import { readAllProjects } from './duration';
@@ -30,7 +33,6 @@ type ProjectLike = { id: string; name: string };
 type TaskLike = { id: string; title: string; state: string; project_name?: string | null };
 type ViewLike = { id: string; name: string; query: string; project_name?: string | null };
 
-const MAX_PROJECTS = 5;
 export const MAX_TASKS = 8;
 
 /** The address of a saved view (views.tsx rule, PM-CONTRACT §4.1): `view=<id>` first, then the saved query. */
@@ -39,9 +41,12 @@ export function viewHref(v: { id: string; query: string }): string {
 }
 
 const contains = (text: string, q: string) => text.toLocaleLowerCase().includes(q.toLocaleLowerCase());
+const same = (a: string, b: string) => a.trim().toLocaleLowerCase() === b.toLocaleLowerCase();
+const exactFirst = <T extends ProjectLike>(ps: T[], q: string) => [...ps.filter((p) => same(p.name, q)), ...ps.filter((p) => !same(p.name, q))];
 
-/** What the menu lists for the text `q` (「包含」 matching, no ranking). Nothing typed: the pages only. A list still being read
- *  (null) is left out; a section with nothing in it is dropped, so no section at all means 「找不到符合的項目」. */
+/** What the menu lists for the text `q` (「包含」 matching; the only ordering is that a project named exactly `q` comes first, so a
+ *  full name is never buried under longer ones). Every matching project is listed (no cut). Nothing typed: the pages only.
+ *  A list still being read (null) is left out; a section with nothing in it is dropped. */
 export function paletteResults({ q, roles, projects, tasks, views }: { q: string; roles: string[] | null; projects: ProjectLike[] | null;
   tasks: TaskLike[] | null; views: ViewLike[] | null }): PaletteSection[] {
   const text = q.trim();
@@ -49,7 +54,7 @@ export function paletteResults({ q, roles, projects, tasks, views }: { q: string
   if (!text) return [{ key: 'pages', title: '頁面', items: visiblePages(roles).map(page) }];
   const out: PaletteSection[] = [
     { key: 'pages', title: '頁面', items: visiblePages(roles).filter((p) => contains(p.label, text)).map(page) },
-    { key: 'projects', title: '專案', items: (projects ?? []).filter((p) => contains(p.name, text)).slice(0, MAX_PROJECTS).flatMap((p) => [
+    { key: 'projects', title: '專案', items: exactFirst((projects ?? []).filter((p) => contains(p.name, text)), text).flatMap((p) => [
       { id: `project:${p.id}`, kind: 'project' as const, label: p.name, hint: '專案的任務', href: `/tasks?project_id=${encodeURIComponent(p.id)}`,
         projectId: p.id },
       ...PROJECT_TABS.map((t) => ({ id: `tab:${p.id}:${t.key}`, kind: 'tab' as const, label: t.label, hint: p.name,
@@ -68,6 +73,30 @@ export function flatItems(sections: PaletteSection[]): PaletteItem[] {
   return sections.flatMap((s) => s.items);
 }
 
+/** The highlighted row. `activeId` is what the user chose with ↑／↓ or the mouse (null: nothing yet = the first row); it is kept
+ *  by id, so a source answering late and inserting rows above it does not move the highlight (or Enter) to another item. */
+export function activeIndex(items: { id: string }[], activeId: string | null): number {
+  if (items.length === 0) return -1;
+  const i = activeId === null ? 0 : items.findIndex((x) => x.id === activeId);
+  return i >= 0 ? i : 0;
+}
+
+export type LoadState = 'loading' | 'ok' | 'failed';
+export type SourceKey = 'roles' | 'projects' | 'tasks' | 'views';
+export const SOURCE_LABEL: Record<SourceKey, string> = { roles: '可用的頁面', projects: '專案', tasks: '任務', views: '儲存的檢視' };
+const SOURCES: SourceKey[] = ['roles', 'projects', 'tasks', 'views'];
+
+/** The footer of the menu. Nothing typed: only the page list (roles) matters. Typed: all four sources. `loading` while any of them
+ *  is still on its way; `failed` lists the ones that failed (shown with 重試); `empty` (「找不到符合的項目」) only when all have
+ *  answered, none failed, and `count` (items on screen) is 0. */
+export function paletteStatus(q: string, s: Record<SourceKey, LoadState>, count: number): { loading: boolean; empty: boolean; failed: SourceKey[] } {
+  const typed = q.trim() !== '';
+  const relevant = typed ? SOURCES : (['roles'] as SourceKey[]);
+  const loading = typed && relevant.some((k) => s[k] === 'loading');
+  const failed = relevant.filter((k) => s[k] === 'failed');
+  return { loading, empty: typed && !loading && failed.length === 0 && count === 0, failed };
+}
+
 // ------------------------------------------------------------------ shared dialog
 
 const OPEN_EVENT = 'cc:palette-open';
@@ -75,18 +104,20 @@ const SEARCH_DELAY_MS = 200;
 const TABBABLE = 'input:not(:disabled), button:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])';
 
 /** A modal native <dialog>, open while `open`. Esc (the dialog's own cancel) and `close()` both end in `onClose`.
+ *  `opening` changes on every request to open, so a request made while React still thinks the dialog is open (the browser has
+ *  already closed it on Esc but its `close` event, which the browser queues, has not arrived yet) still shows it; a `close`
+ *  event that arrives after the dialog was shown again is stale and ignored.
  *  Tab cycles inside it: showModal makes the page inert, but Chromium would still send the focus out to the browser chrome. */
-function Modal({ open, onClose, label, testid, className, children }: { open: boolean; onClose: () => void; label: string; testid: string;
-  className: string; children: ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+function Modal({ dref: ref, open, opening, onClose, label, testid, className, children }: { dref: RefObject<HTMLDialogElement | null>; open: boolean;
+  opening: number; onClose: () => void; label: string; testid: string; className: string; children: ReactNode }) {
+  useLayoutEffect(() => {
     const d = ref.current;
     if (!d) return;
     if (open && !d.open) {
       d.showModal();
       (d.querySelector<HTMLElement>('[data-autofocus]') ?? d.querySelector<HTMLElement>(TABBABLE))?.focus();
     } else if (!open && d.open) d.close();
-  }, [open]);
+  }, [open, opening, ref]);
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDialogElement>) => {
     if (e.key !== 'Tab') return;
     const all = [...e.currentTarget.querySelectorAll<HTMLElement>(TABBABLE)].filter((el) => el.offsetParent !== null || el === document.activeElement);
@@ -95,7 +126,8 @@ function Modal({ open, onClose, label, testid, className, children }: { open: bo
     if (e.shiftKey ? at <= 0 : at === all.length - 1) { e.preventDefault(); all[e.shiftKey ? all.length - 1 : 0].focus(); }
   };
   return (
-    <dialog ref={ref} className={className} data-testid={testid} data-cc-dialog="" aria-label={label} onClose={onClose} onKeyDown={onKeyDown}
+    <dialog ref={ref} className={className} data-testid={testid} data-cc-dialog="" aria-label={label}
+      onClose={(e) => { if (!e.currentTarget.open) onClose(); }} onKeyDown={onKeyDown}
       onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
       {open && children}
     </dialog>
@@ -107,64 +139,78 @@ function Modal({ open, onClose, label, testid, className, children }: { open: bo
 type TaskHit = { id: string; title: string; state: string; project_name: string };
 type View = ViewLike & { id: string };
 
+type Load<T> = { state: LoadState; data: T | null };
+const LOADING = { state: 'loading', data: null } as const;
+
+/** One source, read once per opening with its own state; `reload()` reads it again (重試). */
+function useSource<T>(read: () => Promise<T>): Load<T> & { reload: () => void } {
+  const [load, setLoad] = useState<Load<T>>(LOADING);
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    setLoad(LOADING);
+    read().then((data) => { if (alive) setLoad({ state: 'ok', data }); }, () => { if (alive) setLoad({ state: 'failed', data: null }); });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [n]);
+  const reload = useCallback(() => setN((x) => x + 1), []);
+  return { ...load, reload };
+}
+
 function PaletteBody({ onPick }: { onPick: (href: string) => void }) {
   const [text, setText] = useState('');
   const [q, setQ] = useState('');
-  const [active, setActive] = useState(0);
-  const [roles, setRoles] = useState<string[] | null>(null);
-  const [projects, setProjects] = useState<ProjectLike[] | null>(null);
-  const [views, setViews] = useState<View[] | null>(null);
-  const [tasks, setTasks] = useState<TaskHit[] | null>([]);
-  const [failed, setFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0); // 重試
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const roles = useSource(() => api<{ roles: string[] }>('/me').then((m) => m.roles));
+  const projects = useSource(() => readAllProjects((p) => api<{ items: ProjectLike[]; next_cursor?: string | null }>(p)));
+  const views = useSource(() => api<{ items: View[] }>('/views').then((b) => b.items));
+  // the task search belongs to one text: a new text starts from 「loading」, so an earlier failure does not stick
+  const [tasks, setTasks] = useState<Load<TaskHit[]>>({ state: 'ok', data: [] });
+  const [taskAttempt, setTaskAttempt] = useState(0); // 重試
   const composing = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   const listId = useId();
 
   useEffect(() => {
+    if (!q) { setTasks({ state: 'ok', data: [] }); return; }
     let alive = true;
-    api<{ roles: string[] }>('/me').then((m) => { if (alive) setRoles(m.roles); }, () => { if (alive) setRoles([]); });
-    readAllProjects((p) => api<{ items: ProjectLike[]; next_cursor?: string | null }>(p))
-      .then((items) => { if (alive) setProjects(items); }, () => { if (alive) { setProjects([]); setFailed(true); } });
-    // saved views exist only once PM-4 is in: a failed read just leaves them out
-    api<{ items: View[] }>('/views').then((b) => { if (alive) setViews(b.items); }, () => { if (alive) setViews([]); });
-    return () => { alive = false; };
-  }, [attempt]);
-
-  useEffect(() => {
-    if (!q) { setTasks([]); return; }
-    let alive = true;
-    setTasks(null);
+    setTasks(LOADING);
     api<{ items: TaskHit[] }>(`/tasks?${new URLSearchParams({ q: q.slice(0, 100), limit: String(MAX_TASKS) })}`)
-      .then((b) => { if (alive) setTasks(b.items); }, () => { if (alive) { setTasks([]); setFailed(true); } });
+      .then((b) => { if (alive) setTasks({ state: 'ok', data: b.items }); }, () => { if (alive) setTasks({ state: 'failed', data: null }); });
     return () => { alive = false; };
-  }, [q, attempt]);
+  }, [q, taskAttempt]);
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
+  const search = (next: string) => { setQ(next); setActiveId(null); }; // a new text: the highlight starts at the top again
   const schedule = (next: string) => {
     window.clearTimeout(timer.current);
     if (composing.current) return;
-    timer.current = window.setTimeout(() => { setQ(next.trim()); setActive(0); }, SEARCH_DELAY_MS);
+    timer.current = window.setTimeout(() => search(next.trim()), SEARCH_DELAY_MS);
   };
-  const retry = () => { setFailed(false); setAttempt((n) => n + 1); };
 
-  const sections = paletteResults({ q, roles, projects, tasks, views });
+  const sections = paletteResults({ q, roles: roles.data, projects: projects.data, tasks: tasks.data, views: views.data });
   const items = flatItems(sections);
-  const at = items.length === 0 ? -1 : Math.min(active, items.length - 1);
-  const loading = !!q && (tasks === null || projects === null);
+  const at = activeIndex(items, activeId);
+  const status = paletteStatus(q, { roles: roles.state, projects: projects.state, tasks: tasks.state, views: views.state }, items.length);
+  const retry = () => { // only what failed is read again
+    if (roles.state === 'failed') roles.reload();
+    if (projects.state === 'failed') projects.reload();
+    if (views.state === 'failed') views.reload();
+    if (tasks.state === 'failed') setTaskAttempt((x) => x + 1);
+  };
   const optionId = (i: number) => `${listId}-o${i}`;
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      setActive(moveIndex(at, items.length, e.key === 'ArrowDown' ? 1 : -1));
+      const next = moveIndex(at, items.length, e.key === 'ArrowDown' ? 1 : -1);
+      if (next >= 0) setActiveId(items[next].id);
     } else if (e.key === 'Enter') {
       e.preventDefault();
       if (q !== text.trim()) { // still waiting for the search: search now, and do not pick something the user has not seen
         window.clearTimeout(timer.current);
-        setQ(text.trim());
-        setActive(0);
+        search(text.trim());
         return;
       }
       if (at >= 0) onPick(items[at].href);
@@ -199,7 +245,7 @@ function PaletteBody({ onPick }: { onPick: (href: string) => void }) {
                 <div key={it.id} id={optionId(i)} role="option" aria-selected={i === at} data-testid="palette-item" data-kind={it.kind}
                   data-id={it.id} data-href={it.href} data-project-id={it.projectId} data-state={it.state}
                   className={`palette-item${it.kind === 'tab' ? ' sub' : ''}${i === at ? ' on' : ''}`}
-                  onMouseMove={() => { if (i !== at) setActive(i); }} onMouseDown={(e) => e.preventDefault()} onClick={() => onPick(it.href)}>
+                  onMouseMove={() => { if (i !== at) setActiveId(it.id); }} onMouseDown={(e) => e.preventDefault()} onClick={() => onPick(it.href)}>
                   {it.state && <span className={`pill st-${it.state}`}>{STATE_LABEL[it.state] ?? it.state}</span>}
                   <span className="palette-label">{it.label}</span>
                   {it.hint && <span className="palette-hint muted">{it.hint}</span>}
@@ -210,10 +256,11 @@ function PaletteBody({ onPick }: { onPick: (href: string) => void }) {
         ))}
       </div>
       <div className="palette-foot" aria-live="polite">
-        {loading && <span className="muted" data-testid="palette-loading">搜尋中…</span>}
-        {!loading && q && items.length === 0 && <span data-testid="palette-empty">找不到符合的項目</span>}
-        {failed && (
-          <span className="palette-failed" role="alert" data-testid="palette-error">部分結果無法載入。
+        {status.loading && <span className="muted" data-testid="palette-loading">搜尋中…</span>}
+        {status.empty && <span data-testid="palette-empty">找不到符合的項目</span>}
+        {status.failed.length > 0 && (
+          <span className="palette-failed" role="alert" data-testid="palette-error" data-failed={status.failed.join(' ')}>
+            無法載入{status.failed.map((k) => SOURCE_LABEL[k]).join('、')}{items.length === 0 && !status.loading ? '，請重試或換個關鍵字' : ''}。
             <button type="button" className="link" data-testid="palette-retry" onClick={retry}>重試</button></span>
         )}
         <span className="palette-keys muted small" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 移動　<kbd>Enter</kbd> 前往</span>
@@ -252,14 +299,21 @@ export function Palette({ go }: { go: (p: string) => void }) {
   const [open, setOpen] = useState<'palette' | 'help' | null>(null);
   const opener = useRef<HTMLElement | null>(null);
   const picked = useRef(false);
+  const [opening, setOpening] = useState(0); // a new number on every open: a fresh menu each time, and see Modal
   const openRef = useRef(open);
   openRef.current = open;
+  const paletteRef = useRef<HTMLDialogElement>(null);
+  const helpRef = useRef<HTMLDialogElement>(null);
+  // what the browser shows, not React's state: after Esc the dialog is already closed before its `close` event reaches us
+  const shown = useCallback((which?: 'palette' | 'help') => (which !== 'help' && !!paletteRef.current?.open)
+    || (which !== 'palette' && !!helpRef.current?.open), []);
 
   const show = useCallback((which: 'palette' | 'help', from: Element | null) => {
-    if (!openRef.current) opener.current = from instanceof HTMLElement ? from : null; // switching dialogs keeps the first opener
+    if (!shown()) opener.current = from instanceof HTMLElement ? from : null; // switching dialogs keeps the first opener
     picked.current = false;
+    setOpening((n) => n + 1);
     setOpen(which);
-  }, []);
+  }, [shown]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -268,15 +322,15 @@ export function Palette({ go }: { go: (p: string) => void }) {
       // another page's own dialog is open: its keys are its own
       if ([...document.querySelectorAll('dialog[open]')].some((d) => !d.hasAttribute('data-cc-dialog'))) return;
       e.preventDefault();
-      if (which === 'palette' && openRef.current === 'palette') { setOpen(null); return; }
-      if (which === 'help' && openRef.current) return;
+      if (which === 'palette' && shown('palette')) { setOpen(null); return; }
+      if (which === 'help' && shown()) return;
       show(which, document.activeElement);
     };
     const onOpen = (e: Event) => show('palette', (e as CustomEvent<Element | null>).detail ?? document.activeElement);
     window.addEventListener('keydown', onKey);
     window.addEventListener(OPEN_EVENT, onOpen);
     return () => { window.removeEventListener('keydown', onKey); window.removeEventListener(OPEN_EVENT, onOpen); };
-  }, [show]);
+  }, [show, shown]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -300,10 +354,12 @@ export function Palette({ go }: { go: (p: string) => void }) {
 
   return (
     <>
-      <Modal open={open === 'palette'} onClose={onClose('palette')} label="指令選單" testid="palette" className="palette">
-        <PaletteBody onPick={pick} />
+      <Modal dref={paletteRef} open={open === 'palette'} opening={opening} onClose={onClose('palette')} label="指令選單" testid="palette"
+        className="palette">
+        <PaletteBody key={opening} onPick={pick} />
       </Modal>
-      <Modal open={open === 'help'} onClose={onClose('help')} label="快捷鍵說明" testid="shortcut-help" className="palette palette-help">
+      <Modal dref={helpRef} open={open === 'help'} opening={opening} onClose={onClose('help')} label="快捷鍵說明" testid="shortcut-help"
+        className="palette palette-help">
         <ShortcutSheet />
       </Modal>
     </>
