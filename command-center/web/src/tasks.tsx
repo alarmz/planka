@@ -1,7 +1,8 @@
 // PM-2 任務頁 (ADR-0028 §3): every task the user may see, across projects — grouped, filtered, sorted, searched; as a list or
 // (PM-3) as a board of six stage columns. Filters, grouping, sorting, the search, the layout and the collapsed groups live in
 // the address (viewstate.ts); the chosen columns are a personal preference in localStorage. The list re-reads all loaded rows in
-// one request every 5 s (`limit` = rows shown); the board reads two (viewstate.boardQueries).
+// one request every 5 s (`limit` = rows shown); the board reads two (viewstate.boardQueries) and, when a stage came out short of
+// the 200 rows the open stages share, that stage again (viewstate.boardTopUps).
 // The page is also where PM-4's saved views (views.tsx) and PM-8's preview (peek.tsx) are mounted: PM-CONTRACT §4.1.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode,
   type RefObject } from 'react';
@@ -11,12 +12,12 @@ import { fmt, Link, STATE_LABEL, usePoll } from './common';
 import { ago, CheckList, Chip, ErrorRetry, FilterMenu, Menu, Segmented, SelectField, type FilterFieldDef, type Option } from './controls';
 import { isTyping } from './hotkeys';
 import { PeekPanel } from './peek';
-import { useSearch } from './route';
+import { NAV_EVENT, useSearch } from './route';
 import { FLOW_ORDER } from './stages';
-import { boardQueries, CLEAR_FILTERS, COLUMNS, columnsKey, DEFAULT_VIEW, FILTER_FIELDS, footMode, GROUP_CHOICES, hasFilters, listPhase, MAX_ROWS,
-  milestoneOptions, NONE, NONE_LABEL, PAGE_SIZE, parseColumns, parseView, projectOptions, sectionsOf, serializeColumns, SORT_KEYS, tasksQuery,
-  toggleValue, viewParams, type Column, type FilterField, type Group, type Layout, type Sort, type SortKey, type TaskItem, type TaskPage,
-  type ViewState } from './viewstate';
+import { awaitsView, boardData, boardQueries, boardTopUps, CLEAR_FILTERS, COLUMNS, columnsKey, DEFAULT_VIEW, FILTER_FIELDS, footMode, GROUP_CHOICES,
+  hasFilters, listPhase, MAX_ROWS, milestoneNames, milestoneOptions, NONE, NONE_LABEL, PAGE_SIZE, parseColumns, parseView, peekAfterFocus,
+  peekAfterToggle, peekSurvives, projectOptions, sectionsOf, serializeColumns, SORT_KEYS, tasksQuery, toggleValue, VIEW_WAIT_MS, viewParams,
+  type Column, type FilterField, type Group, type Layout, type Sort, type SortKey, type TaskItem, type TaskPage, type ViewState } from './viewstate';
 import { ViewActions, ViewSidebar } from './views';
 import './pm-tasks.css';
 
@@ -194,8 +195,14 @@ function SearchBox({ value, onCommit, clearSignal }: { value: string; onCommit: 
 
 type Update = (change: Partial<ViewState>, replace?: boolean) => void;
 /** What the page hands to its list and its board. */
-type AreaProps = { view: ViewState; update: Update; go: (p: string) => void; clearAll: () => void; onSeen: (items: TaskItem[]) => void;
-  onPeek: (taskId: string) => void };
+type AreaProps = { view: ViewState; update: Update; go: (p: string) => void; clearAll: () => void;
+  /** the result on screen and the conditions it was read with */
+  onSeen: (items: TaskItem[], key: string) => void;
+  /** Space or 「預覽」 on a task: open its preview, or close it when it is the one shown */
+  onPeek: (taskId: string) => void;
+  /** a row or a card took the focus: an open preview follows it */
+  onTaskFocus: (taskId: string) => void };
+type Seen = { items: TaskItem[]; key: string | null };
 
 export function TasksPage({ go }: { go: (p: string) => void }) {
   const [search, setSearch] = useSearch();
@@ -207,6 +214,22 @@ export function TasksPage({ go }: { go: (p: string) => void }) {
     setSearch(Object.fromEntries(Object.keys(change).map((k) => [k, all[k]])), replace);
   };
   const board = view.layout === 'board';
+
+  // A short link (`view=<id>` alone) is completed by ViewSidebar. Its effects run before this page's, so by the time
+  // `useSearch` listens the address may already be the completed one: read it once more, for every listener.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).toString() !== searchKey) window.dispatchEvent(new Event(NAV_EVENT));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // Until it is completed (or `view` is dropped: the view is gone) the address does not say what to show, so the first query
+  // waits — for a bounded time (viewstate.awaitsView). Only the first: later the address is always this page's own.
+  const [released, setReleased] = useState(false);
+  const hold = !released && awaitsView(searchKey);
+  useEffect(() => {
+    if (!hold) { setReleased(true); return; }
+    const timer = window.setTimeout(() => setReleased(true), VIEW_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [hold]);
 
   // 專案: /projects is the newest 200 only, so the projects that have tasks are added from PM-1's whole-result groups
   const projects = useChoices(() => Promise.all([api<{ items: Project[] }>('/projects'), api<TaskPage>('/tasks?group_by=project&limit=1')])
@@ -225,10 +248,9 @@ export function TasksPage({ go }: { go: (p: string) => void }) {
     readFor.current = projectKey;
     reloadMilestones();
   }, [projectKey, reloadMilestones]);
-  // every name read so far stays known: a chip or a cell keeps its text when the choices are narrowed to other projects
-  const milestoneNames = useRef(new Map<string, string>()).current;
-  for (const o of milestones.data ?? []) if (o.value !== NONE) milestoneNames.set(o.value, o.label);
-  const milestoneName = (id: string) => milestoneNames.get(id) ?? shortId(id);
+  // only what the newest read lists: a name must not outlive the grant it was read with (viewstate.milestoneNames)
+  const names = useMemo(() => milestoneNames({ data: milestones.data, failed: milestones.failed }), [milestones.data, milestones.failed]);
+  const milestoneName = (id: string) => names.get(id) ?? shortId(id);
 
   // columns: each signed-in user's own choice (`/me` has no id; the username is the login name and does not change)
   const me = usePoll(() => api<{ username: string }>('/me'), 0, []);
@@ -245,15 +267,17 @@ export function TasksPage({ go }: { go: (p: string) => void }) {
   };
 
   // the tasks on screen (list or board): names for a chip whose choices have not loaded, and milestones not heard of yet
-  const [items, setItems] = useState<TaskItem[]>([]);
+  const [seen, setSeen] = useState<Seen>({ items: [], key: null });
+  const onSeen = useCallback((list: TaskItem[], key: string) => setSeen({ items: list, key }), []);
+  const items = seen.items;
   const asked = useRef(new Set<string>());
   useEffect(() => {
-    if (milestones.data === undefined) return;
-    const unknown = items.map((t) => t.milestone_id).filter((id): id is string => !!id && !milestoneNames.has(id) && !asked.current.has(id));
+    if (milestones.data === undefined || milestones.failed) return;
+    const unknown = items.map((t) => t.milestone_id).filter((id): id is string => !!id && !names.has(id) && !asked.current.has(id));
     if (unknown.length === 0) return;
     unknown.forEach((id) => asked.current.add(id)); // once per milestone: a name that cannot be read is not asked for every 5 s
     reloadMilestones();
-  }, [items, milestones.data, milestoneNames, reloadMilestones]);
+  }, [items, milestones.data, milestones.failed, names, reloadMilestones]);
 
   const fields: FilterFieldDef[] = useMemo(() => [
     { key: 'project_id', label: '專案', options: projects.data ?? [], status: choiceStatus(projects), onRetry: reloadChoices },
@@ -266,11 +290,12 @@ export function TasksPage({ go }: { go: (p: string) => void }) {
   ], [projects.data, projects.failed, agents.data, agents.failed, milestones.data, milestones.failed, reloadChoices]);
   // a chip must read as text even before the choices have loaded, or for a value that is not among them
   const valueLabel = (field: FilterField, v: string): string => {
+    // a milestone is named by the newest read only (see `names`), never by choices kept from before a failed read
+    if (field === 'milestone_id') return v === NONE ? NONE_LABEL.milestone! : milestoneName(v);
     const known = fields.find((f) => f.key === field)?.options.find((o) => o.value === v)?.label;
     if (known) return known;
     if (field === 'project_id') return items.find((t) => t.project_id === v)?.project_name ?? v.slice(0, 8);
     if (field === 'agent_id') return items.find((t) => t.agent_id === v)?.agent_unix_user ?? v.slice(0, 8);
-    if (field === 'milestone_id') return v === NONE ? NONE_LABEL.milestone! : milestoneName(v);
     return v;
   };
   const selected = Object.fromEntries(FILTER_FIELDS.map((f) => [f, view[f]]));
@@ -279,24 +304,49 @@ export function TasksPage({ go }: { go: (p: string) => void }) {
   const [clears, setClears] = useState(0);
   const clearAll = () => { setClears((n) => n + 1); setSearch(CLEAR_FILTERS); }; // also drops text still waiting in the search box
 
-  // 預覽 (PM-8, peek.tsx): Space on a row or a card, or its 「預覽」 button; the same task again closes it. The panel closes itself
-  // with Esc or Space (`onClose`); the keyboard then goes back to the task it was opened from.
+  // 預覽 (PM-8, peek.tsx): Space on a row or a card, or its 「預覽」 button; the same task again closes it. While it is open it
+  // shows the task that has the focus (J/K, ↑/↓, Tab): the rules are viewstate.peekAfterToggle / peekAfterFocus / peekSurvives.
+  // The panel closes itself with Esc or Space (`onClose`).
   const [peek, setPeek] = useState<string | null>(null);
+  // what the next key press must see before React has drawn it: the panel's own Space and the row's may both answer one
+  // press, and closing is followed by a focus() at once
   const peekNow = useRef(peek);
-  peekNow.current = peek; // not a functional update: the panel's own Space and the row's may both answer one key press
-  const onPeek = useCallback((taskId: string) => setPeek(peekNow.current === taskId ? null : taskId), []);
+  const seenKey = useRef(seen.key);
+  seenKey.current = seen.key;
+  const peekScope = useRef<string | null>(null); // the conditions of the result the previewed task was last part of
+  const showPeek = useCallback((next: string | null) => {
+    if (next !== null && next !== peekNow.current) peekScope.current = seenKey.current; // it was picked from what is on screen
+    peekNow.current = next;
+    setPeek(next);
+  }, []);
+  const onPeek = useCallback((taskId: string) => showPeek(peekAfterToggle(peekNow.current, taskId)), [showPeek]);
+  const onTaskFocus = useCallback((taskId: string) => {
+    const next = peekAfterFocus(peekNow.current, taskId);
+    if (next !== peekNow.current) showPeek(next);
+  }, [showPeek]);
   const layoutRef = useRef<HTMLDivElement>(null);
+  /** Closed from the panel. The row or card that has the focus keeps it; only when the focus was in the panel, or is nowhere,
+   *  does it go back to the task that was shown. */
   const closePeek = useCallback(() => {
     const id = peekNow.current;
-    setPeek(null);
-    if (!id || isTyping(document.activeElement as HTMLElement | null)) return;
+    showPeek(null);
+    const active = document.activeElement as HTMLElement | null;
+    const lost = !active || active === document.body || !!active.closest('[data-testid="peek-panel"]');
+    if (!id || !lost) return;
     [...(layoutRef.current?.querySelectorAll<HTMLElement>('[data-task-id][tabindex]') ?? [])].find((el) => el.dataset.taskId === id)
       ?.focus({ preventScroll: true });
-  }, []);
+  }, [showPeek]);
+  // other conditions (another project from the command menu, another view, back/forward) whose result does not hold the
+  // previewed task: the panel would show a task that is not on the page, with no row to go back to — close it
+  useEffect(() => {
+    if (seen.key === null) return;
+    if (peekNow.current !== null && !peekSurvives(peekNow.current, peekScope.current, seen.key, seen.items.map((t) => t.id))) showPeek(null);
+    peekScope.current = seen.key;
+  }, [seen, showPeek]);
 
   const sortOptions: { value: Sort; label: string }[] = [...SORT_KEYS.map((k) => ({ value: k as Sort, label: SORT_LABEL[k] })),
     ...(view.sort.startsWith('-') ? [{ value: view.sort, label: `${SORT_LABEL[view.sort.slice(1) as SortKey]}（反向）` }] : [])];
-  const area: AreaProps = { view, update, go, clearAll, onSeen: setItems, onPeek };
+  const area: AreaProps = { view, update, go, clearAll, onSeen, onPeek, onTaskFocus };
 
   return (
     <div className="tasks-layout" ref={layoutRef} data-layout={view.layout} data-peek={peek !== null}>
@@ -334,7 +384,8 @@ export function TasksPage({ go }: { go: (p: string) => void }) {
             <button type="button" className="link" data-testid="filter-clear" onClick={clearAll}>清除全部</button>
           </div>
         )}
-        {board ? <BoardArea {...area} /> : <ListArea {...area} columns={columns} userKnown={userKnown} milestoneName={milestoneName} />}
+        {hold ? <p className="muted" data-testid="tasks-loading">載入中…</p> // a short link: the view's conditions are on their way
+          : board ? <BoardArea {...area} /> : <ListArea {...area} columns={columns} userKnown={userKnown} milestoneName={milestoneName} />}
       </section>
       {peek !== null && <PeekPanel taskId={peek} onClose={closePeek} go={go} />}
     </div>
@@ -361,25 +412,34 @@ function EmptyTasks({ view, go, clearAll, children }: Pick<AreaProps, 'view' | '
   );
 }
 
-/** PM-3: the board. Reads everything that is not finished and the newest of 完成 (viewstate.boardQueries) every 5 s; a task
- *  that changed state is in its new column at the next read. Loading, empty and error are the list's. */
-function BoardArea({ view, update, go, clearAll, onSeen, onPeek }: AreaProps) {
+/** PM-3: the board. Every 5 s it reads everything that is not finished and the most recently updated of 完成
+ *  (viewstate.boardQueries), then again each stage that came out short of the 200 rows the open stages share
+ *  (viewstate.boardTopUps), and puts them together (viewstate.boardData). A task that changed state is in its new column at the
+ *  next read. Loading, empty and error are the list's. */
+function BoardArea({ view, update, go, clearAll, onSeen, onPeek, onTaskFocus }: AreaProps) {
   const queries = useMemo(() => boardQueries(view), [view]);
-  const key = `${queries.active ?? ''}\n${queries.done ?? ''}`;
+  const key = `${queries.active ?? ''}\n${queries.done ?? ''}\n${view.sort}`; // 完成 is put in the order of the sort here, not by its request
   const read = (q: string | null): Promise<TaskPage> => (q ? api<TaskPage>(q) : Promise.resolve({ items: [], next_cursor: null, total: 0, groups: [] }));
-  const poll = usePoll(() => Promise.all([read(queries.active), read(queries.done)]).then(([active, done]) => ({ active, done, key }),
-    (e: ApiError) => { throw Object.assign(e, { key }); }), 5000, [key]);
+  const poll = usePoll(async () => {
+    try {
+      const [active, done] = await Promise.all([read(queries.active), read(queries.done)]);
+      const extra = await Promise.all(boardTopUps(view, active).map((u) => api<TaskPage>(u.query).then((p) => ({ states: u.states, items: p.items }))));
+      return { ...boardData(view, active, done, extra), key };
+    } catch (e) {
+      throw Object.assign(e as ApiError, { key });
+    }
+  }, 5000, [key]);
   const failed = (poll.error as (ApiError & { key?: string }) | undefined)?.key === key;
   const data = poll.data;
-  const shown = useMemo(() => {
-    if (!data) return null;
-    const counts = Object.fromEntries((data.active.groups ?? []).map((g) => [g.key, g.count]));
-    counts.DONE = data.done.total;
-    return { items: [...data.active.items, ...data.done.items], counts, total: data.active.total + data.done.total };
-  }, [data]);
-  useEffect(() => { if (shown) onSeen(shown.items); }, [shown, onSeen]);
+  const shown = data ?? null;
+  useEffect(() => { if (data) onSeen(data.items, data.key); }, [data, onSeen]);
   const boardRef = useRef<HTMLDivElement>(null);
   const keep = useKeepTaskFocus(boardRef, 'article[data-task-id]'); // a card that changed column keeps the keyboard
+  const onBoardFocus = (e: FocusEvent<HTMLElement>) => {
+    keep.onFocus(e);
+    const el = e.target as HTMLElement;
+    if (el.matches('article[data-task-id]')) onTaskFocus(el.dataset.taskId!); // the card itself, not the 「預覽」 button in it
+  };
   const phase = listPhase({ shown: data?.key ?? null, wanted: key, failed, total: shown?.total });
   const hiddenOnly = queries.active === null && queries.done === null; // the 狀態 filter asks for 取消中／已取消 only
 
@@ -402,7 +462,7 @@ function BoardArea({ view, update, go, clearAll, onSeen, onPeek }: AreaProps) {
         </EmptyTasks>
       ) : (
         <div ref={boardRef} className={switching ? 'board-busy' : undefined} aria-busy={switching} data-testid="tasks-board"
-          onFocus={keep.onFocus} onBlur={keep.onBlur}>
+          onFocus={onBoardFocus} onBlur={keep.onBlur}>
           <Board items={shown.items} counts={shown.counts} view={view} go={go} onPeek={onPeek} />
           <p className="pm-keys small pm-board-keys">Tab 移動，Enter 開啟，Space 預覽</p>
         </div>
@@ -412,7 +472,7 @@ function BoardArea({ view, update, go, clearAll, onSeen, onPeek }: AreaProps) {
 }
 
 /** PM-2: the list. */
-function ListArea({ view, update, go, clearAll, onSeen, onPeek, columns, userKnown, milestoneName }: AreaProps & { columns: Column[];
+function ListArea({ view, update, go, clearAll, onSeen, onPeek, onTaskFocus, columns, userKnown, milestoneName }: AreaProps & { columns: Column[];
   userKnown: boolean; milestoneName: MilestoneName }) {
   // rows shown: 50, +50 per 「載入更多」, back to 50 when the filter, search or sort changes (grouping keeps the rows)
   const rowsKey = tasksQuery({ ...view, group: 'none' }, PAGE_SIZE);
@@ -428,7 +488,7 @@ function ListArea({ view, update, go, clearAll, onSeen, onPeek, columns, userKno
 
   const data = tasks.data;
   const items = useMemo(() => data?.items ?? [], [data]);
-  useEffect(() => { if (data) onSeen(data.items); }, [data, onSeen]);
+  useEffect(() => { if (data) onSeen(data.items, data.key); }, [data, onSeen]);
 
   const shownGroup = data?.group ?? group; // while a new grouping loads, the old rows keep their old headers
   const sections = useMemo(() => (data ? sectionsOf(data.group, data.items, data.groups, data.total, STATE_LABEL) : []), [data]);
@@ -449,7 +509,12 @@ function ListArea({ view, update, go, clearAll, onSeen, onPeek, columns, userKno
   };
 
   const listRef = useRef<HTMLDivElement>(null);
-  const { onFocus: onListFocus, onBlur: onListBlur } = useKeepTaskFocus(listRef, 'tr[data-task-id]');
+  const { onFocus: keepFocus, onBlur: onListBlur } = useKeepTaskFocus(listRef, 'tr[data-task-id]');
+  const onListFocus = (e: FocusEvent<HTMLElement>) => {
+    keepFocus(e);
+    const el = e.target as HTMLElement;
+    if (el.matches('tr[data-task-id]')) onTaskFocus(el.dataset.taskId!); // the row itself, not the 「預覽」 button in it
+  };
   const onListKey = (e: KeyboardEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
     if (e.metaKey || e.ctrlKey || e.altKey || isTyping(target)) return; // single keys never fire while text is typed (PM-8)

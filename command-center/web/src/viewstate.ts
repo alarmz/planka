@@ -200,22 +200,81 @@ export function boardPlace(state: string): BoardPlace | null {
   return HIDDEN_STATES.includes(state) ? { kind: 'hidden' } : null;
 }
 
-export const BOARD_DONE_SHOWN = 20; // 完成 shows the first 20 under the sort (the newest by default)
+export const BOARD_DONE_SHOWN = 20; // 完成 shows the 20 most recently updated, in the order of the sort
 export const BOARD_COLUMN_SHOWN = 50; // every other column; past it 「還有 N 個」 links to the list
 const DONE_STATE = 'DONE';
 /** Everything on the board except 完成: the five other stages and the alert row. */
 export const BOARD_ACTIVE_STATES: string[] = STATES.filter((s) => s !== DONE_STATE && !HIDDEN_STATES.includes(s));
+const stateWanted = (v: ViewState) => (s: string): boolean => v.state.length === 0 || v.state.includes(s);
 
-/** The board's requests: one for everything that is not finished (up to PM-1's 200 rows, with the count of every state) and one
- *  for the 20 of 完成 — apart, so that hundreds of finished tasks cannot push the open ones out of the 200. Filters, search and
- *  sort are the list's; a state filter narrows both. Null: nothing to ask (that part is filtered out). */
+/** The board's first requests: one for everything that is not finished (up to PM-1's 200 rows, with the count of every state)
+ *  and one for the 20 of 完成 — apart, so that hundreds of finished tasks cannot push the open ones out of the 200. Filters and
+ *  search are the list's and a state filter narrows both. The sort is the list's for the open tasks; 完成 is always asked for
+ *  as the most recently updated 20 (PM-3 「最近 20 個」) and put in the order of the sort on the page (`boardData`).
+ *  Null: nothing to ask (that part is filtered out). */
 export function boardQueries(v: ViewState): { active: string | null; done: string | null } {
-  const wanted = (s: string) => v.state.length === 0 || v.state.includes(s);
+  const wanted = stateWanted(v);
   const active = BOARD_ACTIVE_STATES.filter(wanted);
   return {
     active: active.length > 0 ? tasksQuery({ ...v, state: active, group: 'state' }, MAX_ROWS) : null,
-    done: wanted(DONE_STATE) ? tasksQuery({ ...v, state: [DONE_STATE], group: 'none' }, BOARD_DONE_SHOWN) : null,
+    done: wanted(DONE_STATE) ? tasksQuery({ ...v, state: [DONE_STATE], group: 'none', sort: DEFAULT_VIEW.sort }, BOARD_DONE_SHOWN) : null,
   };
+}
+
+/** The parts of the board the first request feeds: the five open stages, then the alert row. */
+const BOARD_ACTIVE_PARTS: string[][] = [...STAGES.filter((s) => !s.states.includes(DONE_STATE)).map((s) => s.states), ALERT_STATES];
+const countsOf = (p: TaskPage): Record<string, number> => Object.fromEntries((p.groups ?? []).map((g) => [g.key, g.count]));
+
+/** The first request holds 200 rows for all open stages together, so a stage can come out short: the newest 200 are all
+ *  drafts and the one running task and the one that needs attention are older. Its per-state counts say which parts did not
+ *  get min(their count, 50) cards; each of those is read again by itself (same filters, search and sort; only its own states,
+ *  inside the state filter). Nothing is returned — and nothing more is asked — when the first read was enough. */
+export type BoardTopUp = { states: string[]; query: string };
+export function boardTopUps(v: ViewState, active: TaskPage): BoardTopUp[] {
+  const counts = countsOf(active);
+  const wanted = stateWanted(v);
+  return BOARD_ACTIVE_PARTS.flatMap((part) => {
+    const states = part.filter(wanted);
+    const count = states.reduce((n, s) => n + (counts[s] ?? 0), 0);
+    const have = active.items.filter((t) => states.includes(t.state)).length;
+    if (have >= Math.min(count, BOARD_COLUMN_SHOWN)) return [];
+    return [{ states, query: tasksQuery({ ...v, state: states, group: 'none' }, BOARD_COLUMN_SHOWN) }];
+  });
+}
+
+/** Tasks in the order PM-1 gives them for this sort (task_query.py: the key, then the id). 「最近更新」 is newest first and its
+ *  `-` oldest first; the other keys ascend and `-` reverses the key only. A new list. */
+export function sortTasks(items: TaskItem[], sort: Sort): TaskItem[] {
+  const field = sort.replace(/^-/, '') as SortKey;
+  const descending = field === 'updated_at' ? !sort.startsWith('-') : sort.startsWith('-');
+  const time = (ts: string | null | undefined) => { const t = ts ? Date.parse(ts) : NaN; return Number.isNaN(t) ? 0 : t; };
+  const flow = (s: string) => { const i = STATES.indexOf(s); return i < 0 ? STATES.length : i; };
+  const value = (t: TaskItem): number => (field === 'priority' ? t.priority : field === 'state' ? flow(t.state)
+    : time(field === 'created_at' ? t.created_at : t.updated_at));
+  return [...items].sort((a, b) => (descending ? value(b) - value(a) : value(a) - value(b)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+/** What the board draws from its reads: the open tasks (`active`; a part that was read again — `extra`, see `boardTopUps` — is
+ *  replaced by that read), then 完成 in the order of the sort. `counts` are per state for the whole result.
+ *  The reads are separate snapshots, so a task that changed state between two of them can be in both (等待合併 in one, 完成 in
+ *  the other): it is kept once, as the reading with the newest update, and the count of the state it left is taken back. */
+export type BoardData = { items: TaskItem[]; counts: Record<string, number>; total: number };
+export function boardData(v: ViewState, active: TaskPage, done: TaskPage, extra: { states: string[]; items: TaskItem[] }[] = []): BoardData {
+  const counts = countsOf(active);
+  counts[DONE_STATE] = done.total;
+  const again = extra.flatMap((e) => e.states);
+  const all = [...active.items.filter((t) => !again.includes(t.state)), ...extra.flatMap((e) => e.items), ...sortTasks(done.items, v.sort)];
+  const newer = (a: TaskItem, b: TaskItem) => (Date.parse(a.updated_at ?? '') || 0) > (Date.parse(b.updated_at ?? '') || 0);
+  const at = new Map<string, number>();
+  const items: TaskItem[] = [];
+  for (const t of all) {
+    const i = at.get(t.id);
+    if (i === undefined) { at.set(t.id, items.length); items.push(t); continue; }
+    const [kept, dropped] = newer(t, items[i]) ? [t, items[i]] : [items[i], t];
+    items[i] = kept;
+    if (dropped.state !== kept.state) counts[dropped.state] = Math.max(0, (counts[dropped.state] ?? 0) - 1);
+  }
+  return { items, counts, total: Object.values(counts).reduce((n, c) => n + c, 0) };
 }
 
 /** `count` is the whole result (the server's), `cards` what is drawn, `rest` the difference; `restHref` is the list that shows
@@ -238,6 +297,36 @@ export function boardModel(items: TaskItem[], counts?: Record<string, number>, v
   const columns = STAGES.map((s) => ({ key: s.key, label: s.label, ...part(s.states, s.key === 'done' ? BOARD_DONE_SHOWN : BOARD_COLUMN_SHOWN) }));
   const alert = part(ALERT_STATES, BOARD_COLUMN_SHOWN);
   return { columns, alert, total: columns.reduce((n, c) => n + c.count, 0) + alert.count };
+}
+
+// ------------------------------------------------------------------ what tasks.tsx mounts: saved views (PM-4) and the preview (PM-8)
+const VIEW_KEYS: readonly string[] = [...FILTER_FIELDS, 'q', 'sort', 'group', 'layout', 'collapsed'];
+/** A short link — `view=<id>` and not one key of this page — does not say what to show yet: views.tsx replaces it by the
+ *  view's whole address, or by `/tasks` when the view is gone (PM-CONTRACT §4.1). The page asks for no tasks until then.
+ *  Raw keys, not their meaning: `view=<id>&layout=list` is already a screen (a view whose conditions were all removed). */
+export function awaitsView(search: string): boolean {
+  const p = new URLSearchParams(search);
+  return !!p.get('view') && !VIEW_KEYS.some((k) => p.has(k));
+}
+/** How long the first query waits for that at most. A view that stores no condition at all never changes the address, and
+ *  GET /views can fail: the page then shows the default screen the address describes instead of loading for ever. */
+export const VIEW_WAIT_MS = 1500;
+
+/** 預覽: Space or the 「預覽」 button on a task. The same task again closes it. */
+export const peekAfterToggle = (peek: string | null, taskId: string): string | null => (peek === taskId ? null : taskId);
+/** While the preview is open it shows the task that has the focus (J/K, ↑/↓, Tab); moving never opens it. */
+export const peekAfterFocus = (peek: string | null, focusedId: string): string | null => (peek === null ? null : focusedId);
+/** Does the preview stay when a result arrives? `scope` is the conditions of the result its task was last part of, `key` those
+ *  of the new result. Under the same conditions it stays, also when a refresh no longer lists the task (it changed state: that
+ *  is what the panel is showing). Under other conditions (another project, another view) it stays only if the task is there. */
+export const peekSurvives = (peek: string | null, scope: string | null, key: string, taskIds: string[]): boolean =>
+  peek !== null && (scope === key || taskIds.includes(peek));
+
+/** Milestone id → name for chips and cells, from the newest read of the choices only. Names are not remembered across reads:
+ *  after a grant is revoked the next read no longer lists that project's milestones and their names must go with it. A read
+ *  that failed cannot say what the user may still see, so nothing is named then (the page shows the start of the id). */
+export function milestoneNames(read: { data?: { value: string; label: string }[]; failed: boolean }): Map<string, string> {
+  return new Map(read.failed ? [] : (read.data ?? []).filter((o) => o.value !== NONE).map((o) => [o.value, o.label]));
 }
 
 // ------------------------------------------------------------------ relative time (exported to pages through controls.tsx)

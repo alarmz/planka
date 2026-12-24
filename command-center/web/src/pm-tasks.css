@@ -62,7 +62,11 @@
 .pm-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 10px; }
 .pm-result { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
 
-.pm-list { overflow-x: auto; overflow-anchor: none; } /* many optional columns scroll inside the card, never the page; no scroll anchoring: a refresh that reorders the rows must not drag the page along with a moved row */
+/* many optional columns scroll inside the card, never the page; no scroll anchoring: a refresh that reorders the rows must not
+   drag the page along with a moved row. position: relative makes the card the containing block of what is absolutely positioned
+   inside it (.pm-sr in the 預覽 column header): otherwise that text is laid out against the page, is not clipped by this
+   overflow, and at the far end of a table wider than the card it makes the whole page scroll sideways (FIX-X1) */
+.pm-list { position: relative; overflow-x: auto; overflow-anchor: none; }
 .pm-busy { opacity: .6; transition: opacity .2s .15s; }
 .pm-table { width: 100%; border-collapse: separate; border-spacing: 0; }
 .pm-table th, .pm-table td { text-align: left; padding: 7px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: middle; }
