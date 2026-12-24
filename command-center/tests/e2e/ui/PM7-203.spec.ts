@@ -30,5 +30,14 @@ test('PM7-203 | 任務里程碑與進度', {
   await viewer.goto(url);
   await expect(viewer.getByTestId('task-milestone')).toHaveText('Beta');
   await expect(viewer.getByTestId('task-milestone-select')).toHaveCount(0);
+  // FIX-X3 minor 2：兩個分頁都已讀取 Beta，另一人新增並重新指派。
+  await page.goto(url);
+  const selected = page.getByTestId('task-milestone-select').locator('option:checked');
+  await expect(selected).toHaveText('Beta');
+  const gamma = await op.post(path, { name: 'Gamma' });
+  expect(gamma.status).toBe(201);
+  expect((await op.call('PUT', `/tasks/${task.id}/milestone`, { data: { milestone_id: gamma.body.id } })).status).toBe(200);
+  await expect(selected).toHaveText('Gamma', { timeout: 10000 });
+  await expect(viewer.getByTestId('task-milestone')).toHaveText('Gamma', { timeout: 10000 });
   await viewer.close();
 });

@@ -27,6 +27,17 @@ test('PM7-204 | PM-R7 第 5 項 提問深層連結', {
     await page.waitForResponse(r => r.url().endsWith(`/tasks/${task.id}/questions`));
     await page.waitForResponse(r => r.url().endsWith(`/tasks/${task.id}`));
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    // FIX-X3 minor 1：第一次沒有提問，輪詢才出現時保留閱讀位置。
+    let show = false;
+    await page.route(`**/api/v1/tasks/${task.id}/questions`, route =>
+      show ? route.continue() : route.fulfill({ json: { items: [] } }));
+    await page.reload();
+    await expect(page.getByTestId('task-head')).toBeVisible();
+    await page.waitForResponse(r => r.url().endsWith(`/tasks/${task.id}/questions`));
+    await page.waitForResponse(r => r.url().endsWith(`/tasks/${task.id}`));
+    show = true;
+    await expect(panel).toBeVisible({ timeout: 10000 });
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
   } finally {
     stopFleetRunner(agent);
   }
