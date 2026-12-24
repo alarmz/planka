@@ -2,7 +2,9 @@
 // it while a task is chosen and changes `taskId` as J/K move the focus; the panel itself handles Esc and Space (peekCloses in
 // hotkeys.ts) and calls `onClose`. It never takes the focus, so the list keys keep working; when it closes while the focus is in it
 // (or nowhere), the focus goes back to the task's row or card. No control here changes data: links and 「開啟任務頁」 only.
-import { useEffect, useRef } from 'react';
+// Every part read from another request shows loading / error (with 重試) on its own (peekQuestions, peekField): a failed read is
+// never shown as 「no question」 or a lasting 「…」.
+import { useEffect, useRef, type ReactNode } from 'react';
 import { api, type Agent, type Attempt, type Question, type Task } from './api';
 import { fmt, Link, STATE_LABEL, usePoll } from './common';
 import { ErrorRetry } from './controls';
@@ -24,6 +26,33 @@ const WAIT_LABEL: Record<string, string> = {
 };
 const blockText = (r: string, title: (id: string) => string) => (r.startsWith('waiting_on:') ? `等待前置任務「${title(r.slice(11))}」完成`
   : r.startsWith('prerequisite_canceled:') ? `前置任務「${title(r.slice(22))}」已取消，需重新規劃` : r);
+
+type Loaded<T> = { data?: T; error?: unknown };
+
+/** The open questions to show. `openId` is the task's `open_question_id` (the task decides; the question list is read after it):
+ *  null → none (a list from before the answer is not shown); an id → the list once it contains that question, 「loading」 until
+ *  then, 「error」 when the read failed. `undefined` (an Engine without the field) → whatever the list says. */
+export function peekQuestions<Q extends { id: string; state: string }>(openId: string | null | undefined, q: Loaded<{ items: Q[] }>):
+  { status: 'none' | 'loading' | 'error' | 'ok'; items: Q[] } {
+  if (openId === null) return { status: 'none', items: [] };
+  const open = (q.data?.items ?? []).filter((x) => x.state === 'open');
+  if (openId === undefined) {
+    if (open.length > 0) return { status: 'ok', items: open };
+    return { status: !q.data && q.error ? 'error' : 'none', items: [] };
+  }
+  if (open.some((x) => x.id === openId)) return { status: 'ok', items: open };
+  return { status: q.error ? 'error' : 'loading', items: [] };
+}
+
+/** A name read from another list (the project, the milestone): found, not in the list, still loading, or failed (with 重試).
+ *  Data already read wins over a later failed poll, so a name never turns back into 「…」. */
+export function peekField<T>(load: Loaded<T>, find: (d: T) => string | undefined): { status: 'loading' | 'error' | 'ok' | 'missing'; text?: string } {
+  if (load.data !== undefined) {
+    const text = find(load.data);
+    return text === undefined ? { status: 'missing' } : { status: 'ok', text };
+  }
+  return { status: load.error ? 'error' : 'loading' };
+}
 
 /** The row or card of this task in the page (never the panel itself). */
 const rowOf = (taskId: string) => [...document.querySelectorAll<HTMLElement>('[data-task-id]')].find((el) => el.dataset.taskId === taskId);
@@ -59,7 +88,8 @@ export function PeekPanel({ taskId, onClose, go }: { taskId: string; onClose: ()
     onClose();
     back?.focus();
   };
-  const projectName = (id: string) => projects.data?.find((p) => p.id === id)?.name;
+  const projectName = (id: string) => (
+    <Name f={peekField(projects, (d) => d.find((p) => p.id === id)?.name)} missing={id.slice(0, 8)} onRetry={projects.reload} />);
   const agentName = (id: string) => agents.data?.items.find((a) => a.id === id)?.unix_user;
   return (
     <aside ref={ref} className="peek" data-testid="peek-panel" data-peek-task={taskId} aria-label="任務預覽" tabIndex={-1}>
@@ -73,8 +103,19 @@ export function PeekPanel({ taskId, onClose, go }: { taskId: string; onClose: ()
   );
 }
 
+/** A name from another list: the name, a muted stand-in when it is not in the list, 「載入中…」, or 「無法載入 重試」. */
+function Name({ f, missing, onRetry }: { f: ReturnType<typeof peekField>; missing: string; onRetry: () => void }) {
+  if (f.status === 'ok') return <>{f.text}</>;
+  if (f.status === 'missing') return <span className="muted">{missing}</span>;
+  if (f.status === 'loading') return <span className="muted">載入中…</span>;
+  return (
+    <span className="peek-fail" role="alert">無法載入
+      <button type="button" className="link" data-testid="peek-retry" onClick={onRetry}>重試</button></span>
+  );
+}
+
 function PeekBody({ taskId, go, projectName, agentName }: { taskId: string; go: (p: string) => void;
-  projectName: (id: string) => string | undefined; agentName: (id: string) => string | undefined }) {
+  projectName: (id: string) => ReactNode; agentName: (id: string) => string | undefined }) {
   const task = usePoll(() => api<PeekTask>(`/tasks/${taskId}`), 5000, [taskId]);
   const denied = !!task.error && [403, 404].includes(task.error.status);
   const attempts = usePoll(() => (denied ? Promise.resolve({ items: [] as Attempt[] }) : api<{ items: Attempt[] }>(`/tasks/${taskId}/attempts`)), 5000, [taskId, denied]);
@@ -83,8 +124,9 @@ function PeekBody({ taskId, go, projectName, agentName }: { taskId: string; go: 
   const t = task.data;
   const pid = t?.project_id;
   const mid = t?.milestone_id ?? null;
+  // polled like the task, so a renamed milestone shows its new name (the list already read stays on screen meanwhile)
   const milestones = usePoll(() => (pid && mid ? api<{ items: { id: string; name: string }[] }>(`/projects/${pid}/milestones`)
-    : Promise.resolve(null)), 0, [pid, mid]);
+    : Promise.resolve(null)), pid && mid ? 5000 : 0, [pid, mid]);
   const blocked = t?.state === 'BLOCKED' && t.block_reasons.length > 0;
   const siblings = usePoll(() => (pid && blocked ? api<{ items: Task[] }>(`/projects/${pid}/tasks`) : Promise.resolve(null)), 0, [pid, blocked]);
 
@@ -103,33 +145,36 @@ function PeekBody({ taskId, go, projectName, agentName }: { taskId: string; go: 
   const titleOf = (id: string) => siblings.data?.items.find((x) => x.id === id)?.title ?? id.slice(0, 8);
   const reason = t.state === 'READY' && t.wait_reason ? WAIT_LABEL[t.wait_reason] ?? t.wait_reason
     : blocked ? t.block_reasons.map((r) => blockText(r, titleOf)).join('；') : null;
-  const open = (questions.data?.items ?? []).filter((q) => q.state === 'open');
+  const asked = peekQuestions(t.open_question_id, questions);
   const recent = [...(attempts.data?.items ?? [])].sort((a, b) => b.seq - a.seq).slice(0, RECENT_ATTEMPTS);
-  const milestone = mid ? milestones.data?.items.find((m) => m.id === mid)?.name ?? '…' : '沒有里程碑';
+  const milestone = mid ? <Name f={peekField(milestones, (d) => d?.items.find((m) => m.id === mid)?.name)} missing="—" onRetry={milestones.reload} />
+    : '沒有里程碑';
   return (
     <div className="peek-body">
       <h3 className="peek-title" data-testid="peek-title">{t.title}</h3>
       <dl className="peek-kv">
         <dt>狀態</dt>
         <dd><span className={`pill st-${t.state}`} data-testid="peek-state" data-state={t.state}>{STATE_LABEL[t.state] ?? t.state}</span></dd>
-        <dt>專案</dt><dd data-testid="peek-project">{projectName(t.project_id) ?? <span className="muted">…</span>}</dd>
+        <dt>專案</dt><dd data-testid="peek-project">{projectName(t.project_id)}</dd>
         {'milestone_id' in t && <><dt>里程碑</dt><dd data-testid="peek-milestone" className={mid ? undefined : 'muted'}>{milestone}</dd></>}
         <dt>Agent</dt><dd data-testid="peek-agent" className={agent ? undefined : 'muted'}>{agent ?? '未指定'}</dd>
         {reason && <><dt>{blocked ? '受阻原因' : '等待原因'}</dt><dd data-testid="peek-reason">{reason}</dd></>}
         <dt>更新</dt><dd className="muted">{fmt(t.updated_at)}</dd>
       </dl>
 
-      {open.length > 0 && (
-        <section className="peek-section" aria-label="未回答的提問">
+      {asked.status !== 'none' && (
+        <section className="peek-section" aria-label="未回答的提問" data-testid="peek-questions" data-status={asked.status}>
           <h4>未回答的提問</h4>
-          <ul className="peek-questions">
-            {open.map((q) => (
+          {asked.status === 'loading' && <p className="muted small">載入提問中…</p>}
+          {asked.status === 'error' && <ErrorRetry text="無法載入提問。" testid="peek" onRetry={questions.reload} />}
+          {asked.status === 'ok' && <ul className="peek-questions">
+            {asked.items.map((q) => (
               <li key={q.id} data-testid="peek-question" data-question-id={q.id}>
                 <p className="peek-q">{q.prompt}</p>
                 <Link to={`/tasks/${t.id}#questions`} go={go} testid="peek-answer">前往回答</Link>
               </li>
             ))}
-          </ul>
+          </ul>}
         </section>
       )}
 
