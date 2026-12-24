@@ -166,3 +166,106 @@ def test_pm6_agent_rows_count_per_stage_and_sort_by_dev_attempts():
                   "dev": {"attempts": 3, "succeeded": 1}, "review": {"attempts": 1, "accept": 0},
                   "validation": {"attempts": 2, "pass": 1}, "failures": {"provider_429": 2, "evidence_missing": 1}}
     assert got[1]["failures"] == {}
+
+
+# ================================================================ FIX-W6 (docs/dev/reviews/PM-R6.result.md)
+# ---------------------------------------------------------------- PM6-R5 / review #1: CI reruns of the same candidate
+def pipe(task: str, pipeline_id: str, status: str, minute: float) -> dict:
+    return {"task_id": task, "pipeline_id": pipeline_id, "status": status, "at": at(minute)}
+
+
+def test_pm6_r5_parse_pipeline_audit_result():
+    # gitlab_flow.record_pipeline audits "<pipeline_id> <status> (<source>)" under action ci.pipeline
+    assert insights.parse_pipeline_audit("1201 failed (webhook)") == ("1201", "failed")
+    assert insights.parse_pipeline_audit("7 success (poll)") == ("7", "success")
+    assert insights.parse_pipeline_audit("garbage") is None
+    assert insights.parse_pipeline_audit("") is None
+
+
+def test_pm6_r5_rerun_on_the_same_sha_keeps_the_overwritten_ended_pipeline():
+    """#1 failed, then #2 of the same task and SHA succeeded and overwrote the ci_pipelines row: 1 failed of 2, not 0 of 1."""
+    events = [pipe("t", "1", "running", 1), pipe("t", "1", "failed", 2), pipe("t", "2", "running", 3), pipe("t", "2", "success", 4)]
+    current = [pipe("t", "2", "success", 4)]
+    got = insights.ended_pipelines(events, current, at(0), at(10))
+    assert sorted(got) == ["failed", "success"]
+    assert insights.ci_failure_rate(got) == 0.5
+
+
+def test_pm6_r5_rerun_still_running_does_not_hide_the_earlier_failure():
+    events = [pipe("t", "1", "failed", 2), pipe("t", "2", "running", 3)]
+    current = [pipe("t", "2", "running", 3)]
+    assert insights.ended_pipelines(events, current, at(0), at(10)) == ["failed"]
+
+
+def test_pm6_r5_one_outcome_per_pipeline_its_last_status_and_time_count():
+    # a GitLab job retry turns a failed pipeline into success under the same id: counted once, with the last status
+    events = [pipe("t", "1", "failed", 2), pipe("t", "1", "success", 5)]
+    assert insights.ended_pipelines(events, [pipe("t", "1", "success", 5)], at(0), at(10)) == ["success"]
+    # ended at the start (excluded) or after the end: not counted; at the end (included): counted
+    assert insights.ended_pipelines([pipe("t", "1", "failed", 0)], [], at(0), at(10)) == []
+    assert insights.ended_pipelines([pipe("t", "1", "failed", 11)], [], at(0), at(10)) == []
+    assert insights.ended_pipelines([pipe("t", "1", "failed", 10)], [], at(0), at(10)) == ["failed"]
+    # the same pipeline id on two tasks is two outcomes
+    two = insights.ended_pipelines([pipe("a", "1", "failed", 2), pipe("b", "1", "success", 2)], [], at(0), at(10))
+    assert sorted(two) == ["failed", "success"]
+
+
+def test_pm6_r5_rows_without_audit_history_still_count_from_ci_pipelines():
+    current = [pipe("old", "9", "failed", 3), pipe("old2", "10", "running", 3), pipe("old3", "11", "success", 20)]
+    assert insights.ended_pipelines([], current, at(0), at(10)) == ["failed"]
+
+
+# ---------------------------------------------------------------- PM6-R6 / review #5: days is an exact whitelist
+@pytest.mark.parametrize("raw", ["²", "07", "030", " 7", "7 ", "+7", "٧"])
+def test_pm6_r6_days_lookalikes_are_400_not_500(raw):
+    with pytest.raises(ApiError) as e:
+        insights.parse_days(raw)
+    assert e.value.status == 400 and e.value.code == "validation_failed"
+
+
+# ---------------------------------------------------------------- PM6-R8 (整合者決定, 待確認 1): each number its own denominator
+def test_pm6_r8_every_number_is_null_only_when_its_own_source_has_no_sample():
+    """R8 means: no source has a sample -> everything null. Pipelines without a done task still give a CI failure rate."""
+    s = insights.summary([], ci_statuses=["failed", "success", "success"])
+    assert s["done"] == 0
+    assert s["lead_time_median_s"] is None and s["first_pass_rate"] is None and s["avg_dev_attempts"] is None
+    assert s["ci_failure_rate"] == pytest.approx(1 / 3, abs=0.005)
+
+
+# ---------------------------------------------------------------- 待確認 2: the whole report reads one snapshot
+def test_pm6_insights_reads_in_one_read_only_repeatable_read_transaction(monkeypatch):
+    """GET /insights sets REPEATABLE READ, READ ONLY before its first statement, so grants and every metric see one snapshot."""
+    from contextlib import contextmanager
+
+    from cc_engine.api import app as base
+    from cc_engine.api import pm_insights
+    from cc_engine.api.app import create_app
+    from cc_engine.config import Settings
+    from fastapi.testclient import TestClient
+
+    log: list[str] = []
+
+    class FakeConn:
+        def execute(self, sql: str, params: object = None) -> None:
+            log.append(" ".join(sql.split()).lower())
+
+    @contextmanager
+    def fake_tx(_dsn: str):  # type: ignore[no-untyped-def]
+        yield FakeConn()
+
+    def fake_user(conn: object, request: object) -> dict:
+        log.append("user")
+        return {"id": "u1", "username": "viewer"}
+
+    def fake_compute(conn: object, user_id: object, pids: object, days: int) -> dict:
+        log.append("compute")
+        return {"ok": True}
+
+    monkeypatch.setattr(pm_insights, "tx", fake_tx)
+    monkeypatch.setattr(base, "_user", fake_user)
+    monkeypatch.setattr(insights, "compute", fake_compute)
+    cfg = Settings(db_dsn="postgresql://nobody@127.0.0.1:9/none", planka_url="", planka_api_key="", webhook_token="t" * 32, background=False)
+    r = TestClient(create_app(cfg), raise_server_exceptions=False).get("/api/v1/insights?days=7")
+    assert r.status_code == 200, r.text
+    assert log[0] == "set transaction isolation level repeatable read, read only", log
+    assert log.index("user") < log.index("compute")

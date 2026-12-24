@@ -67,7 +67,10 @@ test('PM6-1 | Insights 數字、階段長條、agent 表、期間切換與連到
   await expect(page.locator('[data-testid=insights-stat][data-metric=done] [data-testid=insights-stat-value]')).toHaveText('1');
   await expect(page.locator('[data-testid=insights-stat][data-metric=lead_time] [data-testid=insights-stat-value]')).toHaveText('39 分');
   await expect(page.getByTestId('insights-stage')).toHaveCount(6);                           // PM6-R9 six bars
+  await expect(page.getByTestId('insights-stage-bar')).toHaveCount(6);
+  await expect(page.getByTestId('insights-stage-value')).toHaveCount(6);
   await expect(page.getByTestId('insights-wait')).toHaveCount(3);
+  await expect(page.getByTestId('insights-wait-value')).toHaveCount(3);
   const row = page.locator(`[data-testid=insights-agent][data-agent-id="${agent.agentId}"]`); // PM6-R9 agent table
   await expect(row).toContainText('codex-ai01');
   await expect(row.getByTestId('insights-agent-dev')).toHaveText('1 / 2');
@@ -81,11 +84,25 @@ test('PM6-1 | Insights 數字、階段長條、agent 表、期間切換與連到
   await expect(merge).toContainText('中位數 20 分・1 筆');
   await expect(page.locator('[data-testid=insights-stage][data-longest=true]')).toHaveCount(1);
   await expect(page.locator('[data-testid=insights-stage][data-stage=dev]')).not.toContainText('最久');
+  await expect(page.locator('[data-testid=insights-stage][data-stage=dev]')).toContainText('中位數 10 分・1 筆');
   const colours = await page.evaluate(() => {
     const bar = (stage: string) => getComputedStyle(document.querySelector(`[data-testid=insights-stage][data-stage=${stage}] [data-testid=insights-stage-bar]`)!).backgroundColor;
-    return { merge: bar('merge'), dev: bar('dev') };
+    const probe = document.createElement('span');          // --warn of styles.css, resolved by the browser to rgb()
+    probe.style.backgroundColor = 'var(--warn)';
+    document.body.appendChild(probe);
+    const warn = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return { merge: bar('merge'), dev: bar('dev'), warn };
   });
-  expect(colours.merge, 'the longest bar uses the warning colour').not.toBe(colours.dev);
+  expect(colours.warn, '--warn resolves to a colour').not.toBe('rgba(0, 0, 0, 0)');
+  expect(colours.merge, 'the longest bar uses the warning colour (--warn)').toBe(colours.warn);
+  expect(colours.dev, 'other bars do not').not.toBe(colours.warn);
+  // the bar length is the median: dev (10 分) is half of merge (20 分)
+  const devBox = await page.locator('[data-testid=insights-stage][data-stage=dev] [data-testid=insights-stage-bar]').boundingBox();
+  const mergeBox = await page.locator('[data-testid=insights-stage][data-stage=merge] [data-testid=insights-stage-bar]').boundingBox();
+  expect(devBox && mergeBox && mergeBox.width > 0).toBeTruthy();
+  expect(devBox!.width / mergeBox!.width).toBeGreaterThan(0.45);
+  expect(devBox!.width / mergeBox!.width).toBeLessThan(0.55);
 
   // PM6-R9: switching the range changes the numbers and the URL; a reload keeps it
   await page.getByTestId('insights-days-30').click();
@@ -94,6 +111,7 @@ test('PM6-1 | Insights 數字、階段長條、agent 表、期間切換與連到
   await expect(page.getByTestId('insights-days-30')).toHaveAttribute('aria-pressed', 'true');
   await page.reload();
   await expect(page.locator('[data-testid=insights-stat][data-metric=done] [data-testid=insights-stat-value]')).toHaveText('2');
+  await page.setViewportSize({ width: 1024, height: 800 });                                 // README UX 規則 6: 1024px
   const hasHScroll = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
   expect(hasHScroll, 'no page-wide horizontal scroll').toBe(false);
 

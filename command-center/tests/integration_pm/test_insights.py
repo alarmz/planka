@@ -80,6 +80,19 @@ def add_pipeline(task_id: str, status: str, updated: str) -> None:
            tid=task_id, sha=uuid.uuid4().hex + uuid.uuid4().hex[:8], pl=str(uuid.uuid4().int % 10**9), st=status, up=updated)
 
 
+def record_pipeline(task_id: str, sha: str, pipeline_id: int, status: str, at: str) -> None:
+    """The write gitlab_flow.record_pipeline makes for an accepted webhook/poll update, at a chosen time: one ci_pipelines row
+    per (task, candidate SHA) that a newer pipeline id overwrites, plus the `ci.pipeline` audit row. (The real webhook path
+    needs the GitLab sandbox of tests/integration_s4; G4-009 covers its ordering rule there.)"""
+    insert("insert into engine.ci_pipelines (task_id, candidate_sha, ref, pipeline_id, status, source, updated_at) "
+           "values (:'tid', :'sha', 'cc/pm6', :'pl'::bigint, :'st', 'webhook', :'at'::timestamptz) "
+           "on conflict (task_id, candidate_sha) do update set pipeline_id = excluded.pipeline_id, status = excluded.status, "
+           "source = excluded.source, updated_at = excluded.updated_at;\n"
+           "insert into engine.audit (at, actor, action, object, result) "
+           "values (:'at'::timestamptz, 'git-broker', 'ci.pipeline', 'task:' || :'tid', :'pl' || ' ' || :'st' || ' (webhook)');",
+           tid=task_id, sha=sha, pl=str(pipeline_id), st=status, at=at)
+
+
 def dev(state: str = "succeeded", failure_class: str | None = None) -> dict[str, Any]:
     return {"stage_kind": "dev", "state": state, "failure_class": failure_class}
 
@@ -202,6 +215,27 @@ def test_pm6_r5_ci_failure_rate_one_of_three_and_null_without_pipelines(stack):
     assert insights(op, empty).body["summary"]["ci_failure_rate"] is None
 
 
+def test_pm6_r5_rerun_of_the_same_candidate_counts_the_overwritten_pipeline(stack):
+    """PM-R6 #1: a newer pipeline of the same task and SHA overwrites the ci_pipelines row (G4-009). #1 failed and #2 passed
+    is 1 of 2; while #2 is still running, #1 alone is 1 of 1."""
+    op = stack.engine_as("operator")
+    pid = new_project(stack, "r5-rerun")
+    running_pid = new_project(stack, "r5-rerun-running")
+    base = hours_ago(2)
+    sha = uuid.uuid4().hex + uuid.uuid4().hex[:8]
+    t = make_task(pid, "同一版本重跑", base, [("READY", 1)])
+    record_pipeline(t, sha, 5001, "running", ts(base, 10))
+    record_pipeline(t, sha, 5001, "failed", ts(base, 20))
+    record_pipeline(t, sha, 5002, "running", ts(base, 30))
+    record_pipeline(t, sha, 5002, "success", ts(base, 40))
+    assert insights(op, pid).body["summary"]["ci_failure_rate"] == 0.5
+
+    t2 = make_task(running_pid, "重跑還在跑", base, [("READY", 1)])
+    record_pipeline(t2, sha, 6001, "failed", ts(base, 20))
+    record_pipeline(t2, sha, 6002, "running", ts(base, 30))
+    assert insights(op, running_pid).body["summary"]["ci_failure_rate"] == 1.0
+
+
 # ---------------------------------------------------------------- PM6-R6
 def test_pm6_r6_tasks_done_outside_the_range_are_not_counted_and_days_is_validated(stack):
     op = stack.engine_as("operator")
@@ -211,7 +245,7 @@ def test_pm6_r6_tasks_done_outside_the_range_are_not_counted_and_days_is_validat
     assert insights(op, pid, days=7).body["summary"]["done"] == 1
     assert insights(op, pid, days=30).body["summary"]["done"] == 2
     assert insights(op, pid, days=90).body["summary"]["done"] == 2
-    for bad in ("1", "14", "365", "abc", "0"):
+    for bad in ("1", "14", "365", "abc", "0", "%C2%B2", "07"):  # ² passes str.isdigit() but not int(): must be 400, not 500
         r = insights(op, pid, days=bad)
         assert r.status == 400, (bad, r.status, r.body)
         assert r.body["code"] == "validation_failed"
@@ -253,7 +287,9 @@ def test_pm6_r7_projects_without_a_grant_do_not_count_anywhere(stack, tmp_path):
 
 
 # ---------------------------------------------------------------- PM6-R8
-def test_pm6_r8_no_done_task_gives_nulls_zero_done_and_200(stack):
+# 整合者決定（PM-R6 待確認 1）: each number has its own denominator. R8 is「no source has any sample -> every number null」;
+# pipelines or answered approvals without a done task still give their own numbers.
+def test_pm6_r8_no_sample_in_any_source_gives_nulls_zero_done_and_200(stack):
     op = stack.engine_as("operator")
     pid = new_project(stack, "r8")
     make_task(pid, "還在跑", hours_ago(1), [("READY", 1), ("LEASED", 2), ("RUNNING", 3)])
@@ -265,6 +301,26 @@ def test_pm6_r8_no_done_task_gives_nulls_zero_done_and_200(stack):
     assert all(s["median_s"] is None and s["samples"] == 0 for s in r.body["stages"])
     assert r.body["waiting_on_people"] == {"approval_median_s": None, "merge_approval_median_s": None, "question_answer_median_s": None}
     assert r.body["agents"] == []
+
+
+def test_pm6_r8_without_done_tasks_each_other_source_keeps_its_own_number(stack):
+    op = stack.engine_as("operator")
+    pid = new_project(stack, "r8-mixed")
+    base = hours_ago(3)
+    t = make_task(pid, "還沒完成，但有 CI 與核准", base, [("WAIT_APPROVAL", 1), ("READY", 61), ("LEASED", 62), ("RUNNING", 63)])
+    add_pipeline(t, "failed", ts(base, 70))
+    add_pipeline(t, "success", ts(base, 80))
+    insert("insert into engine.approvals (project_id, task_id, subject, digest, policy_version, decision, created_at, decided_at) values "
+           "(:'pid', :'tid', 'task:' || :'tid', 'pm6', 's1-default', 'approve', :'a0'::timestamptz, :'a1'::timestamptz);",
+           pid=pid, tid=t, a0=ts(base, 1), a1=ts(base, 61))
+    r = insights(op, pid)
+    assert r.status == 200
+    s = r.body["summary"]
+    assert s["done"] == 0
+    assert s["lead_time_median_s"] is None and s["first_pass_rate"] is None and s["avg_dev_attempts"] is None
+    assert s["ci_failure_rate"] == 0.5, "pipelines have their own denominator"
+    assert r.body["waiting_on_people"]["approval_median_s"] == 3600, "approvals have their own denominator"
+    assert all(st["median_s"] is None and st["samples"] == 0 for st in r.body["stages"]), "stages count done tasks only"
 
 
 # ---------------------------------------------------------------- PM6-R14
