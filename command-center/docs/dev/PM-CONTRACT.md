@@ -101,3 +101,11 @@ PM-3 看板、PM-4 的畫面（view 側欄）、PM-7 在總覽與任務頁上的
 - **`tasks.tsx`（X1）的掛載點**：頁面最外層 `<div className="tasks-layout">`：左 `<ViewSidebar go={go} />`、中間是原本的內容（工具列右側加 `<ViewActions go={go} />`）、右 `<PeekPanel … />`（有選到任務時）。清單列與看板卡片：`Enter` 開啟任務、`Space` 或列尾的「預覽」按鈕開預覽（呼叫掛載的 `PeekPanel`）。
 - **`palette.tsx`（X4）**：`Palette({ go })` 已掛在外殼。`Ctrl/Cmd+K` 開啟；外殼右上角的「搜尋 Ctrl K」按鈕由 X4 以 `PaletteButton()` 匯出，整合者掛進 `App.tsx`。`?` 的快捷鍵說明也在這個檔。
 - **`milestones.tsx` 既有匯出（X3、X1 使用，不要改它）**：`HealthBadge`、`NextMilestone`、`MilestoneSelect`、`HEALTH_LABEL`。需要改動時寫在回報。
+
+### 4.2 第二波補充（整合者）
+- **使用者原話**（2026-12-24）：「根據tickets 裡面要做的功能開工 最好能夠利用wroktree 平行開工使用 … 盡量使用本系統上面使用者的claude and codex 帳號」；寫工作單時的要求：「使用者界面要漂亮要符合UX 要府何人類使用 … 但是不要overdesign 專注於專案管理 和好用」。
+- 第一波的審查修正已合併；`GET /projects` 現在有分頁（`?cursor=`、回 `next_cursor`），`web/src/duration.ts` 的 `readAllProjects` 可以直接用。
+- **X3 多一項**（PM-R7 第 5 項）：從收件匣開啟提問時要定位到任務頁的提問面板。目前由 `inbox.tsx` 在導頁後找面板並捲動，新分頁開啟或直接貼網址不會定位。請讓任務頁在網址帶有定位資訊時（沿用 `inbox.tsx` 現在產生的連結格式；它沒有帶時用 `#questions`，並在回報寫明讓整合者改 `inbox.tsx`），於提問面板掛載時捲動定位一次。
+- X1 不要改 `milestones.tsx`、`views.tsx`、`peek.tsx`；X2、X4 的元件在你開發時還是空殼（回傳 `null`），照 §4.1 的 props 掛上即可，e2e 只測你自己的部分。
+- 快捷鍵（PM-8）：輸入框、textarea、select、contenteditable 有焦點時，單鍵快捷鍵一律不觸發；判斷寫成 `hotkeys.ts` 的純函式，X1 的清單／看板鍵盤操作也用它。X1 開發時 `hotkeys.ts` 還不存在：整合者已放一個最小版本（`isTyping(target)`），X4 可以擴充但不要改這個函式的名稱與意義。
+- 不做的事（避免 overdesign）：看板拖曳、泳道、自訂欄位、view 的排序拖曳、命令面板的最近項目。
