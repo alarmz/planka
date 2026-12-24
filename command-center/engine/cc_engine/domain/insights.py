@@ -2,17 +2,20 @@
 
 Definitions (docs/dev/tickets/pm/PM-6.md, also shown on the page):
 - Range: tasks that *became* DONE in the period (summary, stages); attempts that *ended* in the period (agents); pipelines
-  that *ended* in the period (CI failure rate); approvals decided / questions answered in the period (waiting on people).
+  that *ended* in the period, every rerun of one candidate counted on its own (CI failure rate); approvals decided /
+  questions answered in the period (waiting on people).
 - Lead time: task created -> DONE.
 - Time per stage: the six stages of domain/stages.py; a task's time in every state of a stage is summed (rework included).
   RECOVERY_PENDING counts in the stage of the state before it; NEEDS_ATTENTION, FAILED, CANCEL_REQUESTED and CANCELED count in none.
 - First pass: exactly one `succeeded` dev attempt and no `changes_requested` / `fail` verdict.
-- A number with no sample is None (the page shows「—」), never 0 or 100%.
+- A number with no sample is None (the page shows「—」), never 0 or 100%. Each number has its own denominator: pipelines that
+  ended without any done task still give a CI failure rate; only when no source has a sample is everything None (PM6-R8).
 
-Every time is a wall-clock column on the row (outbox.created_at, approvals, attempts, task_questions, ci_pipelines.updated_at),
-never the test clock. Only projects the caller holds a grant for are read."""
+Every time is a wall-clock column on the row (outbox.created_at, approvals, attempts, task_questions, audit.at,
+ci_pipelines.updated_at), never the test clock. Only projects the caller holds a grant for are read."""
 from __future__ import annotations
 
+import re
 import statistics
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -26,6 +29,8 @@ from cc_engine.domain.service import iso
 
 DAYS = (7, 30, 90)
 DEFAULT_DAYS = 30
+_DAYS_RAW = {str(d): d for d in DAYS}
+_PIPELINE_AUDIT = re.compile(r"([0-9]+) ([a-z_]+)(?: |$)")
 FINAL_PIPELINE_STATES = ("success", "failed", "canceled", "skipped")  # adapters/git_gitlab.FINAL_PIPELINE_STATES
 NEGATIVE_VERDICTS = frozenset({"changes_requested", "fail"})
 AGENT_STAGES = ("dev", "review", "validation")
@@ -39,8 +44,9 @@ def parse_days(raw: str | None) -> int:
     """`days` query parameter: 7, 30 or 90 (missing -> 30). Anything else is a 400."""
     if raw is None:
         return DEFAULT_DAYS
-    if raw.isdigit() and int(raw) in DAYS:
-        return int(raw)
+    days = _DAYS_RAW.get(raw)  # the exact strings only: "07" and look-alike digits such as "²" are a 400, never a 500
+    if days is not None:
+        return days
     raise ApiError(400, "validation_failed", "days must be 7, 30 or 90", {"field": "days", "allowed": list(DAYS)})
 
 
@@ -94,6 +100,28 @@ def dev_successes(attempts: Iterable[Mapping[str, Any]]) -> int:
 def is_first_pass(attempts: Sequence[Mapping[str, Any]]) -> bool:
     """Infrastructure retries (failed: 429, lease lost ...) and needs_input never count; CI rework adds a succeeded dev attempt."""
     return dev_successes(attempts) == 1 and not any(a.get("verdict") in NEGATIVE_VERDICTS for a in attempts)
+
+
+def parse_pipeline_audit(result: str | None) -> tuple[str, str] | None:
+    """The `result` gitlab_flow.record_pipeline audits under action `ci.pipeline`: "<pipeline_id> <status> (<source>)"."""
+    m = _PIPELINE_AUDIT.match(result or "")
+    return (m[1], m[2]) if m else None
+
+
+def ended_pipelines(events: Sequence[Mapping[str, Any]], current: Sequence[Mapping[str, Any]], start: datetime,
+                    end: datetime) -> list[str]:
+    """One outcome per (task, pipeline id): its last recorded status, counted when final and recorded in (start, end].
+
+    `events`: ci.pipeline audit rows {task_id, pipeline_id, status, at} in the order they were written. They keep the
+    pipelines that a newer pipeline of the same candidate overwrote in engine.ci_pipelines (G4-009: the newer id wins), so a
+    failed run followed by a green rerun is 1 of 2, not 0 of 1. `current`: engine.ci_pipelines rows (at = updated_at); they
+    only add pipelines without audit history."""
+    last: dict[tuple[str, str], tuple[str, datetime]] = {}
+    for e in events:
+        last[(str(e["task_id"]), str(e["pipeline_id"]))] = (str(e["status"]), e["at"])
+    for c in current:
+        last.setdefault((str(c["task_id"]), str(c["pipeline_id"])), (str(c["status"]), c["at"]))
+    return [status for status, when in last.values() if status in FINAL_PIPELINE_STATES and start < when <= end]
 
 
 def ci_failure_rate(statuses: Sequence[str]) -> float | None:
@@ -188,15 +216,31 @@ def waiting_on_people(conn: Conn, pids: list[Any], start: datetime, end: datetim
                                                          and q.answered_at > %s and q.answered_at <= %s""", [pids, start, end])}
 
 
+def _ci_statuses(conn: Conn, pids: list[Any], start: datetime, end: datetime) -> list[str]:
+    """Pipelines that ended in the period (ended_pipelines): the ci.pipeline audit trail of the visible projects' tasks, plus
+    the current ci_pipelines rows for pipelines recorded without that trail."""
+    events = []
+    for r in conn.execute("""select t.id task_id, a.result, a.at from engine.audit a join engine.tasks t on a.object = 'task:' || t.id::text
+                             where a.action = 'ci.pipeline' and t.project_id = any(%s) and a.at > %s and a.at <= %s
+                             order by a.at, a.id""", [pids, start, end]).fetchall():
+        parsed = parse_pipeline_audit(r["result"])
+        if parsed:
+            events.append({"task_id": r["task_id"], "pipeline_id": parsed[0], "status": parsed[1], "at": r["at"]})
+    current = conn.execute("""select c.task_id, c.pipeline_id::text pipeline_id, c.status, c.updated_at at
+                              from engine.ci_pipelines c join engine.tasks t on t.id = c.task_id
+                              where t.project_id = any(%s) and c.updated_at > %s and c.updated_at <= %s""",
+                           [pids, start, end]).fetchall()
+    return ended_pipelines(events, current, start, end)
+
+
 def compute(conn: Conn, user_id: Any, project_ids: Sequence[str] | None, days: int) -> dict[str, Any]:
+    """The whole report. api/pm_insights.py runs it in one read-only REPEATABLE READ transaction: the grants and every number
+    come from one snapshot, and now() is fixed."""
     end: datetime = must(conn.execute("select now() t").fetchone())["t"]
     start = end - timedelta(days=days)
     pids = visible_projects(conn, user_id, project_ids)
     done = _done_tasks(conn, pids, start, end) if pids else []
-    ci = [r["status"] for r in conn.execute("""select c.status from engine.ci_pipelines c join engine.tasks t on t.id = c.task_id
-                                               where t.project_id = any(%s) and c.status = any(%s)
-                                                 and c.updated_at > %s and c.updated_at <= %s""",
-                                            [pids, list(FINAL_PIPELINE_STATES), start, end]).fetchall()] if pids else []
+    ci = _ci_statuses(conn, pids, start, end) if pids else []
     ended = conn.execute("""select a.agent_id, g.unix_user, g.provider, a.stage_kind, a.state, a.verdict, a.failure_class
                             from engine.attempts a join engine.tasks t on t.id = a.task_id join engine.agents g on g.id = a.agent_id
                             where t.project_id = any(%s) and a.finished_at > %s and a.finished_at <= %s

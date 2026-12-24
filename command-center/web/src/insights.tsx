@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, type ApiError, type Project } from './api';
 import { fmt, usePoll } from './common';
-import { doneTasksLink, formatCount, formatDuration, formatRate } from './duration';
+import { doneTasksLink, formatCount, formatDone, formatDuration, formatRate, readAllProjects } from './duration';
 import { useSearch } from './route';
 import './pm-insights.css';
 
@@ -45,22 +45,19 @@ export function InsightsPage({ go }: { go: (p: string) => void }) {
   query.set('days', days);
   const key = query.toString();
 
-  const projects = usePoll(() => api<{ items: Project[] }>('/projects'), 0, []);
-  const res = usePoll(async () => ({ key, body: await api<Insights>(`/insights?${key}`) }), POLL_MS, [key]);
-  const data = res.data?.body;
-  const stale = res.data !== undefined && res.data.key !== key; // filters changed, the new numbers are on their way
+  // every page of the visible projects (PM-R6 #4); read once, like the other project pickers
+  const projects = usePoll(() => readAllProjects((path) => api<{ items: Project[]; next_cursor?: string | null }>(path)), 0, []);
 
   return (
     <section data-testid="insights-page" className="ins">
       <header className="ins-head">
         <div>
           <h2>Insights</h2>
-          <p className="muted small" data-testid="insights-range">
-            {data ? <>期間：{fmt(data.range.from)} – {fmt(data.range.to)}</> : '從系統已記錄的事件即時計算。'}
-          </p>
+          <p className="muted small">從系統已記錄的事件即時計算。</p>
         </div>
         <div className="ins-filters">
-          <ProjectFilter projects={projects.data?.items} selected={selected} onChange={(ids) => setSearch({ project_id: ids })} />
+          <ProjectFilter projects={projects.data} error={projects.error} reload={projects.reload} selected={selected}
+            onChange={(ids) => setSearch({ project_id: ids })} />
           <div className="ins-days" role="group" aria-label="期間">
             {DAY_CHOICES.map((d) => (
               <button key={d} type="button" className={d === days ? 'on' : 'secondary'} aria-pressed={d === days} data-testid={`insights-days-${d}`}
@@ -69,29 +66,37 @@ export function InsightsPage({ go }: { go: (p: string) => void }) {
           </div>
         </div>
       </header>
+      {/* keyed by the query: numbers of one filter never show under another (PM-R6 #2). The same query keeps its data while it
+          refreshes (shared warning on a failed refresh); a new query starts from「載入中」or its own error and retry. */}
+      <Report key={key} query={key} days={days} selected={selected} setSearch={setSearch} go={go} />
+    </section>
+  );
+}
 
-      {data === undefined ? (
-        res.error ? <LoadError error={res.error} retry={res.reload} /> : <Skeleton />
-      ) : (
-        <div className={stale ? 'ins-body ins-stale' : 'ins-body'} aria-busy={stale}>
-          {data.summary.done === 0 && (
-            <div className="ins-empty card" data-testid="insights-empty">
-              <strong>這段期間沒有完成的任務。</strong>
-              <span className="muted">
-                {days !== '90' ? <>試試<button type="button" className="link" data-testid="insights-empty-longer" onClick={() => setSearch({ days: '90' })}>看 90 天</button>
-                  {selected.length > 0 && <>或<button type="button" className="link" data-testid="insights-empty-clear" onClick={() => setSearch({ project_id: [] })}>清除專案篩選</button></>}。</>
-                  : selected.length > 0 ? <button type="button" className="link" data-testid="insights-empty-clear" onClick={() => setSearch({ project_id: [] })}>清除專案篩選</button>
-                    : '任務完成後，數字會出現在這裡。'}
-              </span>
-            </div>
-          )}
-          <Summary data={data} selected={selected} go={go} />
-          <Stages stages={data.stages} />
-          <Waiting w={data.waiting_on_people} />
-          <Agents agents={data.agents} />
+function Report({ query, days, selected, setSearch, go }: { query: string; days: string; selected: string[];
+  setSearch: ReturnType<typeof useSearch>[1]; go: (p: string) => void }) {
+  const res = usePoll(() => api<Insights>(`/insights?${query}`), POLL_MS, [query]);
+  const data = res.data;
+  if (data === undefined) return res.error ? <LoadError error={res.error} retry={res.reload} /> : <Skeleton />;
+  return (
+    <div className="ins-body">
+      <p className="muted small" data-testid="insights-range">期間：{fmt(data.range.from)} – {fmt(data.range.to)}</p>
+      {data.summary.done === 0 && (
+        <div className="ins-empty card" data-testid="insights-empty">
+          <strong>這段期間沒有完成的任務。</strong>
+          <span className="muted">
+            {days !== '90' ? <>試試<button type="button" className="link" data-testid="insights-empty-longer" onClick={() => setSearch({ days: '90' })}>看 90 天</button>
+              {selected.length > 0 && <>或<button type="button" className="link" data-testid="insights-empty-clear" onClick={() => setSearch({ project_id: [] })}>清除專案篩選</button></>}。</>
+              : selected.length > 0 ? <button type="button" className="link" data-testid="insights-empty-clear" onClick={() => setSearch({ project_id: [] })}>清除專案篩選</button>
+                : '任務完成後，數字會出現在這裡。'}
+          </span>
         </div>
       )}
-    </section>
+      <Summary data={data} selected={selected} go={go} />
+      <Stages stages={data.stages} />
+      <Waiting w={data.waiting_on_people} />
+      <Agents agents={data.agents} />
+    </div>
   );
 }
 
@@ -128,9 +133,10 @@ function Summary({ data, selected, go }: { data: Insights; selected: string[]; g
   const to = doneTasksLink(selected);
   return (
     <div className="ins-stats">
-      <a href={to} className="ins-stat-link" data-testid="insights-done-link" aria-label={`完成任務數 ${s.done}，查看這些任務`}
+      <a href={to} className="ins-stat-link" data-testid="insights-done-link"
+        aria-label={s.done === 0 ? '完成任務數：這段期間沒有，開啟任務頁' : `完成任務數 ${s.done}，查看這些任務`}
         onClick={(e) => { e.preventDefault(); go(to); }}>
-        <Stat metric="done" label="完成任務數 ›" value={String(s.done)} note="期間內變成「完成」的任務" />
+        <Stat metric="done" label="完成任務數 ›" value={formatDone(s.done)} note="期間內變成「完成」的任務" />
       </a>
       <Stat metric="lead_time" label="Lead time 中位數" value={formatDuration(s.lead_time_median_s)} note="從建立到完成" />
       <Stat metric="first_pass" label="一次通過率" value={formatRate(s.first_pass_rate)} note="開發只成功一次，且審查、驗證沒有退回" />
@@ -223,27 +229,60 @@ function Agents({ agents }: { agents: InsightsAgent[] }) {
   );
 }
 
-/** Multi-select of the visible projects. None checked = every project the user can see. Esc closes and returns focus. */
-function ProjectFilter({ projects, selected, onChange }: { projects?: Project[]; selected: string[]; onChange: (ids: string[]) => void }) {
+/** Multi-select of the visible projects. None checked = every project the user can see. Esc closes and returns focus to the
+ *  trigger; focus leaving the whole widget (Tab past the last item, a click elsewhere) closes it, so Esc is never stranded.
+ *  The options failing to load shows an error and a retry inside the menu; after a retry focus stays in the menu. */
+function ProjectFilter({ projects, error, reload, selected, onChange }: { projects?: Project[]; error?: ApiError; reload: () => void;
+  selected: string[]; onChange: (ids: string[]) => void }) {
   const [open, setOpen] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const retriedError = useRef<ApiError | undefined>(undefined); // the failure being retried: only a newer one ends the retry
   const btn = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
   }, [open]);
+  const answered = projects !== undefined || (error !== undefined && error !== retriedError.current);
+  const refocus = useRef(false);
+  useEffect(() => { // a retry answered: show its result, then (next effect) move focus into it
+    if (!retrying || !answered) return;
+    refocus.current = panel.current?.contains(document.activeElement) ?? false;
+    setRetrying(false);
+  }, [retrying, answered]);
+  useEffect(() => { // after the render that shows the options (or the retry button again): focus the first of them
+    if (retrying || !refocus.current) return;
+    refocus.current = false;
+    (panel.current?.querySelector('input, button') as HTMLElement | null)?.focus();
+  });
+  const retry = () => {
+    panel.current?.focus(); // the retry button is about to unmount: keep focus inside the menu meanwhile
+    retriedError.current = error;
+    setRetrying(true);
+    reload();
+  };
   const names = new Map((projects ?? []).map((p) => [p.id, p.name]));
   const label = selected.length === 0 ? '全部專案' : selected.length === 1 ? (names.get(selected[0]) ?? '1 個專案') : `${selected.length} 個專案`;
   const toggle = (id: string) => onChange(selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id]);
   return (
-    <div className="ins-menu" ref={box} onKeyDown={(e) => { if (e.key === 'Escape' && open) { e.stopPropagation(); setOpen(false); btn.current?.focus(); } }}>
+    <div className="ins-menu" ref={box}
+      onKeyDown={(e) => { if (e.key === 'Escape' && open) { e.stopPropagation(); setOpen(false); btn.current?.focus(); } }}
+      onBlur={(e) => { if (open && e.relatedTarget instanceof Node && !e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
       <button type="button" ref={btn} className="secondary" aria-haspopup="true" aria-expanded={open} data-testid="insights-project-filter"
         onClick={() => setOpen((o) => !o)}>專案：{label} ▾</button>
       {open && (
-        <div className="ins-menu-panel card" role="group" aria-label="選擇專案" data-testid="insights-project-menu">
-          {projects === undefined ? <p className="muted small">載入中…</p> : projects.length === 0 ? <p className="muted small">沒有可以查看的專案。</p> : (
+        <div className="ins-menu-panel card" role="group" aria-label="選擇專案" data-testid="insights-project-menu" ref={panel} tabIndex={-1}>
+          {projects === undefined ? (
+            error && !retrying ? (
+              <div className="ins-menu-error" role="alert" data-testid="insights-project-error">
+                <span>{error.status === 0 ? 'Engine 目前無法連線。' : `專案清單載入失敗（${error.code}）。`}</span>
+                <button type="button" className="secondary" data-testid="insights-project-retry" onClick={retry}>重試</button>
+              </div>
+            ) : <p className="muted small">載入中…</p>
+          ) : projects.length === 0 ? <p className="muted small">沒有可以查看的專案。</p> : (
             projects.map((p) => (
               <label key={p.id} className="ins-menu-item">
                 <input type="checkbox" checked={selected.includes(p.id)} onChange={() => toggle(p.id)} data-testid="insights-project-option"
