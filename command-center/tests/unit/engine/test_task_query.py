@@ -57,11 +57,11 @@ def query(client, summary, rows, **params):
     return endpoint(Request({"type": "http", "headers": [(b"cookie", f"{app.COOKIE}=test".encode())]}), **params)
 
 
-def test_empty(client):  # PM1-R1 PM1-R2
+def test_empty(client):  # PM1-R10 empty response shape
     assert query(client, [{"count": 0}], [], project_id=[str(uuid4())]) == {"items": [], "total": 0, "next_cursor": None}
 
 
-def test_schema(client):  # PM1-R10 PM1-R6 PM1-R7
+def test_schema(client):  # PM1-R10 response shape and cursor
     rows = [task(), task()]
     body = query(client, [{"key": "READY", "label": "READY", "count": 2}], rows[:1], group_by="state", limit="1")
     root = Path(__file__).resolve().parents[3] / "contracts"
@@ -83,7 +83,7 @@ def test_schema(client):  # PM1-R10 PM1-R6 PM1-R7
     assert last["items"][0]["id"] == str(rows[1]["id"])
 
 
-def test_active_agent_and_flow(client):  # PM1-R3 PM1-R4 PM1-R5 PM1-R7
+def test_state_group_order_and_agent_fields(client):  # PM1-R7 group order, PM1-R10 serialization
     row = task()
     row.update(agent_id=uuid4(), agent_unix_user="runner", state="RUNNING")
     groups = [{"key": key, "label": key, "count": 1} for key in ("RUNNING", "DONE", "READY")]
@@ -92,3 +92,10 @@ def test_active_agent_and_flow(client):  # PM1-R3 PM1-R4 PM1-R5 PM1-R7
     assert [g["key"] for g in body["groups"]] == ["READY", "RUNNING", "DONE"]
     assert body["items"][0]["agent_id"] == str(row["agent_id"])
     assert body["items"][0]["agent_unix_user"] == "runner"
+
+
+def test_default_sort(client, monkeypatch):  # FIX-W1 PM1-R5 route default only
+    page = MagicMock(return_value={"items": [], "total": 0, "next_cursor": None})
+    monkeypatch.setattr(pm_tasks.task_query, "page", page)
+    query(client, [], [])
+    assert page.call_args.args[2] == "-updated_at"
