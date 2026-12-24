@@ -7,11 +7,24 @@
 //      日期改成過去後該列顯示「逾期 N 天」，健康度顯示「落後」（色點＋文字）並列出原因；同名會被拒絕並說明；
 //      刪除前會說明「任務不會被刪除，只會變成沒有里程碑」，確認後該列消失，任務還在但沒有里程碑
 import { test, expect, checkpoint } from '../support/fixtures';
+import type { Locator, Page } from '@playwright/test';
 import { approvedTask, engineLogin, engineUrl, seedBoard, webLogin, brief } from '../support/s1';
 
 type Listing = { health: string; health_reasons: string[]; items: { id: string; name: string; target_date: string | null; done: number;
   total: number; overdue: boolean; overdue_days: number }[] };
 const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+const HEALTH_VAR: Record<string, string> = { on_track: '--ok', at_risk: '--warn', off_track: '--bad', inactive: '--muted' };
+/** The dot's real background and the palette colour it must have (PM7-R13; FIX-W8#8: "not the ok colour" also passes when the
+ *  background is missing altogether). */
+const dotColours = (badge: Locator, cssVar: string) => badge.locator('.health-dot').evaluate((el, name) => {
+  const probe = document.createElement('span');
+  probe.style.color = `var(${name})`;
+  document.body.appendChild(probe);
+  const want = getComputedStyle(probe).color;
+  probe.remove();
+  return [getComputedStyle(el).backgroundColor, want];
+}, cssVar);
+const pageOverflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 
 test('PM7-001 | 里程碑的新增、改日期、刪除與逾期', {
   annotation: [{ type: 'case_id', description: 'PM7-001' }, { type: 'requirement_id', description: 'PM7-R9' },
@@ -59,13 +72,28 @@ test('PM7-001 | 里程碑的新增、改日期、刪除與逾期', {
   await page.getByTestId('milestone-add-name').fill('');
 
   // 改日期 → 逾期 N 天，健康度落後（色點＋文字）並列出原因
+  const past = day(-3);
+  const patches: string[] = []; // every PATCH the page sends: opening the form must not save anything by itself
+  page.on('request', (r) => { if (r.method() === 'PATCH') patches.push(r.url()); });
   await row.getByTestId('milestone-edit').click();
   await expect(row.getByTestId('milestone-edit-name')).toBeFocused();
   await expect(row.getByTestId('milestone-edit-name')).toHaveValue('v1 上線');
-  await row.getByTestId('milestone-edit-date').fill(day(-3));
+  await row.getByTestId('milestone-edit-date').fill(past);
+  // The list is refreshed every 5 seconds: the row stays open with what was typed, and nothing is sent before 儲存.
+  await page.waitForResponse((r) => r.request().method() === 'GET' && r.url().endsWith(`/projects/${seeded.projectId}/milestones`));
+  await expect(row, 'still being edited after a refresh of the list').toHaveAttribute('data-mode', 'edit');
+  await expect(row.getByTestId('milestone-edit-date'), 'the typed date survives the refresh').toHaveValue(past);
+  expect(patches, 'opening the form and typing sent nothing').toEqual([]);
+  await page.setViewportSize({ width: 1024, height: 900 }); // FIX-W8#8: the width rule with a row being edited
+  expect(await pageOverflow(page), 'no horizontal page scroll @1024 while editing a row').toBeLessThanOrEqual(0);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await row.getByTestId('milestone-edit-save').click();
   await expect(row).toHaveAttribute('data-overdue', 'true');
+  expect(patches, 'one save, one request').toHaveLength(1);
   const after = await listing();
+  expect(after.items[0].target_date, 'the date that was picked is the date that was saved').toBe(past);
+  expect(after.items[0].name, 'the name was not touched').toBe('v1 上線');
+  await expect(row.getByTestId('milestone-date')).toContainText(past);
   expect(after.items[0].overdue).toBe(true);
   expect(after.items[0].overdue_days).toBeGreaterThanOrEqual(1);
   await expect(row.getByTestId('milestone-overdue')).toHaveText(`逾期 ${after.items[0].overdue_days} 天`);
@@ -74,15 +102,10 @@ test('PM7-001 | 里程碑的新增、改日期、刪除與逾期', {
   await expect(badge).toHaveAttribute('data-health', 'off_track');
   await expect(badge, 'PM7-R13: the word, not only the colour').toHaveText('落後');
   await expect(badge.locator('.health-dot'), 'PM7-R13: and the coloured dot').toBeVisible();
-  const [dot, okColour] = await badge.locator('.health-dot').evaluate((el) => {
-    const probe = document.createElement('span');
-    probe.style.color = 'var(--ok)';
-    document.body.appendChild(probe);
-    const ok = getComputedStyle(probe).color;
-    probe.remove();
-    return [getComputedStyle(el).backgroundColor, ok];
-  });
+  const [dot, want] = await dotColours(badge, HEALTH_VAR.off_track);
+  const [, okColour] = await dotColours(badge, HEALTH_VAR.on_track);
   expect(dot, 'off track is not shown in the "ok" colour').not.toBe(okColour);
+  expect(dot, 'PM7-R13: the dot is filled with the palette colour for 落後').toBe(want);
   await expect(page.getByTestId('health-reason').first(), 'the reasons are listed').toBeVisible();
   expect(await page.getByTestId('health-reason').allInnerTexts()).toEqual(after.health_reasons);
   await checkpoint(page, info, '01-overdue');
@@ -91,6 +114,9 @@ test('PM7-001 | 里程碑的新增、改日期、刪除與逾期', {
   await row.getByTestId('milestone-delete').click();
   await expect(row.getByTestId('milestone-delete-confirm')).toContainText('任務不會被刪除，只會變成沒有里程碑');
   await expect(row.getByTestId('milestone-delete-no')).toBeFocused();
+  await page.setViewportSize({ width: 1024, height: 900 }); // FIX-W8#8: the width rule with data and the prompt open
+  expect(await pageOverflow(page), 'no horizontal page scroll @1024 with the delete prompt open').toBeLessThanOrEqual(0);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.keyboard.press('Escape');
   await expect(row.getByTestId('milestone-delete-confirm')).toHaveCount(0);
   await expect(row.getByTestId('milestone-delete'), 'focus returns to the button that opened the prompt').toBeFocused();
@@ -106,6 +132,5 @@ test('PM7-001 | 里程碑的新增、改日期、刪除與逾期', {
 
   // 1024px 不出現整頁橫向捲動
   await page.setViewportSize({ width: 1024, height: 900 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 'no horizontal page scroll @1024')
-    .toBeLessThanOrEqual(0);
+  expect(await pageOverflow(page), 'no horizontal page scroll @1024').toBeLessThanOrEqual(0);
 });

@@ -10,6 +10,7 @@ import { grant } from '../support/s3';
 
 const NOTE = '等客戶回覆規格，預計下週恢復進度';
 const HEALTH_TEXT: Record<string, string> = { on_track: '正常', at_risk: '有風險', off_track: '落後', inactive: '沒有活動' };
+const HEALTH_VAR: Record<string, string> = { on_track: '--ok', at_risk: '--warn', off_track: '--bad', inactive: '--muted' };
 
 test('PM7-002 | viewer 唯讀；備註只有 owner 能改', {
   annotation: [{ type: 'case_id', description: 'PM7-002' }, { type: 'requirement_id', description: 'PM7-R11' },
@@ -48,6 +49,15 @@ test('PM7-002 | viewer 唯讀；備註只有 owner 能改', {
   await expect(badge).toHaveAttribute('data-health', health);
   await expect(badge, 'PM7-R13: health in words').toHaveText(HEALTH_TEXT[health]);
   await expect(badge.locator('.health-dot'), 'PM7-R13: and a coloured dot').toBeVisible();
+  const [dot, want] = await badge.locator('.health-dot').evaluate((el, name) => { // FIX-W8#8: the real colour, not only "is visible"
+    const probe = document.createElement('span');
+    probe.style.color = `var(${name})`;
+    document.body.appendChild(probe);
+    const colour = getComputedStyle(probe).color;
+    probe.remove();
+    return [getComputedStyle(el).backgroundColor, colour];
+  }, HEALTH_VAR[health]);
+  expect(dot, `PM7-R13: the dot is filled with the palette colour for ${health}`).toBe(want);
   await expect(viewerPage.getByTestId('status-note-text')).toHaveText(NOTE);
   const row = viewerPage.getByTestId('milestone-row');
   await expect(row).toHaveCount(1);
