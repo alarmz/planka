@@ -4,7 +4,7 @@
 // This file imports no .tsx and no CSS: the tests project (tsconfig.json at the root) has no JSX setting.
 import type { Task } from './api';
 import { mergeSearch } from './route';
-import { FLOW_ORDER } from './stages';
+import { ALERT_STATES, FLOW_ORDER, HIDDEN_STATES, STAGES } from './stages';
 
 export const FILTER_FIELDS = ['project_id', 'state', 'priority', 'agent_id', 'milestone_id'] as const;
 export type FilterField = typeof FILTER_FIELDS[number];
@@ -14,6 +14,8 @@ export type SortKey = typeof SORT_KEYS[number];
 export type Sort = SortKey | `-${SortKey}`;
 export const GROUPS = ['state', 'project', 'agent', 'priority', 'milestone', 'none'] as const;
 export type Group = typeof GROUPS[number];
+/** The 分組 choices of the list, in the order of the menu (里程碑: PM-7 R12). */
+export const GROUP_CHOICES: Group[] = ['none', 'state', 'project', 'agent', 'priority', 'milestone'];
 export const LAYOUTS = ['list', 'board'] as const;
 export type Layout = typeof LAYOUTS[number];
 
@@ -131,6 +133,17 @@ export function projectOptions(projects: { id: string; name: string }[], groups:
   return [...byId].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label, 'zh-Hant'));
 }
 
+/** The 里程碑 choices (PM-7 R12): the milestones of the tasks the user may see (`groups` of `GET /tasks?group_by=milestone`, the
+ *  whole result), by name; 「沒有里程碑」 is always offered, last. Milestones of two projects may share a name: those are told
+ *  apart by the start of their id. */
+export function milestoneOptions(groups: TaskGroup[] | undefined): { value: string; label: string }[] {
+  const real = (groups ?? []).filter((g) => g.key !== NONE).map((g) => ({ value: g.key, label: g.label || g.key.slice(0, 8) }));
+  const seen = new Map<string, number>();
+  for (const o of real) seen.set(o.label, (seen.get(o.label) ?? 0) + 1);
+  return [...real.map((o) => ((seen.get(o.label) ?? 0) > 1 ? { value: o.value, label: `${o.label}（${o.value.slice(0, 8)}）` } : o))
+    .sort((a, b) => a.label.localeCompare(b.label, 'zh-Hant')), { value: NONE, label: NONE_LABEL.milestone! }];
+}
+
 /** The group a task belongs to; the same keys PM-1 returns in `groups`. */
 export function groupKey(group: Group, t: TaskItem): string {
   if (group === 'state') return t.state;
@@ -176,6 +189,57 @@ export function sectionsOf(group: Group, items: TaskItem[], groups: TaskGroup[] 
   return orderGroups(group, all, stateLabel).map((g) => ({ ...g, rows: rows.get(g.key) ?? [] }));
 }
 
+// ------------------------------------------------------------------ board (PM-3): six stage columns, read-only
+/** Where a state is shown on the board: a stage column, the alert row above the columns, or not at all (取消中／已取消).
+ *  Null for a state this page does not know: tests/web-unit/board.spec.ts fails when a state is added without a place. */
+export type BoardPlace = { kind: 'stage'; stage: string } | { kind: 'alert' } | { kind: 'hidden' };
+export function boardPlace(state: string): BoardPlace | null {
+  const stage = STAGES.find((s) => s.states.includes(state));
+  if (stage) return { kind: 'stage', stage: stage.key };
+  if (ALERT_STATES.includes(state)) return { kind: 'alert' };
+  return HIDDEN_STATES.includes(state) ? { kind: 'hidden' } : null;
+}
+
+export const BOARD_DONE_SHOWN = 20; // 完成 shows the first 20 under the sort (the newest by default)
+export const BOARD_COLUMN_SHOWN = 50; // every other column; past it 「還有 N 個」 links to the list
+const DONE_STATE = 'DONE';
+/** Everything on the board except 完成: the five other stages and the alert row. */
+export const BOARD_ACTIVE_STATES: string[] = STATES.filter((s) => s !== DONE_STATE && !HIDDEN_STATES.includes(s));
+
+/** The board's requests: one for everything that is not finished (up to PM-1's 200 rows, with the count of every state) and one
+ *  for the 20 of 完成 — apart, so that hundreds of finished tasks cannot push the open ones out of the 200. Filters, search and
+ *  sort are the list's; a state filter narrows both. Null: nothing to ask (that part is filtered out). */
+export function boardQueries(v: ViewState): { active: string | null; done: string | null } {
+  const wanted = (s: string) => v.state.length === 0 || v.state.includes(s);
+  const active = BOARD_ACTIVE_STATES.filter(wanted);
+  return {
+    active: active.length > 0 ? tasksQuery({ ...v, state: active, group: 'state' }, MAX_ROWS) : null,
+    done: wanted(DONE_STATE) ? tasksQuery({ ...v, state: [DONE_STATE], group: 'none' }, BOARD_DONE_SHOWN) : null,
+  };
+}
+
+/** `count` is the whole result (the server's), `cards` what is drawn, `rest` the difference; `restHref` is the list that shows
+ *  all of them (same filters, search and sort; the states of this column). */
+export type BoardColumn = { key: string; label: string; states: string[]; count: number; cards: TaskItem[]; rest: number; restHref: string };
+export type BoardModel = { columns: BoardColumn[]; alert: Omit<BoardColumn, 'key' | 'label'>; total: number };
+
+/** Tasks → the board. `counts` are per state for the whole result (`groups` of `group_by=state`; 完成's `total`); without them a
+ *  column counts its own cards. Cards keep the order of `items`. Cancelled and unknown states are left out. */
+export function boardModel(items: TaskItem[], counts?: Record<string, number>, view: ViewState = DEFAULT_VIEW): BoardModel {
+  const part = (states: string[], shown: number) => {
+    const all = items.filter((t) => states.includes(t.state));
+    const cards = all.slice(0, shown);
+    // a card that is drawn is counted, also when the count was read a moment before the card arrived
+    const count = Math.max(cards.length, counts ? states.reduce((n, s) => n + (counts[s] ?? 0), 0) : all.length);
+    const linked = view.state.length > 0 ? states.filter((s) => view.state.includes(s)) : states;
+    const q = viewToSearch({ ...view, layout: 'list', collapsed: [], state: linked.length > 0 ? linked : states });
+    return { states, count, cards, rest: count - cards.length, restHref: `/tasks?${q}` };
+  };
+  const columns = STAGES.map((s) => ({ key: s.key, label: s.label, ...part(s.states, s.key === 'done' ? BOARD_DONE_SHOWN : BOARD_COLUMN_SHOWN) }));
+  const alert = part(ALERT_STATES, BOARD_COLUMN_SHOWN);
+  return { columns, alert, total: columns.reduce((n, c) => n + c.count, 0) + alert.count };
+}
+
 // ------------------------------------------------------------------ relative time (exported to pages through controls.tsx)
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 
@@ -194,7 +258,7 @@ export function ago(ts: string | null | undefined, now: number = Date.now()): st
 }
 
 // ------------------------------------------------------------------ columns (a personal preference: localStorage, not the address)
-export const COLUMNS = ['project', 'agent', 'priority', 'updated_at', 'created_at', 'capability', 'wait_reason'] as const;
+export const COLUMNS = ['project', 'agent', 'priority', 'updated_at', 'created_at', 'capability', 'wait_reason', 'milestone'] as const;
 export type Column = typeof COLUMNS[number];
 export const DEFAULT_COLUMNS: Column[] = ['project', 'agent', 'priority', 'updated_at'];
 export const COLUMNS_KEY = 'cc.pm.tasks.columns';

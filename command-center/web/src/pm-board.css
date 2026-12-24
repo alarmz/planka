@@ -1,0 +1,46 @@
+/* PM-3 看板 (board.tsx). Colours come from the variables of styles.css only. Like pm-tasks.css this file is loaded before
+   styles.css, so every rule here is a class rule. Nothing can be dragged: no rule here changes the pointer to a hand that
+   grips. */
+
+/* six equal columns that share the width: minmax(0, …) lets a column be narrower than its longest word, so the board never
+   asks for more than the page gives it (1024px: no page scroll) */
+.board-cols { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; align-items: start; }
+.board-col { min-width: 0; display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+.board-col .board-col-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; margin: 0; padding: 8px 10px;
+  font-size: 13px; font-weight: 600; border-bottom: 1px solid var(--line); }
+.board-col-head span:first-child { overflow-wrap: anywhere; }
+.board-col-count { flex: none; color: var(--muted); font-weight: 400; }
+/* each column scrolls by itself; the page keeps the toolbar in sight */
+.board-cards { display: flex; flex-direction: column; gap: 6px; padding: 6px; min-height: 72px; max-height: max(260px, calc(100vh - 300px));
+  overflow-y: auto; }
+.board .board-none { margin: 0; padding: 14px 4px; text-align: center; color: var(--muted); font-size: 12px; }
+.board .board-more { display: block; padding: 6px 4px; text-align: center; font-size: 13px; }
+
+.board-card { min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--card); border: 1px solid var(--line);
+  border-radius: 6px; cursor: pointer; }
+.board-card:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.board-card:focus { outline: none; }
+.board-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.board-card .board-card-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+  color: var(--ink); font-size: 13px; font-weight: 500; line-height: 1.4; overflow-wrap: anywhere; text-decoration: none; }
+.board-card-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.board-card-tags .pill + .pill { margin-left: 0; }
+.board-card-meta { display: flex; flex-direction: column; gap: 2px; color: var(--muted); font-size: 12px; }
+.board-clip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--muted); font-size: 12px; }
+.board-card .board-peek { font-size: 12px; opacity: 0; }
+.board-card:hover .board-peek, .board-card:focus-within .board-peek, .board-card .board-peek:focus-visible { opacity: 1; }
+@media (hover: none) { .board-card .board-peek { opacity: 1; } }
+
+/* 需處理／失敗: a warning row above the columns; it is not there at all when there is nothing to warn about */
+.board-alert { margin: 0 0 10px; border: 1px solid color-mix(in srgb, var(--bad) 40%, var(--line)); border-radius: 8px;
+  background: color-mix(in srgb, var(--bad) 6%, var(--card)); }
+.board-alert .board-alert-btn { width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: none; color: var(--bad);
+  border-radius: 8px; text-align: left; }
+.board-alert-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.board-alert-hint { margin-left: auto; color: var(--muted); font-size: 12px; }
+.board-alert-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px; padding: 0 8px 8px; max-height: 320px;
+  overflow-y: auto; }
+.board-alert-cards .board-more { align-self: center; }
+
+.board-busy { opacity: .6; transition: opacity .2s .15s; }

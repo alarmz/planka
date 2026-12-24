@@ -40,7 +40,22 @@
 .pm-field select:focus-visible, .pm-error button:focus-visible, .pm-page button:focus-visible, .pm-page input:focus-visible,
 .pm-page a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+/* text for a screen reader only (the reason a control is switched off, the header of the 預覽 column) */
+.pm-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.pm-field.pm-off, .pm-field.pm-off select { cursor: not-allowed; }
+.pm-field.pm-off select { color: var(--muted); background: var(--bg); }
+.pm-menu > button:disabled { cursor: not-allowed; }
+
 /* ---- 任務頁 ---- */
+/* left: the saved views (views.tsx); middle: the page; right: the preview of one task (peek.tsx), when one is open */
+.tasks-layout { display: flex; align-items: flex-start; gap: 16px; }
+.tasks-main { flex: 1 1 0; min-width: 0; }
+.pm-table th.pm-peek-col, .pm-table td.pm-peek-cell { width: 1%; padding-left: 0; text-align: right; }
+.pm-row .pm-peek { font-size: 13px; opacity: 0; }
+.pm-row:hover .pm-peek, .pm-row:focus-within .pm-peek, .pm-row .pm-peek:focus-visible { opacity: 1; }
+@media (hover: none) { .pm-row .pm-peek { opacity: 1; } }
+.pm-empty .pm-empty-note { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 8px; margin: 0 0 12px; }
+.pm-keys.pm-board-keys { margin: 8px 2px 0; color: var(--muted); text-align: right; }
 .pm-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 8px 0 10px; }
 .pm-search { flex: 1 1 220px; min-width: 160px; max-width: 360px; padding: 6px 10px; }
 .pm-spacer { flex: 1 1 0; }
