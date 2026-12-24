@@ -21,6 +21,7 @@ _FILTERED = sql.SQL("""
     join engine.projects p on p.id = t.project_id
     left join engine.attempts live on live.task_id = t.id and live.state in ('leased', 'running')
     left join engine.agents a on a.id = coalesce(live.agent_id, t.pinned_agent)
+        and exists (select 1 from engine.agent_projects ap where ap.agent_id = a.id and ap.project_id = t.project_id)
     left join engine.milestones m on m.id = t.milestone_id and m.project_id = t.project_id
     where (%(projects)s::uuid[] = '{}' or t.project_id = any(%(projects)s::uuid[]))
       and (%(states)s::text[] = '{}' or t.state = any(%(states)s::text[]))
