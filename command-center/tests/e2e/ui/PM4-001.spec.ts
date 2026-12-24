@@ -3,7 +3,9 @@
 // When 篩選「專案＝這個專案、狀態＝草稿」、分組改成優先度、排序改成建立時間、切到看板，按「儲存檢視」輸入名稱後儲存；
 //      再點內建的「進行中」，然後點回剛存的 view；最後重新整理
 // Then 左側「我的」出現這個 view 且是目前的 view、沒有「已修改」；點別的 view 再點回來，網址上的篩選、分組、排序、
-//      檢視方式都和儲存時相同，工具列顯示同樣的選擇；重新整理後仍相同
+//      檢視方式都和儲存時相同，工具列顯示同樣的選擇；重新整理後仍相同。
+//      看板一律依階段排列（PM-3 R6）：看板上的分組下拉停用並顯示「階段」，存下來的分組（優先度）留在網址，
+//      切回清單才看得到——所以分組在清單檢視驗證（FIX-X2：PM-RX2 #3、整合者補充 1）
 import { test, expect, checkpoint } from '../support/fixtures';
 import { brief, draftTask, engineLogin, engineUrl, seedBoard, webLogin } from '../support/s1';
 import type { Page } from '@playwright/test';
@@ -43,7 +45,9 @@ test('PM4-001 | 儲存的 view：存下篩選、分組、排序與檢視方式�
       expect(p.get('group'), `${why}: group`).toBe('priority');
       expect(p.get('sort'), `${why}: sort`).toBe('created_at');
       expect(p.get('layout'), `${why}: layout`).toBe('board');
-      await expect(page.getByTestId('tasks-group'), why).toHaveValue('priority');
+      // PM-3 R6: on the board the grouping control is off and says 階段; the stored grouping is the address's (checked above)
+      await expect(page.getByTestId('tasks-group'), `${why}: the board is always by stage`).toBeDisabled();
+      await expect(page.getByTestId('tasks-group'), why).toHaveValue('stage');
       await expect(page.getByTestId('tasks-sort'), why).toHaveValue('created_at');
       await expect(page.getByTestId('tasks-layout-board'), why).toHaveAttribute('aria-pressed', 'true');
       await expect(page.locator('[data-testid="filter-chip"][data-field="state"]'), why).toContainText('草稿');
@@ -86,6 +90,19 @@ test('PM4-001 | 儲存的 view：存下篩選、分組、排序與檢視方式�
     await expectScreen('after a reload');
     await expect(page.getByTestId('view-modified')).toHaveCount(0);
     await checkpoint(page, info, '03-back-on-view');
+
+    // 分組也存下來了：切回清單，分組是優先度，清單真的依優先度分組
+    await page.getByTestId('tasks-layout-list').click();
+    await expect(page.getByTestId('tasks-group')).toBeEnabled();
+    await expect(page.getByTestId('tasks-group'), 'the grouping stored with the view').toHaveValue('priority');
+    await expect(page.getByTestId('tasks-list')).toHaveAttribute('data-group', 'priority');
+    await expect(page.getByTestId('task-group').first()).toBeVisible();
+    await expect(page.getByTestId('task-row')).toHaveCount(3);
+    expect(params(page).get('group')).toBe('priority');
+    expect(params(page).get('sort')).toBe('created_at');
+    expect(params(page).get('view'), 'still on the view').toBe(saved!.id);
+    await expect(page.getByTestId('view-modified'), 'the list instead of the board is a change to the view').toBeVisible();
+    await checkpoint(page, info, '04-list-grouped');
   } finally {
     for (const id of created) await op.call('DELETE', `/views/${id}`); // the account is shared by every run: 50 views at most
   }

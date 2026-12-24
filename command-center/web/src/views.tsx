@@ -7,8 +7,9 @@
 // of this file (tests/web-unit/views.spec.ts); the second half is the two mounted components.
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { api, patch, post, type ApiError } from './api';
+import { usePoll } from './common';
 import { Menu } from './controls';
-import { mergeSearch, navigate, useSearch } from './route';
+import { mergeSearch, NAV_EVENT, navigate, useSearch } from './route';
 import { parseView, viewToSearch, type FilterField } from './viewstate';
 import './pm-views.css';
 
@@ -19,6 +20,10 @@ const TASKS = '/tasks';
 export const NAME_MAX = 60; // engine/cc_engine/domain/views.py NAME_MAX
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SET_FIELDS: (FilterField | 'collapsed')[] = ['project_id', 'state', 'priority', 'agent_id', 'milestone_id', 'collapsed'];
+/** Every key that describes the screen (PM-CONTRACT §3.2: the keys a view may store). */
+const CONDITION_KEYS = ['project_id', 'state', 'priority', 'agent_id', 'milestone_id', 'q', 'sort', 'group', 'layout', 'collapsed'];
+/** What the address rules need of a view; the command menu's own shape fits too. */
+export type ViewRef = { id: string; query: string; project_id?: string | null };
 
 // ------------------------------------------------------------------ rules (pure)
 const fixed = (id: string, name: string, query: string): SavedView => ({ id, name, project_id: null, project_name: null, query, can_edit: false });
@@ -45,15 +50,29 @@ export function conditionsOf(search: string): string {
   return viewToSearch(v);
 }
 
+/** A short link: the address names a view and writes none of the screen's keys. This reads the address as it is written,
+ *  not what it means: `view=<id>&layout=list` spells out a default and is a screen of its own (the default one). */
+export function isShortLink(search: string): boolean {
+  const p = new URLSearchParams(search);
+  return !!p.get('view') && !CONDITION_KEYS.some((k) => p.getAll(k).some((v) => v !== ''));
+}
+
 /** What a view stores, as `conditionsOf`. A shared view is always applied to its own project (its query never names one). */
-export function viewConditions(v: SavedView): string {
+export function viewConditions(v: ViewRef): string {
   return conditionsOf(v.project_id ? mergeSearch(v.query, { project_id: [v.project_id] }) : v.query);
 }
 
-/** Where a click on the view goes: its whole conditions plus `view=<id>`. */
-export function viewHref(v: SavedView): string {
-  return `${TASKS}?${mergeSearch(viewConditions(v), { view: v.id })}`;
+/** The default screen written out, so that an address on a view is never a short link by accident. */
+const DEFAULT_SCREEN = 'layout=list';
+
+/** The address of a view, for every place that links to one (this sidebar, the command menu): its whole conditions plus
+ *  `view=<id>`. A view that stores the default screen writes one default out: `view=<id>` alone always means 「take the
+ *  view's conditions」 and is always replaced, so whoever waits for a short link to be completed never waits in vain. */
+export function viewUrl(v: ViewRef): string {
+  return `${TASKS}?${mergeSearch(viewConditions(v) || DEFAULT_SCREEN, { view: v.id })}`;
 }
+/** The same function under its first name. */
+export const viewHref = viewUrl;
 
 /** 「複製連結」: only the id, so the link keeps following the view when its conditions are updated later. */
 export const shortLink = (v: SavedView, origin: string): string => `${origin}${TASKS}?view=${encodeURIComponent(v.id)}`;
@@ -66,15 +85,17 @@ export type Resolution =
   | { kind: 'loading' }                                         // the saved views are not read yet
   | { kind: 'active'; view: SavedView; modified: boolean }      // the screen is the address; the view is where it came from
   | { kind: 'expand'; view: SavedView; url: string }            // a short link: replace it by the view's whole address
-  | { kind: 'detach'; url: string }                             // every condition was cleared while on the view
+  | { kind: 'keep'; view: SavedView; url: string }              // the last condition was removed while on the view
   | { kind: 'missing' };                                        // 「這個檢視已不存在」
 
 /** What the address means for the views (PM4-R13). `views` is undefined until GET /views has answered; `prev` is the address
  *  this page showed just before (null on arrival).
- *  - `view=<id>` alone takes the view's conditions (`expand`);
- *  - with any condition the address is the screen and the view is only compared with it (`active`, `modified`);
- *  - `view=<id>` alone right after the same view with conditions is the user removing the last one, not a short link: the
- *    address stays the truth, so `view` is dropped and the default screen stays (`detach`). */
+ *  - `view=<id>` alone (`isShortLink`) takes the view's conditions (`expand`); it is always replaced by a written address;
+ *  - with any condition written, also a default one, the address is the screen and the view is only compared with it
+ *    (`active`, `modified`);
+ *  - `view=<id>` alone right after the same view with conditions is the user removing the last one, not a short link. The
+ *    view stays where the screen came from, so it can be updated to the default screen: a default is written out
+ *    (`layout=list`), and reload, back and forward all read the same (`keep`). */
 export function resolveView(search: string, views: SavedView[] | undefined, prev: string | null = null): Resolution {
   const id = viewIdOf(search);
   if (id === null) return { kind: 'none' };
@@ -83,13 +104,33 @@ export function resolveView(search: string, views: SavedView[] | undefined, prev
   if (!builtin && views === undefined) return { kind: 'loading' };
   const view = builtin ?? views?.find((v) => v.id === id);
   if (!view) return { kind: 'missing' };
-  const now = conditionsOf(search);
-  const stored = viewConditions(view);
-  if (now === '' && stored !== '') {
-    const cleared = prev !== null && viewIdOf(prev) === id && conditionsOf(prev) !== '';
-    return cleared ? { kind: 'detach', url: TASKS } : { kind: 'expand', view, url: viewHref(view) };
+  if (isShortLink(search)) {
+    const cleared = prev !== null && viewIdOf(prev) === id && !isShortLink(prev);
+    return cleared ? { kind: 'keep', view, url: `${TASKS}?${mergeSearch(DEFAULT_SCREEN, { view: id })}` }
+      : { kind: 'expand', view, url: viewUrl(view) };
   }
-  return { kind: 'active', view, modified: now !== stored };
+  return { kind: 'active', view, modified: conditionsOf(search) !== viewConditions(view) };
+}
+
+/** What can be settled about the address before anything is read, i.e. during the first render: a built-in short link is
+ *  completed, an id the server cannot know goes to the default screen with 「已不存在」. null: nothing to do (yet). */
+export function arrivalRewrite(search: string): { url: string; missing: boolean } | null {
+  const res = resolveView(search, undefined, null);
+  if (res.kind === 'expand') return { url: res.url, missing: false };
+  if (res.kind === 'missing') return { url: TASKS, missing: true };
+  return null;
+}
+
+/** Is the page still showing the address a request was sent from? A late answer only moves the user when it is. */
+export function stillAt(pathname: string, search: string, loc: { pathname: string; search: string }): boolean {
+  return loc.pathname === pathname && new URLSearchParams(loc.search).toString() === new URLSearchParams(search).toString();
+}
+
+/** The sidebar is collapsed when the user said so; without a choice, only on a board in a window under 1280px (PM-3 R10:
+ *  the six columns need the room). `stored` is the remembered choice: '1' collapsed, '0' expanded, anything else none. */
+export function sidebarCollapsed(stored: string | null, layout: string, narrow: boolean): boolean {
+  if (stored === '1' || stored === '0') return stored === '1';
+  return layout === 'board' && narrow;
 }
 
 /** The `query` to store for the screen in the address: only keys the server accepts; a shared view carries no project. */
@@ -124,52 +165,61 @@ const ACTION_LABEL: Record<ViewAction, string> = { rename: '重新命名', copy:
 const ACTION_TESTID: Record<ViewAction, string> = { rename: 'view-rename', copy: 'view-copy-link', delete: 'view-delete' };
 
 // ------------------------------------------------------------------ the saved views, read once for both components
-type Snapshot = { items?: SavedView[]; error?: ApiError };
-const REFRESH_MS = 30_000;
-let snapshot: Snapshot = {};
-let reads = 0; // only the newest read may answer
-let timer: number | undefined;
+/** `seq` is the number of the read that `items` is the answer of (0: nothing read). */
+export type Snapshot = { items?: SavedView[]; error?: ApiError; seq: number };
+export const VIEWS_POLL_MS = 5000; // the same rate as every other list (README UX 規則 7)
+
+/** The snapshot after read number `seq` answered. A read that failed keeps what was read before (the shell's warning says
+ *  it may be out of date); a refusal keeps nothing. */
+export function afterRead(prev: Snapshot, seq: number, result: SavedView[] | ApiError): Snapshot {
+  if (Array.isArray(result)) return { items: result, seq };
+  if ([401, 403, 404].includes(result.status)) return { error: result, seq: 0 };
+  return { items: prev.items, seq: prev.seq, error: result };
+}
+
+/** 「這個檢視已不存在」 is only true when a read that started once the address named the view (`since`, a read number)
+ *  succeeded and does not have it: an older list may not know a newer view, and a failed read decides nothing. */
+export function confirmedGone(id: string, snap: Snapshot, since: number): boolean {
+  return snap.items !== undefined && snap.seq >= since && !snap.items.some((v) => v.id === id);
+}
+
+const EMPTY: Snapshot = { seq: 0 };
+let snapshot: Snapshot = EMPTY;
+let reads = 0; // reads started so far; only the newest may answer
+const idle = () => undefined;
+let refresh: () => void = idle; // read again now: the sidebar's poll, while it is mounted
 const listeners = new Set<() => void>();
 const publish = (next: Snapshot) => { snapshot = next; listeners.forEach((f) => f()); };
 
-/** Read GET /views now. Resolves to the list, or undefined when the read failed (what was read before is kept, except
- *  after a refusal). */
-async function reloadViews(): Promise<SavedView[] | undefined> {
+/** One GET /views. It is the `fn` of the sidebar's `usePoll` — the only reader — so a refresh that fails shows the shell's
+ *  shared warning like every other list; the answer reaches both components through the snapshot. */
+async function readViews(): Promise<SavedView[]> {
   const mine = ++reads;
   try {
     const d = await api<{ items: SavedView[] }>('/views');
-    if (mine === reads) publish({ items: d.items });
+    if (mine === reads) publish(afterRead(snapshot, mine, d.items));
     return d.items;
   } catch (e) {
-    const error = e as ApiError;
-    if (mine === reads) publish({ items: [401, 403, 404].includes(error.status) ? undefined : snapshot.items, error });
-    return undefined;
+    if (mine === reads) publish(afterRead(snapshot, mine, e as ApiError));
+    throw e;
   }
 }
 
 /** Show the result of a write at once (the address may name the new view before the next read), then read again. */
 function applyChange(change: (items: SavedView[]) => SavedView[]): void {
-  reads += 1;
-  publish({ items: change(snapshot.items ?? []) });
-  void reloadViews();
+  if (listeners.size === 0) return; // the page was left while the request was on its way: the next visit reads anyway
+  reads += 1; // a read on its way is older than this write
+  publish({ items: change(snapshot.items ?? []), seq: snapshot.seq });
+  refresh();
 }
 const upsert = (v: SavedView) => applyChange((items) => (items.some((x) => x.id === v.id) ? items.map((x) => (x.id === v.id ? v : x)) : [...items, v]));
 
 function subscribe(onChange: () => void): () => void {
   listeners.add(onChange);
-  if (listeners.size === 1) {
-    void reloadViews();
-    timer = window.setInterval(() => { void reloadViews(); }, REFRESH_MS);
-  }
-  return () => {
-    listeners.delete(onChange);
-    if (listeners.size > 0) return;
-    window.clearInterval(timer);
-    reads += 1;
-    snapshot = {}; // the next visit (maybe another account) starts from nothing
-  };
+  return () => { listeners.delete(onChange); };
 }
-const useViews = (): Snapshot => useSyncExternalStore(subscribe, () => snapshot);
+const getSnapshot = () => snapshot;
+const useViews = (): Snapshot => useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
 // ------------------------------------------------------------------ pieces without state
 const SECTIONS: { key: ViewKind; label: string }[] = [{ key: 'builtin', label: '內建' }, { key: 'mine', label: '我的' }, { key: 'shared', label: '專案共用' }];
@@ -264,17 +314,26 @@ export function ActionsBar({ res, search, onSave, onUpdate, busy, error }: { res
 }
 
 // ------------------------------------------------------------------ dialogs (native <dialog>: Esc closes, focus is trapped)
-function Modal({ title, testid, onClose, children }: { title: string; testid: string; onClose: () => void; children: ReactNode }) {
+/** `locked`: a request is on its way. Esc, the backdrop and 取消 do nothing until it has answered, so its answer can never
+ *  land on another dialog that was opened meanwhile. */
+function Modal({ title, testid, onClose, locked = false, children }: { title: string; testid: string; onClose: () => void; locked?: boolean;
+  children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const d = ref.current;
     if (d && !d.open) d.showModal();
   }, []);
+  const ask = () => { if (!locked) onClose(); };
   return (
-    <dialog ref={ref} className="pv-dialog" aria-label={title} data-testid={testid}
-      onCancel={(e) => { e.preventDefault(); onClose(); }}
-      onKeyDown={(e) => e.stopPropagation() /* keys typed here are not the page's shortcuts */}
-      onMouseDown={(e) => { if (e.target === ref.current) onClose(); } /* the backdrop */}>
+    <dialog ref={ref} className="pv-dialog" aria-label={title} aria-busy={locked} data-testid={testid} data-locked={locked}
+      onCancel={(e) => { e.preventDefault(); ask(); }}
+      // a browser may close a dialog whose cancel was refused twice in a row: while it is rendered it is still wanted
+      onClose={() => { const d = ref.current; if (d && d.isConnected && !d.open) d.showModal(); }}
+      onKeyDown={(e) => {
+        e.stopPropagation(); // keys typed here are not the page's shortcuts
+        if (locked && e.key === 'Escape') e.preventDefault();
+      }}
+      onMouseDown={(e) => { if (e.target === ref.current) ask(); } /* the backdrop */}>
       <div className="pv-dialog-body">
         <h3 className="pv-dialog-title">{title}</h3>
         {children}
@@ -305,44 +364,62 @@ async function ownedProjects(): Promise<OwnedProject[]> {
     .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hant'));
 }
 
-function SaveDialog({ search, onSaved, onClose }: { search: string; onSaved: (v: SavedView) => void; onClose: () => void }) {
+/** 「共用給專案」 in its states: being read, could not be read (retry in place: the name typed so far and saving for myself
+ *  stay), owner of nothing (no drop-down: PM-4 畫面), or the choice. */
+export function ShareField({ owned, value, onChange, onRetry }: { owned: OwnedProject[] | 'failed' | undefined; value: string;
+  onChange: (projectId: string) => void; onRetry: () => void }) {
+  if (owned === undefined) return <p className="pv-note muted" role="status" data-testid="view-save-share-loading">正在讀取可以共用的專案…</p>;
+  if (owned === 'failed') {
+    return (
+      <p className="pv-note" data-testid="view-save-share-failed">
+        <span>可以共用的專案載入失敗，現在只能存成自己的檢視。</span>
+        <button type="button" className="link" data-testid="view-save-share-retry" onClick={onRetry}>重試</button>
+      </p>
+    );
+  }
+  if (owned.length === 0) return null;
+  return (
+    <label>
+      <span>共用給專案</span>
+      <select value={value} data-testid="view-save-share" onChange={(e) => onChange(e.target.value)}>
+        <option value="">只有我</option>
+        {owned.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </select>
+    </label>
+  );
+}
+
+function SaveDialog({ search, onSaved, onClose }: { search: string; onSaved: (v: SavedView, at: string) => void; onClose: () => void }) {
   const [name, setName] = useState('');
   const [projectId, setProjectId] = useState('');
   const [owned, setOwned] = useState<OwnedProject[] | 'failed' | undefined>(undefined);
+  const [tries, setTries] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
+    setOwned(undefined);
     ownedProjects().then((p) => { if (alive) setOwned(p); }, () => { if (alive) setOwned('failed'); });
     return () => { alive = false; };
-  }, []);
-  const target = projectId || null;
+  }, [tries]);
+  const target = Array.isArray(owned) && owned.some((p) => p.id === projectId) ? projectId : null;
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (busy || nameProblem(name) !== null) return;
     setBusy(true);
     setError(null);
     try {
-      onSaved(await post<SavedView>('/views', { name: name.trim(), query: queryToSave(search, target), ...(target ? { project_id: target } : {}) }));
+      onSaved(await post<SavedView>('/views', { name: name.trim(), query: queryToSave(search, target), ...(target ? { project_id: target } : {}) }), search);
     } catch (err) {
       setError(saveErrorText(err as ApiError));
       setBusy(false);
     }
   };
   return (
-    <Modal title="儲存檢視" testid="view-save-dialog" onClose={onClose}>
+    <Modal title="儲存檢視" testid="view-save-dialog" onClose={onClose} locked={busy}>
       <form className="pv-form" onSubmit={submit}>
         <NameField value={name} onChange={setName} testid="view-save-name" />
-        {Array.isArray(owned) && owned.length > 0 && (
-          <label>
-            <span>共用給專案</span>
-            <select value={projectId} data-testid="view-save-share" onChange={(e) => setProjectId(e.target.value)}>
-              <option value="">只有我</option>
-              {owned.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
-          </label>
-        )}
-        {owned === 'failed' && <p className="pv-note muted" data-testid="view-save-share-failed">專案清單載入失敗，這次只能存成自己的檢視。</p>}
+        <ShareField owned={owned} value={target ?? ''} onChange={setProjectId} onRetry={() => setTries((n) => n + 1)} />
         {target && (
           <p className="pv-note" data-testid="view-save-note">
             {sharedNote(search, target) ? '共用的檢視只會顯示這個專案的任務。' : '有這個專案權限的人都看得到這個檢視。'}
@@ -376,7 +453,7 @@ function RenameDialog({ view, onDone, onClose }: { view: SavedView; onDone: (v: 
     }
   };
   return (
-    <Modal title="重新命名檢視" testid="view-rename-dialog" onClose={onClose}>
+    <Modal title="重新命名檢視" testid="view-rename-dialog" onClose={onClose} locked={busy}>
       <form className="pv-form" onSubmit={submit}>
         <NameField value={name} onChange={setName} testid="view-rename-name" />
         {error && <p className="pv-note pv-error" role="alert" data-testid="view-dialog-error">{error}</p>}
@@ -393,6 +470,7 @@ function DeleteDialog({ view, onDone, onClose }: { view: SavedView; onDone: () =
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const remove = async () => {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -406,7 +484,7 @@ function DeleteDialog({ view, onDone, onClose }: { view: SavedView; onDone: () =
     }
   };
   return (
-    <Modal title="刪除檢視" testid="view-delete-dialog" onClose={onClose}>
+    <Modal title="刪除檢視" testid="view-delete-dialog" onClose={onClose} locked={busy}>
       <p className="pv-confirm" data-testid="view-delete-text">
         要刪除檢視「<strong>{view.name}</strong>」嗎？{view.project_id ? `「${view.project_name ?? '這個專案'}」的其他人也會看不到它。` : ''}任務不受影響，刪除後無法復原。
       </p>
@@ -421,7 +499,41 @@ function DeleteDialog({ view, onDone, onClose }: { view: SavedView; onDone: () =
 
 // ------------------------------------------------------------------ mounted components
 const COLLAPSED_KEY = 'cc.pm.views.collapsed';
-const readCollapsed = (): boolean => { try { return window.localStorage.getItem(COLLAPSED_KEY) === '1'; } catch { return false; } };
+const readChoice = (): string | null => { try { return window.localStorage.getItem(COLLAPSED_KEY); } catch { return null; } };
+
+/** Under 1280px the board's six columns need the sidebar's room (PM-3 R10). */
+const NARROW = '(max-width: 1279.98px)';
+const hasMedia = () => typeof window.matchMedia === 'function';
+const isNarrow = (): boolean => hasMedia() && window.matchMedia(NARROW).matches;
+function subscribeNarrow(onChange: () => void): () => void {
+  if (!hasMedia()) return idle;
+  const m = window.matchMedia(NARROW);
+  m.addEventListener('change', onChange);
+  return () => m.removeEventListener('change', onChange);
+}
+
+/** An address settled while rendering (`arrivalRewrite`) is marked on its history entry until the page has been told:
+ *  rendering twice (StrictMode) finds the mark instead of rewriting again, and the mark goes with the entry. */
+const ARRIVAL = 'ccViewArrival';
+function arrival(): { missing: boolean } | null {
+  const state = window.history.state as Record<string, unknown> | null;
+  const mark = state && typeof state === 'object' ? state[ARRIVAL] : null;
+  return mark && typeof mark === 'object' ? (mark as { missing: boolean }) : null;
+}
+/** Called while the sidebar renders for the first time. The task page (its parent) and the buttons (rendered after it) read
+ *  the address in their own first render: the buttons then already see the whole conditions, and the parent — which read
+ *  before — is told by `tellArrival` as soon as everything listens. Without this the rewrite happened in the first effect,
+ *  before the parent listened, and the list kept showing the default screen under a built-in view's address. */
+function settleArrival(): void {
+  const fix = arrivalRewrite(window.location.search);
+  if (fix) window.history.replaceState({ [ARRIVAL]: { missing: fix.missing } }, '', fix.url);
+}
+/** In the first effect: effects of children run before their parents', so the event waits for the end of this pass. */
+function tellArrival(): void {
+  if (!arrival()) return;
+  window.history.replaceState(null, '', window.location.href);
+  queueMicrotask(() => window.dispatchEvent(new Event(NAV_EVENT)));
+}
 
 async function copyText(text: string): Promise<boolean> {
   try {
@@ -452,39 +564,66 @@ function usePrevious(searchKey: string): string | null {
 }
 
 export function ViewSidebar({ go }: { go: (p: string) => void }) {
+  const settled = useRef(false);
+  if (!settled.current) { settled.current = true; settleArrival(); } // before anything below reads the address
   const [search] = useSearch();
   const searchKey = search.toString();
   const prev = usePrevious(searchKey);
-  const { items, error } = useViews();
+  const snap = useViews();
+  const { items, error } = snap;
   const res = resolveView(searchKey, items, prev);
   const home = useRef(window.location.pathname); // this component only ever rewrites the address of the page it is on
   const here = () => window.location.pathname === home.current;
+  useEffect(tellArrival, []);
 
-  const [collapsed, setCollapsed] = useState(readCollapsed);
+  // the one reader of GET /views: every 5 s like the other lists, and a failed refresh shows the shell's shared warning
+  const reloadNow = usePoll(readViews, VIEWS_POLL_MS, []).reload;
+  useEffect(() => {
+    refresh = reloadNow;
+    return () => {
+      refresh = idle;
+      reads += 1;       // an answer still on its way belongs to the visit that ended
+      snapshot = EMPTY; // the next visit (maybe another account) starts from nothing
+    };
+  }, [reloadNow]);
+
+  // collapsed: the user's own choice when there is one; otherwise only a board in a narrow window (PM-3 R10)
+  const narrow = useSyncExternalStore(subscribeNarrow, isNarrow, isNarrow);
+  const [choice, setChoice] = useState(readChoice);
+  const collapsed = sidebarCollapsed(choice, parseView(searchKey).layout, narrow);
   const toggle = () => {
-    const next = !collapsed;
-    setCollapsed(next);
-    try { window.localStorage.setItem(COLLAPSED_KEY, next ? '1' : '0'); } catch { /* private mode: lasts for this visit */ }
+    const next = collapsed ? '0' : '1';
+    setChoice(next);
+    try { window.localStorage.setItem(COLLAPSED_KEY, next); } catch { /* private mode: lasts for this visit */ }
   };
   const [dialog, setDialog] = useState<{ view: SavedView; action: 'rename' | 'delete' } | null>(null);
   const [copied, setCopied] = useState<{ id: string; link: string; ok: boolean } | null>(null);
-  const [missing, setMissing] = useState(false);
+  const [missing, setMissing] = useState(() => arrival()?.missing ?? false);
 
-  // a short link is completed, a cleared view is let go: both replace the entry, so 「上一頁」 does not land on it again
-  const rewrite = res.kind === 'expand' || res.kind === 'detach' ? res.url : null;
+  // a short link is completed, a view whose last condition was removed gets a default written out: both replace the entry,
+  // so 「上一頁」 does not land on it again
+  const rewrite = res.kind === 'expand' || res.kind === 'keep' ? res.url : null;
   useEffect(() => {
     if (rewrite !== null && here()) navigate(rewrite, true);
   }, [rewrite]);
-  // 「已不存在」 is only said after a read that started once this address was on screen (the list here may be older than the view)
-  const gone = res.kind === 'missing' ? viewIdOf(searchKey) : null;
+  // 「已不存在」 is only said after a read that started once this address was on screen succeeded without the view (the list
+  // here may be older than the view). The reads are numbered; a read that fails decides nothing and the next refresh that
+  // succeeds does, so a short outage never leaves a dead link on screen for good.
+  const viewId = viewIdOf(searchKey);
+  const watch = useRef<{ id: string | null; since: number; asked: boolean }>({ id: null, since: 0, asked: false });
+  if (watch.current.id !== viewId) watch.current = { id: viewId, since: reads + 1, asked: false };
+  const gone = res.kind === 'missing' ? viewId : null;
+  const confirmed = gone !== null && (!UUID.test(gone) || confirmedGone(gone, snap, watch.current.since));
   useEffect(() => {
     if (gone === null) return;
-    let alive = true;
-    const leave = () => { if (alive && here()) { navigate(TASKS, true); setMissing(true); } };
-    if (!UUID.test(gone)) { leave(); return; }
-    void reloadViews().then((fresh) => { if (fresh && !fresh.some((v) => v.id === gone)) leave(); });
-    return () => { alive = false; };
-  }, [gone]);
+    if (confirmed) {
+      if (here()) { navigate(TASKS, true); setMissing(true); }
+    } else if (reads < watch.current.since && !watch.current.asked) {
+      watch.current.asked = true; // no read has started since the address named this view: start one now
+      refresh();
+    }
+  }, [gone, confirmed]);
+  const unsure = gone !== null && !confirmed && error !== undefined; // the confirming read failed: say so, offer to retry
   // the notice stays on the default screen it led to and goes away with the next thing the user does
   useEffect(() => {
     if (missing && searchKey !== '') setMissing(false);
@@ -519,7 +658,7 @@ export function ViewSidebar({ go }: { go: (p: string) => void }) {
     window.setTimeout(() => document.querySelector<HTMLElement>('[data-testid="view-sidebar-toggle"]')?.focus(), 0);
   };
 
-  const open = !collapsed || missing; // the notice must be readable
+  const open = !collapsed || missing || unsure; // a notice must be readable
   return (
     <nav className={`pv-side${open ? '' : ' pv-collapsed'}`} aria-label="檢視" data-testid="view-sidebar" data-collapsed={!open}>
       <div className="pv-side-head">
@@ -533,9 +672,15 @@ export function ViewSidebar({ go }: { go: (p: string) => void }) {
           <button type="button" className="link" data-testid="view-missing-dismiss" onClick={() => setMissing(false)}>知道了</button>
         </p>
       )}
+      {open && unsure && (
+        <p className="pv-note pv-missing" role="status" data-testid="view-check-failed">
+          <span>無法確認網址上的檢視是否還在（讀取失敗），畫面先照網址的條件顯示。</span>
+          <button type="button" className="link" data-testid="view-check-retry" onClick={() => refresh()}>重試</button>
+        </p>
+      )}
       {open && (
         <ViewList views={items} status={items !== undefined ? 'ready' : error ? 'error' : 'loading'} activeId={activeId}
-          modified={res.kind === 'active' && res.modified} go={go} onAction={onAction} onRetry={() => { void reloadViews(); }} />
+          modified={res.kind === 'active' && res.modified} go={go} onAction={onAction} onRetry={() => refresh()} />
       )}
       {open && copied && (
         <p className={`pv-note ${copied.ok ? 'pv-ok' : 'pv-error'}`} role="status" data-testid="view-copied" data-link={copied.link} data-ok={copied.ok}>
@@ -558,6 +703,14 @@ export function ViewActions({ go }: { go: (p: string) => void }) {
   const [failure, setFailure] = useState<{ at: string; text: string } | null>(null);
   const error = failure && failure.at === searchKey ? failure.text : null; // it belongs to the screen that could not be stored
   const focusBack = () => window.setTimeout(() => document.querySelector<HTMLElement>('[data-testid="view-save"], [data-testid="view-save-as"]')?.focus(), 0);
+  const home = useRef(window.location.pathname);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  /** An answer may move the user only while this is mounted and the page still shows the address it was sent from. */
+  const mayFollow = (at: string) => mounted.current && stillAt(home.current, at, window.location);
 
   const update = async () => {
     if (res.kind !== 'active' || busy) return;
@@ -568,17 +721,21 @@ export function ViewActions({ go }: { go: (p: string) => void }) {
       const v = await patch<SavedView>(`/views/${res.view.id}`, { query: queryToSave(at, res.view.project_id) });
       upsert(v);
       // a shared view drops any other project from what was stored: show what the view now is
-      if (window.location.search.replace(/^\?/, '') === at) navigate(viewHref(v), true);
+      if (mayFollow(at)) navigate(viewUrl(v), true);
     } catch (e) {
       setFailure({ at, text: saveErrorText(e as ApiError) });
     } finally {
       setBusy(false);
     }
   };
-  const saved = (v: SavedView) => {
+  const saved = (v: SavedView, at: string) => {
     setSaving(false);
-    upsert(v);
-    go(viewHref(v));
+    upsert(v); // the list is right either way
+    if (!mayFollow(at)) return;
+    go(viewUrl(v));
+    // the button that opened the dialog is gone (nothing is modified now): the keyboard goes on from the new view
+    window.setTimeout(() => (document.querySelector<HTMLElement>(`[data-testid="view-item"][data-view-id="${v.id}"] [data-testid="view-link"]`)
+      ?? document.querySelector<HTMLElement>('[data-testid="view-sidebar-toggle"]'))?.focus(), 0);
   };
   return (
     <>
