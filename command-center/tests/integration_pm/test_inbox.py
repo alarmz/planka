@@ -162,6 +162,10 @@ def test_fleet_scope(project, tmp_path):  # PM5-R9 PM5-R8
     username = st.env["CC_OPERATOR_USERNAME"]
     existing = execute("""select 1 from engine.user_roles r join engine.users u on u.id=r.user_id
                           where u.username=:'username' and r.role='fleet_admin'""", username=username)
+    # a long-lived test stack may have made the owner a fleet_admin: take that away for this check and put it back
+    owner_name = st.env["CC_OWNER_USERNAME"]
+    owner_was_admin = execute("""delete from engine.user_roles where role='fleet_admin'
+                                 and user_id=(select id from engine.users where username=:'username') returning 1""", username=owner_name)
     try:
         admin("grant", "--username", username, "--role", "fleet_admin")
         assert f"attention:{fid}" in keys(op, None)
@@ -170,3 +174,5 @@ def test_fleet_scope(project, tmp_path):  # PM5-R9 PM5-R8
         if not existing:
             execute("""delete from engine.user_roles where role='fleet_admin'
                        and user_id=(select id from engine.users where username=:'username')""", username=username)
+        if owner_was_admin:
+            admin("grant", "--username", owner_name, "--role", "fleet_admin")
