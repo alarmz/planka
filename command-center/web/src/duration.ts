@@ -33,3 +33,27 @@ export function doneTasksLink(projectIds: string[]): string {
   const q = mergeSearch('', { project_id: projectIds, state: 'DONE' });
   return `/tasks?${q}`;
 }
+
+/** 「完成任務數」: the API keeps the integer 0 (PM6-R8), the page shows no sample as「—」like every other number (PM6-R10). */
+export function formatDone(n: number): string {
+  return n === 0 ? DASH : String(n);
+}
+
+const MAX_PROJECT_PAGES = 50;
+
+/** Every page of GET /projects, following `next_cursor` (sent back as `?cursor=`), so the 201st visible project is an option too.
+ *  Stops at a missing/null cursor, a cursor seen before, or after MAX_PROJECT_PAGES pages. */
+export async function readAllProjects<T>(get: (path: string) => Promise<{ items: T[]; next_cursor?: string | null }>): Promise<T[]> {
+  const out: T[] = [];
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  for (let page = 0; page < MAX_PROJECT_PAGES; page++) {
+    const body = await get(cursor === null ? '/projects' : `/projects?${new URLSearchParams({ cursor })}`);
+    out.push(...body.items);
+    const next = body.next_cursor ?? null;
+    if (next === null || seen.has(next)) break;
+    seen.add(next);
+    cursor = next;
+  }
+  return out;
+}

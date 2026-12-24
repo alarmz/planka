@@ -17,6 +17,8 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
     @app.get(f"{api}/insights")
     def get_insights(request: Request, project_id: Annotated[list[str] | None, Query()] = None, days: str | None = None) -> dict[str, Any]:
         with tx(cfg.db_dsn) as conn:
+            # one snapshot for the whole report: a grant revoked or a row committed mid-report never mixes in (PM-R6 待確認 2)
+            conn.execute("set transaction isolation level repeatable read, read only")
             u = base._user(conn, request)
             n = insights.parse_days(days)
             pids = [base._valid_uuid(p, "project_id") for p in project_id or []]

@@ -9,8 +9,7 @@
 .ins-days button.on { border: 1px solid var(--accent); }
 .ins button:focus-visible, .ins a:focus-visible, .ins input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-.ins-body { display: flex; flex-direction: column; gap: 8px; transition: opacity .15s; }
-.ins-stale { opacity: .6; }
+.ins-body { display: flex; flex-direction: column; gap: 8px; }
 .ins-empty { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; }
 .ins-empty button.link { margin: 0 4px; }
 .ins-error button { margin-left: 8px; }
@@ -48,6 +47,8 @@
 .ins-menu-item { flex-direction: row; align-items: center; gap: 8px; font-weight: 400; padding: 4px 6px; border-radius: 4px; cursor: pointer; }
 .ins-menu-item:hover { background: var(--bg); }
 .ins-menu-clear { align-self: flex-start; margin-top: 6px; }
+.ins-menu-panel:focus { outline: none; } /* focused only to hold focus while the options reload */
+.ins-menu-error { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 4px 6px; color: var(--bad); }
 
 @media (max-width: 1100px) {
   .ins-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
