@@ -30,10 +30,15 @@ test('PM8-003 | 指令選單：權限', {
 
   await webLogin(page, 'owner');
   await page.goto(`${engineUrl()}/`);
+  const searched = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/tasks' && new URL(r.url()).searchParams.get('q') === 'Repo');
   await search(page, 'Repo');
+  // the search has finished (every source answered) before the negative check: a count of 0 before the 200 ms debounce proves nothing
+  await searched;
+  await expect(page.getByTestId('palette-loading')).toHaveCount(0);
   await expect(page.getByTestId('palette-item').filter({ hasText: 'Repo 設定' })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('palette')).toBeHidden();
+  // FIX-X4: Ctrl+K right after Esc opens the menu again (it used to stay shut here: line 38 of the integrator's run)
 
   await search(page, label); // the project (seedBoard names it after the label) and the task both contain the label
   await expect(page.getByTestId('palette-empty')).toHaveText('找不到符合的項目');

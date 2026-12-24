@@ -5,7 +5,9 @@ import { globalShortcut, isSingleKey, isTyping, modKeyLabel, moveIndex, peekClos
 // The root tsconfig (which type-checks tests/) has no `jsx` option, so it cannot read a .tsx module (TS6142); web/src itself is
 // type-checked by `npx tsc -p web`. The import is therefore untyped here (same as pm-project.spec.ts).
 // @ts-ignore TS6142
-import { flatItems, PAGES, paletteResults, viewHref, visiblePages } from '../../web/src/palette';
+import { activeIndex, flatItems, PAGES, paletteResults, paletteStatus, viewHref, visiblePages } from '../../web/src/palette';
+// @ts-ignore TS6142
+import { peekField, peekQuestions } from '../../web/src/peek';
 
 type Item = { id: string; kind: string; label: string; hint?: string; href: string; state?: string };
 type Section = { key: string; title: string; items: Item[] };
@@ -163,4 +165,76 @@ test('PM8 | sections not loaded yet (null) are left out; flatItems keeps the on-
 test('PM8 | viewHref follows the views.tsx address rule (view=<id> then the saved query)', () => {
   expect(viewHref({ id: 'v1', query: 'state=READY' })).toBe('/tasks?view=v1&state=READY');
   expect(viewHref({ id: 'v1', query: '' })).toBe('/tasks?view=v1');
+});
+
+// ------------------------------------------------------------------ FIX-X4 (PM-RX4 review)
+const allOk = { roles: 'ok', projects: 'ok', tasks: 'ok', views: 'ok' } as const;
+
+test('PM8-R6 FIX-X4#3 | 「找不到」 only when every source the search reads has answered and nothing matched', () => {
+  expect(paletteStatus('alpha', allOk, 0)).toEqual({ loading: false, empty: true, failed: [] });
+  expect(paletteStatus('alpha', allOk, 3)).toEqual({ loading: false, empty: false, failed: [] });
+  // a saved view matched but /views is still on its way: still searching, never 「找不到」
+  expect(paletteStatus('alpha', { ...allOk, views: 'loading' }, 0)).toEqual({ loading: true, empty: false, failed: [] });
+  expect(paletteStatus('alpha', { ...allOk, projects: 'loading' }, 2).loading).toBe(true);
+  // a failed source is an error, not an empty result
+  expect(paletteStatus('alpha', { ...allOk, views: 'failed' }, 0)).toEqual({ loading: false, empty: false, failed: ['views'] });
+  expect(paletteStatus('alpha', { ...allOk, tasks: 'failed', projects: 'failed' }, 4).failed).toEqual(['projects', 'tasks']);
+  // /me failing used to hide the role-gated pages silently: it is reported too
+  expect(paletteStatus('', { ...allOk, roles: 'failed' }, 7)).toEqual({ loading: false, empty: false, failed: ['roles'] });
+  // nothing typed: only the page list matters (a failed project read is reported once the user searches)
+  expect(paletteStatus('', { ...allOk, projects: 'failed', tasks: 'failed' }, 7)).toEqual({ loading: false, empty: false, failed: [] });
+  expect(paletteStatus('  ', { ...allOk, views: 'loading' }, 7).loading).toBe(false);
+});
+
+test('PM8-R1 FIX-X4#6 | the chosen item stays chosen when a late source inserts items above it', () => {
+  const before = [{ id: 'page:/tasks' }, { id: 'task:a' }, { id: 'task:b' }];
+  const after = [{ id: 'page:/tasks' }, { id: 'project:p1' }, { id: 'tab:p1:graph' }, { id: 'task:a' }, { id: 'task:b' }];
+  expect(activeIndex(before, 'task:b')).toBe(2);
+  expect(after[activeIndex(after, 'task:b')].id, 'same item, new index').toBe('task:b');
+  expect(activeIndex(after, null), 'nothing chosen by hand: the first item').toBe(0);
+  expect(activeIndex(after, 'task:gone'), 'the chosen item left the list: the first item').toBe(0);
+  expect(activeIndex([], 'task:b')).toBe(-1);
+});
+
+test('PM8-R2 FIX-X4#5 | every project containing the text is listed (no cut at five); an exact name comes first', () => {
+  const ps = [{ id: 'p5', name: '北區五' }, { id: 'p4', name: '北區四' }, { id: 'p3', name: '北區三' }, { id: 'p2', name: '北區二' },
+    { id: 'p1', name: '北區一' }, { id: 'p0', name: '北區' }]; // newest first, as GET /projects returns them
+  const s: Section[] = paletteResults({ q: '北區', roles: [], projects: ps, tasks: [], views: [] });
+  const proj = s.find((x) => x.key === 'projects')!;
+  const heads = proj.items.filter((i) => i.kind === 'project');
+  expect(heads.map((i) => i.label)).toEqual(['北區', '北區五', '北區四', '北區三', '北區二', '北區一']);
+  expect(proj.items.filter((i) => i.hint === '北區' && i.kind === 'tab').map((i) => i.href), 'the exact one still has its sub-pages')
+    .toEqual(['/projects/p0/graph', '/projects/p0/specs', '/projects/p0/milestones', '/projects/p0/guidance', '/projects/p0/repository']);
+  const many = Array.from({ length: 30 }, (_, i) => ({ id: `m${i}`, name: `Mass ${i}` }));
+  expect(paletteResults({ q: 'mass', roles: [], projects: many, tasks: [], views: [] })[0].items.filter((i: Item) => i.kind === 'project'))
+    .toHaveLength(30);
+});
+
+type Q = { id: string; state: string; prompt: string };
+test('PM8-R9 FIX-X4#4 | the preview shows the open question, a loading line or an error: never silently nothing', () => {
+  const q1: Q = { id: 'q1', state: 'open', prompt: '用哪個資料庫？' };
+  const old: Q = { id: 'q0', state: 'answered', prompt: '舊問題' };
+  expect(peekQuestions('q1', { data: { items: [old, q1] } })).toEqual({ status: 'ok', items: [q1] });
+  expect(peekQuestions('q1', {}), 'first read still on its way').toEqual({ status: 'loading', items: [] });
+  expect(peekQuestions('q1', { error: { status: 503 } }), 'first read failed').toEqual({ status: 'error', items: [] });
+  // the task already names a new question but the list is from before it was asked
+  expect(peekQuestions('q1', { data: { items: [old] } })).toEqual({ status: 'loading', items: [] });
+  expect(peekQuestions('q1', { data: { items: [old] }, error: { status: 503 } })).toEqual({ status: 'error', items: [] });
+  // answered: the task says no open question; a list from before the answer is not shown
+  expect(peekQuestions(null, { data: { items: [q1] } })).toEqual({ status: 'none', items: [] });
+  expect(peekQuestions(null, { error: { status: 503 } })).toEqual({ status: 'none', items: [] });
+  // an Engine without the field: the list decides
+  expect(peekQuestions(undefined, { data: { items: [old, q1] } })).toEqual({ status: 'ok', items: [q1] });
+  expect(peekQuestions(undefined, { data: { items: [old] } })).toEqual({ status: 'none', items: [] });
+  expect(peekQuestions(undefined, { error: { status: 503 } })).toEqual({ status: 'error', items: [] });
+});
+
+test('PM8-R7 FIX-X4#4 | project / milestone names: loading, error (retry), found, or not in the list', () => {
+  const find = (d: { items: { id: string; name: string }[] }) => d.items.find((m) => m.id === 'm1')?.name;
+  expect(peekField({}, find)).toEqual({ status: 'loading' });
+  expect(peekField({ error: { status: 503 } }, find)).toEqual({ status: 'error' });
+  expect(peekField({ data: { items: [{ id: 'm1', name: 'M1 改名後' }] } }, find)).toEqual({ status: 'ok', text: 'M1 改名後' });
+  expect(peekField({ data: { items: [{ id: 'm1', name: 'M1' }] }, error: { status: 503 } }, find), 'a later failed poll keeps the name')
+    .toEqual({ status: 'ok', text: 'M1' });
+  expect(peekField({ data: { items: [] } }, find)).toEqual({ status: 'missing' });
 });
