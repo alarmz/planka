@@ -11,6 +11,13 @@ import { SpecsPage, SpecStudio } from './specs';
 import { ProjectRepositoryPage, RepoSettingsPage } from './repos';
 import { QuestionHistory, QuestionPanel } from './questions';
 import { CasePage, RunEvidence, TestCenter } from './tests';
+import { GuidancePage } from './guidance';
+import { InboxBadge, InboxPage } from './inbox';
+import { InsightsPage } from './insights';
+import { MilestonesPage } from './milestones';
+import { Palette } from './palette';
+import { NAV_EVENT } from './route';
+import { TasksPage } from './tasks';
 const ATTEMPT_LABEL: Record<Attempt['state'], string> = {
   queued: '排隊中', leased: '已指派', running: '執行中', succeeded: '成功', failed: '失敗', canceled: '已取消', recovery_pending: '復原中',
   needs_input: '等待回答',
@@ -32,9 +39,11 @@ function usePath(): [string, (p: string) => void] {
   useEffect(() => {
     const on = () => setPath(window.location.pathname);
     window.addEventListener('popstate', on);
-    return () => window.removeEventListener('popstate', on);
+    window.addEventListener(NAV_EVENT, on);
+    return () => { window.removeEventListener('popstate', on); window.removeEventListener(NAV_EVENT, on); };
   }, []);
-  const go = useCallback((p: string) => { window.history.pushState(null, '', p); setPath(p); }, []);
+  // `p` may carry a query string (ADR-0028 §3): the route is the pathname only; pages read the query with useSearch()
+  const go = useCallback((p: string) => { window.history.pushState(null, '', p); window.dispatchEvent(new Event(NAV_EVENT)); }, []);
   return [path, go];
 }
 
@@ -71,9 +80,12 @@ function Shell({ children, go }: { children: ReactNode; go: (p: string) => void 
       <header className="top">
         <a className="brand" href="/" onClick={(e) => { e.preventDefault(); go('/'); }}>Command Center</a>
         <nav className="nav">
+          <a href="/inbox" data-testid="nav-inbox" onClick={(e) => { e.preventDefault(); go('/inbox'); }}>收件匣<InboxBadge /></a>
           <a href="/" onClick={(e) => { e.preventDefault(); go('/'); }}>總覽</a>
           <a href="/projects" onClick={(e) => { e.preventDefault(); go('/projects'); }}>專案</a>
+          <a href="/tasks" data-testid="nav-tasks" onClick={(e) => { e.preventDefault(); go('/tasks'); }}>任務</a>
           <a href="/agents" onClick={(e) => { e.preventDefault(); go('/agents'); }}>Agent 群組</a>
+          <a href="/insights" data-testid="nav-insights" onClick={(e) => { e.preventDefault(); go('/insights'); }}>Insights</a>
           <a href="/tests" data-testid="nav-tests" onClick={(e) => { e.preventDefault(); go('/tests'); }}>測試中心</a>
           {me.data?.roles.includes('repo_admin') && (
             <a href="/settings/repos" data-testid="nav-repos" onClick={(e) => { e.preventDefault(); go('/settings/repos'); }}>Repo 設定</a>
@@ -82,6 +94,7 @@ function Shell({ children, go }: { children: ReactNode; go: (p: string) => void 
         <div className="top-right"><SyncStatus /><button className="link" onClick={logout}>登出</button></div>
       </header>
       <main><PollWarnings>{children}</PollWarnings></main>
+      <Palette go={go} />
     </div>
   );
 }
@@ -470,6 +483,8 @@ export default function App() {
   const spec = path.match(/^\/specs\/([0-9a-f-]{36})\/?$/);
   const tcase = path.match(/^\/tests\/cases\/([A-Z][0-9]-[0-9]{3})\/?$/);
   const repo = path.match(/^\/projects\/([0-9a-f-]{36})\/repository\/?$/);
+  const milestones = path.match(/^\/projects\/([0-9a-f-]{36})\/milestones\/?$/);
+  const guidance = path.match(/^\/projects\/([0-9a-f-]{36})\/guidance\/?$/);
   let page: ReactNode;
   if (task) page = <TaskPage key={task[2]} taskId={task[2]} go={go} />;
   else if (run) page = <RunPage key={run[1]} runId={run[1]} go={go} />;
@@ -477,6 +492,11 @@ export default function App() {
   else if (specList) page = <SpecsPage key={specList[1]} projectId={specList[1]} go={go} />;
   else if (spec) page = <SpecStudio key={spec[1]} specId={spec[1]} go={go} />;
   else if (repo) page = <ProjectRepositoryPage key={repo[1]} projectId={repo[1]} go={go} />;
+  else if (milestones) page = <MilestonesPage key={milestones[1]} projectId={milestones[1]} go={go} />;
+  else if (guidance) page = <GuidancePage key={guidance[1]} projectId={guidance[1]} go={go} />;
+  else if (path === '/tasks') page = <TasksPage go={go} />;
+  else if (path === '/inbox') page = <InboxPage go={go} />;
+  else if (path === '/insights') page = <InsightsPage go={go} />;
   else if (path === '/settings/repos') page = <RepoSettingsPage />;
   else if (path === '/') page = <Overview go={go} />;
   else if (path === '/projects') page = <Projects go={go} />;

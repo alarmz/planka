@@ -201,7 +201,7 @@ export function ProjectRepositoryPage({ projectId, go }: { projectId: string; go
   };
   return (
     <section data-testid="project-repository" data-binding={r.repo_binding ?? 'none'} data-locked={r.locked ? 'true' : 'false'}>
-      <Crumb projectId={projectId} go={go} trail={[{ label: 'Repository' }]} />
+      <Crumb projectId={projectId} go={go} trail={[{ label: 'Repository' }]} tab="repository" />
       <h2>Repository</h2>
       <div className="card">
         <p>目前綁定：<strong data-testid="repo-current">

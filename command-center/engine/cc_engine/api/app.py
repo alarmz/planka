@@ -31,6 +31,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from cc_engine import auth, workers
 from cc_engine.adapters.planka.client import Planka
 from cc_engine.adapters.planka.sync import PlankaSync
+from cc_engine.api import pm
 from cc_engine.config import Settings, from_env
 from cc_engine.db.conn import Conn, must, tx
 from cc_engine.domain import (
@@ -1170,6 +1171,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def run_evidence(run_id: str, request: Request) -> JSON_T:
         with tx(cfg.db_dsn) as conn:
             return dict(_run_for(conn, _user(conn, request), run_id)["manifest"])
+
+    pm.register(app, cfg, api)  # ADR-0028: the PM work orders' routes, one module each
 
     # ------------------------------------------------------------ web (same origin)
     if (WEB_DIR / "index.html").exists():
