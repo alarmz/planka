@@ -266,8 +266,9 @@ def test_pm4_r5_create_shared_is_refused_when_the_grant_changes_while_it_waits_f
         ghost = create(who["outsider"], "外人", "state=DONE", str(uuid4()))
         assert r.body["message"] == ghost.body["message"], "reads like a project that does not exist"
     assert view_audits_of(r) == []
-    assert query("select id::text as id, name, query from engine.saved_views where project_id = %s order by created_at, id",
-                 [project_id]) == [{"id": v["id"], "name": v["name"], "query": v["query"]} for v in kept]
+    # saved_views is closed to the read-only role (view names are private): read it with the fixture connection
+    assert dbw.execute("select id::text || '|' || name || '|' || query from engine.saved_views where project_id = :'p' order by created_at, id",
+                       p=project_id) == [f"{v['id']}|{v['name']}|{v['query']}" for v in kept]
 
 
 @pytest.mark.parametrize("to", ["revoke", "operator"])

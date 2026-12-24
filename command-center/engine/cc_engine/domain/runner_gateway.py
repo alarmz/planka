@@ -61,9 +61,6 @@ def runner_claim(conn: Conn, agent: dict[str, Any], cid: str) -> dict[str, Any] 
         c = got[0]
     t = conn.execute("select * from engine.tasks where id = %s", [c["task_id"]]).fetchone()
     t = must(t)
-    # Re-delivery must preserve the original snapshot, including a NULL revision.
-    if cur is None and (revision := guidance.snapshot_revision(guidance.current(conn, t["project_id"]))) is not None:
-        conn.execute("update engine.attempts set guidance_revision = %s where id = %s", [revision, c["attempt_id"]])
     att = must(conn.execute("select * from engine.attempts where id = %s", [c["attempt_id"]]).fetchone())
     att = gitflow.pin_attempt(conn, att, t)  # ADR-0013 §1: dev works from main, review/validation from the exact candidate
     c["stage_kind"] = att["stage_kind"]

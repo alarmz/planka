@@ -298,7 +298,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # ------------------------------------------------------------ projects / tasks
     @app.get(f"{api}/projects")
-    def projects(request: Request) -> JSON_T:
+    def projects(request: Request, cursor: str | None = None) -> JSON_T:
+        # paged by offset (PM-R5 #8): the 201st project a person may see must still be reachable
+        if cursor is not None and not re.fullmatch(r"p[0-9]{1,9}", cursor):
+            raise _bad("cursor is not valid")
+        offset = int(cursor[1:]) if cursor else 0
         with tx(cfg.db_dsn) as conn:
             u = _user(conn, request)
             rows = conn.execute("""select p.id, p.name, p.created_at,
@@ -306,11 +310,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                        where t.project_id = p.id group by state) s) counts,
                                      (select max(updated_at) from engine.tasks t where t.project_id = p.id) last_updated
                                    from engine.projects p join engine.project_grants g on g.project_id = p.id and g.user_id = %s
-                                   order by p.created_at desc limit 200""", [u["id"]]).fetchall()
+                                   order by p.created_at desc, p.id limit 201 offset %s""", [u["id"], offset]).fetchall()
+            more, rows = len(rows) > 200, rows[:200]
             snap = conn.execute("select coalesce(max(aggregate_version), 0) v, count(*) n from engine.outbox").fetchone()
         items = [{"id": str(r["id"]), "name": r["name"], "progress": None, "counts": r["counts"] or {},
                   "last_updated": service.iso(r["last_updated"] or r["created_at"])} for r in rows]
-        return {"items": items, "next_cursor": None, "snapshot_version": int(snap["n"]) if snap else 0}
+        return {"items": items, "next_cursor": f"p{offset + 200}" if more else None, "snapshot_version": int(snap["n"]) if snap else 0}
 
     @app.get(f"{api}/projects/{{project_id}}/tasks")
     def list_tasks(project_id: str, request: Request) -> JSON_T:

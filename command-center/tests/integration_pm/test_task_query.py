@@ -152,4 +152,4 @@ def test_recent_updates_first_by_default(boards):  # PM1-R5 FIX-W1
     assert titles() == titles(sort="-updated_at") == ["C", "A", "B"]
     assert titles(sort="updated_at") == ["B", "A", "C"]
     assert titles(sort="created_at") == ["A", "B", "C"]
-    assert titles(sort="priority") == ["B", "A", "C"]
+    assert titles(sort="priority") == ["C", "B", "A"]  # ascending: 0, 1, 2
