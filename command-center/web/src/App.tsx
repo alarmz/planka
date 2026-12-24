@@ -192,6 +192,12 @@ const BLOCK_LABEL = (r: string, title: (id: string) => string) => (r.startsWith(
 
 function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
   const task = usePoll(() => api<Task & { milestone_id: string | null }>(`/tasks/${taskId}`), 2000, [taskId]);
+  const pid = task.data?.project_id;
+  const roleQ = usePoll(() => (pid ? api<Dashboard>(`/dashboard?project_id=${pid}`) : Promise.resolve(null)), 0, [pid]);
+  const role = roleQ.data?.projects.find((p) => p.id === pid)?.role ?? null;
+  const denied = !!task.error && (task.error.status === 403 || task.error.status === 404);
+  const questions = usePoll(() => (denied ? Promise.resolve({ items: [] as Question[] })
+    : api<{ items: Question[] }>(`/tasks/${taskId}/questions`)), 2000, [taskId, denied, task.data?.open_question_id]);
   // TaskPage is keyed by taskId. Polls and ref reattachments must not steal the reader's scroll position.
   const revealed = useRef(false);
   const revealQuestion = useCallback((panel: HTMLDivElement | null) => {
@@ -200,12 +206,16 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
       panel.scrollIntoView({ block: 'center' });
     }
   }, []);
-  const pid = task.data?.project_id;
-  const roleQ = usePoll(() => (pid ? api<Dashboard>(`/dashboard?project_id=${pid}`) : Promise.resolve(null)), 0, [pid]);
-  const role = roleQ.data?.projects.find((p) => p.id === pid)?.role ?? null;
-  const denied = !!task.error && (task.error.status === 403 || task.error.status === 404);
-  const questions = usePoll(() => (denied ? Promise.resolve({ items: [] as Question[] })
-    : api<{ items: Question[] }>(`/tasks/${taskId}/questions`)), 2000, [taskId, denied, task.data?.open_question_id]);
+  useEffect(() => {
+    if (task.data && questions.data) revealed.current = true;
+  }, [task.data, questions.data]);
+  useEffect(() => {
+    if (window.location.hash !== '#questions') return;
+    const cancel = () => { revealed.current = true; };
+    const events = ['wheel', 'keydown', 'pointerdown'];
+    events.forEach((event) => window.addEventListener(event, cancel, { passive: true }));
+    return () => events.forEach((event) => window.removeEventListener(event, cancel));
+  }, []);
   const [answerError, setAnswerError] = useState<{ id: string; message: string } | null>(null);
   type AttemptList = { items: (Attempt & { guidance_revision?: number | null })[] };
   const attempts = usePoll(() => (denied ? Promise.resolve<AttemptList>({ items: [] })
@@ -238,7 +248,7 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
           <div><span className="muted">租約</span><span data-testid="lease-state" data-state={active ? 'active' : 'none'}>
             {active ? `有效（epoch ${active.lease_epoch}）` : '無'}</span></div>
           <div><span className="muted">里程碑</span>
-            <MilestoneSelect taskId={taskId} projectId={t.project_id} value={t.milestone_id} canEdit={canWrite(role)} onChange={task.reload} />
+            <MilestoneSelect key={t.milestone_id} taskId={taskId} projectId={t.project_id} value={t.milestone_id} canEdit={canWrite(role)} onChange={task.reload} />
           </div>
           <div><span className="muted">Planka 卡片</span><span data-testid="card-state" data-state={t.card_state}>
             {t.card_state === 'deleted' ? '已在 Planka 被刪除（等待 owner 決定：還原卡片或取消任務）' : (t.planka_card_id ?? '投影中…')}</span></div>

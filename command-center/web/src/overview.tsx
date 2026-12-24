@@ -177,7 +177,10 @@ export function Overview({ go }: { go: (p: string) => void }) {
       </div>
       {!snap ? <p className="muted">載入中…</p> : (
         <table className="card table" style={{ overflow: 'visible' }}>
-          <thead><tr><th>專案</th><th>下一個里程碑</th><th>進度</th><th>各狀態任務數</th><th>最後更新</th><th /></tr></thead>
+          <thead><tr>
+            <th style={{ borderTopLeftRadius: 7 }}>專案</th><th>下一個里程碑</th><th>進度</th>
+            <th>各狀態任務數</th><th>最後更新</th><th style={{ borderTopRightRadius: 7 }} />
+          </tr></thead>
           <tbody>
             {[...snap.projects].sort(byHealth).map((p) => {
               const ratio = p.progress_denominator ? p.progress_numerator / p.progress_denominator : null;
@@ -209,7 +212,9 @@ export function Overview({ go }: { go: (p: string) => void }) {
                 </tr>
               );
             })}
-            {snap.projects.length === 0 && <tr><td colSpan={6} className="muted">沒有符合的專案。請調整篩選條件。</td></tr>}
+            {snap.projects.length === 0 && <tr><td colSpan={6} className="muted">
+              {query(filters) ? '沒有符合的專案。請調整篩選條件。' : '你目前沒有任何專案的權限。'}
+            </td></tr>}
           </tbody>
         </table>
       )}
