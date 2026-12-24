@@ -14,7 +14,9 @@ export type NextMilestoneInfo = { name: string; target_date: string | null; done
 
 export const HEALTH_LABEL: Record<string, string> = { on_track: '正常', at_risk: '有風險', off_track: '落後', inactive: '沒有活動' };
 const NOTE_MAX = 500;
-const NAME_MAX = 80;
+export const NAME_MAX = 80;
+/** Characters as the Engine counts them (code points, like Python's len()), not UTF-16 units. */
+const chars = (text: string): number => [...text].length;
 
 export const overdueText = (m: Pick<Milestone, 'overdue' | 'overdue_days'>): string => (m.overdue ? `逾期 ${m.overdue_days} 天` : '');
 export const progressText = (done: number, total: number): string => `完成 ${done}／共 ${total}`;
@@ -30,6 +32,29 @@ export function milestoneErrorText(e: unknown): string {
   if (x.status === 0) return 'Engine 目前無法連線，尚未儲存。';
   return `操作失敗（${x.code ?? x.status}）`;
 }
+
+/** What is wrong with a name, or null. Same rule as the Engine: stripped, 1 to 80 characters. (A native `maxlength` counts
+ *  UTF-16 units and would stop at 40 emoji.) */
+export function nameProblem(name: string): string | null {
+  const n = chars(name.trim());
+  if (n === 0) return '請填寫名稱。';
+  if (n > NAME_MAX) return `名稱最多 ${NAME_MAX} 個字，目前 ${n} 個字。`;
+  return null;
+}
+const nameOver = (name: string): string | null => (chars(name.trim()) > NAME_MAX ? nameProblem(name) : null);
+
+/** The PATCH body for an edit: only the fields that differ from what the form showed when it was opened, so saving a new date
+ *  does not send back a name somebody else renamed meanwhile. A cleared date is an explicit null. */
+export function milestonePatch(opened: { name: string; target_date: string | null }, name: string, date: string): { name?: string; target_date?: string | null } {
+  const body: { name?: string; target_date?: string | null } = {};
+  if (name.trim() !== opened.name) body.name = name.trim();
+  if ((date || null) !== opened.target_date) body.target_date = date || null;
+  return body;
+}
+
+export type RowMode = 'view' | 'edit' | 'delete';
+/** An open form does not outlive the right to use it (the list is polled: a role can change while the page is open). */
+export const rowMode = (mode: RowMode, canEdit: boolean): RowMode => (canEdit ? mode : 'view');
 
 // ---------------------------------------------------------------- small pieces shared with the overview and the task page
 /** Health as a coloured dot plus the word; the reasons show on hover and on keyboard focus (and in `title`). */
@@ -95,45 +120,11 @@ export function MilestoneSelect({ taskId, projectId, value, canEdit, onChange }:
 
 // ---------------------------------------------------------------- the page
 const onEscape = (fn: () => void) => (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); fn(); } };
+const rowAttrs = (m: Milestone, mode: RowMode) => ({ 'data-testid': 'milestone-row', 'data-milestone-id': m.id,
+  'data-overdue': m.overdue ? 'true' : 'false', 'data-mode': mode });
 
-export function MilestoneRow({ m, projectId, canEdit, go, reload }: { m: Milestone; projectId: string; canEdit: boolean;
-  go: (p: string) => void; reload: () => void }) {
-  const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view');
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const fid = useId();
-  const editBtn = useRef<HTMLButtonElement>(null);
-  const delBtn = useRef<HTMLButtonElement>(null);
-  const back = useRef<'edit' | 'delete' | null>(null);
-  useEffect(() => { // closing a row's form gives the focus back to the button that opened it
-    if (mode !== 'view' || !back.current) return;
-    (back.current === 'edit' ? editBtn : delBtn).current?.focus();
-    back.current = null;
-  }, [mode]);
-  const open = (next: 'edit' | 'delete') => { back.current = next; setErr(null); setMode(next); };
-  const close = () => { setErr(null); setMode('view'); };
-  const save = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const f = new FormData(e.currentTarget);
-    const name = String(f.get('name') ?? '').trim();
-    if (!name) { setErr('請填寫名稱。'); return; }
-    setBusy(true); setErr(null);
-    try {
-      await patch(`/milestones/${m.id}`, { name, target_date: String(f.get('target_date') ?? '') || null });
-      setMode('view'); reload();
-    } catch (ex) { setErr(milestoneErrorText(ex)); }
-    setBusy(false);
-  };
-  const remove = async () => {
-    setBusy(true); setErr(null);
-    try {
-      await api(`/milestones/${m.id}`, { method: 'DELETE' });
-      back.current = null; reload();
-    } catch (ex) { setErr(milestoneErrorText(ex)); }
-    setBusy(false);
-  };
-  const attrs = { 'data-testid': 'milestone-row', 'data-milestone-id': m.id, 'data-overdue': m.overdue ? 'true' : 'false', 'data-mode': mode };
-  const progress = (
+function ProgressCell({ m }: { m: Milestone }) {
+  return (
     <td>
       <span className="ms-progress" data-testid="milestone-progress" data-done={m.done} data-total={m.total}>
         <progress max={Math.max(m.total, 1)} value={m.done} aria-label={progressText(m.done, m.total)} />
@@ -141,46 +132,112 @@ export function MilestoneRow({ m, projectId, canEdit, go, reload }: { m: Milesto
       </span>
     </td>
   );
-  if (mode === 'edit') {
-    return (
-      <tr {...attrs} onKeyDown={onEscape(close)}>
-        <td className="ms-name">
-          <form id={fid} onSubmit={save}>
-            <input className="ms-edit-name" name="name" data-testid="milestone-edit-name" aria-label="里程碑名稱" defaultValue={m.name} maxLength={NAME_MAX}
-              required autoFocus />
-          </form>
-          {err && <p className="pm-inline-error small" role="alert" data-testid="milestone-error">{err}</p>}
-        </td>
-        <td><input form={fid} type="date" name="target_date" data-testid="milestone-edit-date" aria-label="目標日期" defaultValue={m.target_date ?? ''} /></td>
-        {progress}
-        <td className="ms-actions"><div className="pm-actions">
-          <button form={fid} type="submit" data-testid="milestone-edit-save" disabled={busy}>{busy ? '儲存中…' : '儲存'}</button>
-          <button type="button" className="secondary" data-testid="milestone-edit-cancel" onClick={close}>取消</button>
-        </div></td>
-      </tr>
-    );
+}
+
+/** A milestone row being edited. The values belong to the caller, so a refresh of the list redraws the row without touching what
+ *  was typed. While the save is on its way (`busy`) the fields are locked and it cannot be cancelled: the answer closes the form,
+ *  and anything typed after the request left would be lost with it. */
+export function MilestoneEditRow({ m, name, date, busy, err, onName, onDate, onSave, onCancel }: { m: Milestone; name: string; date: string;
+  busy: boolean; err: string | null; onName: (v: string) => void; onDate: (v: string) => void; onSave: () => void; onCancel: () => void }) {
+  const fid = useId();
+  const over = nameOver(name);
+  const problem = over ?? err;
+  return (
+    <tr {...rowAttrs(m, 'edit')} onKeyDown={onEscape(onCancel)}>
+      <td className="ms-name">
+        <form id={fid} onSubmit={(e) => { e.preventDefault(); if (!busy && !over) onSave(); }}>
+          <input className="ms-edit-name" name="name" data-testid="milestone-edit-name" aria-label="里程碑名稱" readOnly={busy} value={name}
+            aria-invalid={over ? true : undefined} required autoFocus onChange={(e) => onName(e.target.value)} />
+        </form>
+        {problem && <p className="pm-inline-error small" role="alert" data-testid="milestone-error">{problem}</p>}
+      </td>
+      <td><input form={fid} type="date" name="target_date" data-testid="milestone-edit-date" aria-label="目標日期" readOnly={busy} value={date}
+        onChange={(e) => onDate(e.target.value)} /></td>
+      <ProgressCell m={m} />
+      <td className="ms-actions"><div className="pm-actions">
+        <button key="save" form={fid} type="submit" data-testid="milestone-edit-save" disabled={busy || !!over}>{busy ? '儲存中…' : '儲存'}</button>
+        <button key="cancel" type="button" className="secondary" data-testid="milestone-edit-cancel" disabled={busy} onClick={onCancel}>取消</button>
+      </div></td>
+    </tr>
+  );
+}
+
+export function MilestoneRow({ m, projectId, canEdit, go, reload }: { m: Milestone; projectId: string; canEdit: boolean;
+  go: (p: string) => void; reload: () => void }) {
+  const [opened, setOpened] = useState<RowMode>('view');
+  // `was`: the values on screen when the form was opened; only what differs from them is sent (milestonePatch).
+  const [form, setForm] = useState<{ was: { name: string; target_date: string | null }; name: string; date: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const editBtn = useRef<HTMLButtonElement>(null);
+  const delBtn = useRef<HTMLButtonElement>(null);
+  const back = useRef<'edit' | 'delete' | null>(null);
+  const mode = rowMode(opened, canEdit);
+  useEffect(() => { // the right to edit went away while a form was open: forget the form, the row is read-only again
+    if (canEdit) return;
+    back.current = null; setOpened('view'); setForm(null); setErr(null);
+  }, [canEdit]);
+  useEffect(() => { // closing a row's form gives the focus back to the button that opened it
+    if (mode !== 'view' || !back.current) return;
+    (back.current === 'edit' ? editBtn : delBtn).current?.focus();
+    back.current = null;
+  }, [mode]);
+  const open = (next: 'edit' | 'delete') => {
+    back.current = next; setErr(null);
+    setForm(next === 'edit' ? { was: { name: m.name, target_date: m.target_date }, name: m.name, date: m.target_date ?? '' } : null);
+    setOpened(next);
+  };
+  const close = () => { if (busy) return; setErr(null); setForm(null); setOpened('view'); };
+  const save = async () => {
+    if (!canEdit || !form || busy) return;
+    const problem = nameProblem(form.name);
+    if (problem) { setErr(problem); return; }
+    const body = milestonePatch(form.was, form.name, form.date);
+    if (Object.keys(body).length === 0) { close(); return; } // nothing changed: nothing to send
+    setBusy(true); setErr(null);
+    try {
+      await patch(`/milestones/${m.id}`, body);
+      setForm(null); setOpened('view'); reload();
+    } catch (ex) { setErr(milestoneErrorText(ex)); }
+    setBusy(false);
+  };
+  const remove = async () => {
+    if (!canEdit || busy) return;
+    setBusy(true); setErr(null);
+    try {
+      await api(`/milestones/${m.id}`, { method: 'DELETE' });
+      back.current = null; reload();
+    } catch (ex) { setErr(milestoneErrorText(ex)); }
+    setBusy(false);
+  };
+  // The edit row is another component, and every button below has its own key, so React never turns the button that was just
+  // clicked into a different one. Without that, 編輯 became 儲存 (type="submit") in the middle of its own click and the browser
+  // submitted the form at once: the row saved itself and closed before anything could be typed.
+  if (mode === 'edit' && form) {
+    return <MilestoneEditRow m={m} name={form.name} date={form.date} busy={busy} err={err} onName={(name) => setForm({ ...form, name })}
+      onDate={(date) => setForm({ ...form, date })} onSave={() => void save()} onCancel={close} />;
   }
   return (
-    <tr {...attrs} onKeyDown={mode === 'delete' ? onEscape(close) : undefined}>
+    <tr {...rowAttrs(m, mode)} onKeyDown={mode === 'delete' ? onEscape(close) : undefined}>
       <td className="ms-name"><Link to={tasksHref(projectId, m.id)} go={go} testid="milestone-tasks-link">{m.name}</Link></td>
       <td data-testid="milestone-date">
         {m.target_date ? <span className="nobr">{m.target_date}</span> : <span className="muted">未設定</span>}
         {m.overdue && <span className="ms-overdue nobr" data-testid="milestone-overdue">{overdueText(m)}</span>}
       </td>
-      {progress}
+      <ProgressCell m={m} />
       <td className="ms-actions">
         {canEdit && mode === 'view' && (
-          <div className="pm-actions">
-            <button type="button" ref={editBtn} className="secondary" data-testid="milestone-edit" aria-label={`編輯里程碑 ${m.name}`} onClick={() => open('edit')}>編輯</button>
-            <button type="button" ref={delBtn} className="secondary" data-testid="milestone-delete" aria-label={`刪除里程碑 ${m.name}`} onClick={() => open('delete')}>刪除</button>
+          <div key="actions" className="pm-actions">
+            <button key="edit" type="button" ref={editBtn} className="secondary" data-testid="milestone-edit" aria-label={`編輯里程碑 ${m.name}`} onClick={() => open('edit')}>編輯</button>
+            <button key="delete" type="button" ref={delBtn} className="secondary" data-testid="milestone-delete" aria-label={`刪除里程碑 ${m.name}`} onClick={() => open('delete')}>刪除</button>
           </div>
         )}
         {canEdit && mode === 'delete' && (
-          <div className="ms-confirm" role="alertdialog" aria-label={`刪除里程碑 ${m.name}`} data-testid="milestone-delete-confirm">
+          <div key="confirm" className="ms-confirm" role="alertdialog" aria-label={`刪除里程碑 ${m.name}`} data-testid="milestone-delete-confirm">
             <p>確定要刪除「{m.name}」嗎？任務不會被刪除，只會變成沒有里程碑。</p>
             <div className="pm-actions">
-              <button type="button" className="danger" data-testid="milestone-delete-yes" disabled={busy} onClick={() => void remove()}>{busy ? '刪除中…' : '刪除里程碑'}</button>
-              <button type="button" className="secondary" data-testid="milestone-delete-no" autoFocus onClick={close}>取消</button>
+              <button key="yes" type="button" className="danger" data-testid="milestone-delete-yes" disabled={busy} onClick={() => void remove()}>{busy ? '刪除中…' : '刪除里程碑'}</button>
+              <button key="no" type="button" className="secondary" data-testid="milestone-delete-no" autoFocus disabled={busy} onClick={close}>取消</button>
             </div>
             {err && <p className="pm-inline-error small" role="alert" data-testid="milestone-error">{err}</p>}
           </div>
@@ -190,20 +247,23 @@ export function MilestoneRow({ m, projectId, canEdit, go, reload }: { m: Milesto
   );
 }
 
-function AddMilestone({ projectId, reload }: { projectId: string; reload: () => void }) {
+/** The fields are locked while the request is on its way: the answer clears the form, and a name typed meanwhile would go with it. */
+export function AddMilestone({ projectId, reload }: { projectId: string; reload: () => void }) {
+  const [name, setName] = useState('');
+  const [date, setDate] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const over = nameOver(name);
+  const problem = over ?? err;
   const add = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const form = e.currentTarget;
-    const f = new FormData(form);
-    const name = String(f.get('name') ?? '').trim();
-    if (!name) { setErr('請填寫名稱。'); return; }
-    const date = String(f.get('target_date') ?? '');
+    if (busy) return;
+    const wrong = nameProblem(name);
+    if (wrong) { setErr(wrong); return; }
     setBusy(true); setErr(null);
     try {
-      await post(`/projects/${projectId}/milestones`, date ? { name, target_date: date } : { name });
-      form.reset(); reload();
+      await post(`/projects/${projectId}/milestones`, date ? { name: name.trim(), target_date: date } : { name: name.trim() });
+      setName(''); setDate(''); reload();
     } catch (ex) { setErr(milestoneErrorText(ex)); }
     setBusy(false);
   };
@@ -211,12 +271,32 @@ function AddMilestone({ projectId, reload }: { projectId: string; reload: () => 
     <div className="card pad ms-add">
       <h3>新增里程碑</h3>
       <form className="inline-form" data-testid="milestone-add" onSubmit={add}>
-        <label>名稱<input name="name" data-testid="milestone-add-name" maxLength={NAME_MAX} required placeholder="例如：v1 上線" /></label>
-        <label>目標日期（可不填）<input type="date" name="target_date" data-testid="milestone-add-date" /></label>
-        <button type="submit" data-testid="milestone-add-submit" disabled={busy}>{busy ? '新增中…' : '新增里程碑'}</button>
+        <label>名稱<input name="name" data-testid="milestone-add-name" readOnly={busy} value={name} aria-invalid={over ? true : undefined} required
+          placeholder="例如：v1 上線" onChange={(e) => setName(e.target.value)} /></label>
+        <label>目標日期（可不填）<input type="date" name="target_date" data-testid="milestone-add-date" readOnly={busy} value={date}
+          onChange={(e) => setDate(e.target.value)} /></label>
+        <button type="submit" data-testid="milestone-add-submit" disabled={busy || !!over}>{busy ? '新增中…' : '新增里程碑'}</button>
       </form>
-      {err && <p className="pm-inline-error" role="alert" data-testid="milestone-add-error">{err}</p>}
+      {problem && <p className="pm-inline-error" role="alert" data-testid="milestone-add-error">{problem}</p>}
     </div>
+  );
+}
+
+/** The note being edited; locked while the save is on its way, for the same reason as a milestone row. */
+export function StatusNoteForm({ text, busy, err, onText, onSave, onCancel }: { text: string; busy: boolean; err: string | null;
+  onText: (v: string) => void; onSave: () => void; onCancel: () => void }) {
+  const count = chars(text);
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); if (!busy && count <= NOTE_MAX) onSave(); }} onKeyDown={onEscape(onCancel)}>
+      <textarea data-testid="status-note-input" aria-label="備註" readOnly={busy} value={text} rows={3} autoFocus onChange={(e) => onText(e.target.value)}
+        placeholder="用一句話說明專案現在的狀況。備註不會改變系統算出來的健康度。" />
+      <div className="pm-actions">
+        <button type="submit" data-testid="status-note-save" disabled={busy || count > NOTE_MAX}>{busy ? '儲存中…' : '儲存備註'}</button>
+        <button type="button" className="secondary" data-testid="status-note-cancel" disabled={busy} onClick={onCancel}>取消</button>
+        <span className={count > NOTE_MAX ? 'count-over small' : 'muted small'} data-testid="status-note-count">{count} / {NOTE_MAX}{count > NOTE_MAX && '，超過上限'}</span>
+      </div>
+      {err && <p className="pm-inline-error" role="alert" data-testid="status-note-error">{err}</p>}
+    </form>
   );
 }
 
@@ -226,15 +306,16 @@ function StatusNote({ projectId, d, reload }: { projectId: string; d: ProjectMil
   const [err, setErr] = useState<string | null>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const wasEditing = useRef(false);
+  const canEdit = d.can_edit_note;
+  const editing = text !== null && canEdit; // an open editor does not outlive the right to use it
+  useEffect(() => { if (!canEdit) { setText(null); setErr(null); } }, [canEdit]);
   useEffect(() => {
-    if (text === null && wasEditing.current) opener.current?.focus();
-    wasEditing.current = text !== null;
-  }, [text]);
-  const close = () => { setErr(null); setText(null); };
-  const count = text === null ? 0 : [...text].length;
-  const save = async (e: FormEvent) => {
-    e.preventDefault();
-    if (text === null || count > NOTE_MAX) return;
+    if (!editing && wasEditing.current) opener.current?.focus();
+    wasEditing.current = editing;
+  }, [editing]);
+  const close = () => { if (busy) return; setErr(null); setText(null); };
+  const save = async () => {
+    if (text === null || !canEdit || busy) return;
     setBusy(true); setErr(null);
     try {
       await put(`/projects/${projectId}/status-note`, { note: text.trim() });
@@ -245,26 +326,15 @@ function StatusNote({ projectId, d, reload }: { projectId: string; d: ProjectMil
   return (
     <div className="status-note" data-testid="status-note">
       <h3>Owner 的備註</h3>
-      {text === null ? (
+      {editing && text !== null ? <StatusNoteForm text={text} busy={busy} err={err} onText={setText} onSave={() => void save()} onCancel={close} /> : (
         <>
           {d.status_note
             ? <p className="status-note-text" data-testid="status-note-text">{d.status_note}</p>
             : <p className="status-note-text muted" data-testid="status-note-text" data-empty="true">尚未填寫備註。</p>}
           {d.status_note && d.status_note_by && <p className="muted small">{d.status_note_by}，{fmt(d.status_note_at)}</p>}
-          {d.can_edit_note && <div className="pm-actions"><button type="button" ref={opener} className="secondary" data-testid="status-note-edit"
+          {canEdit && <div className="pm-actions"><button type="button" ref={opener} className="secondary" data-testid="status-note-edit"
             onClick={() => setText(d.status_note ?? '')}>編輯備註</button></div>}
         </>
-      ) : (
-        <form onSubmit={save} onKeyDown={onEscape(close)}>
-          <textarea data-testid="status-note-input" aria-label="備註" value={text} rows={3} autoFocus onChange={(e) => setText(e.target.value)}
-            placeholder="用一句話說明專案現在的狀況。備註不會改變系統算出來的健康度。" />
-          <div className="pm-actions">
-            <button type="submit" data-testid="status-note-save" disabled={busy || count > NOTE_MAX}>{busy ? '儲存中…' : '儲存備註'}</button>
-            <button type="button" className="secondary" data-testid="status-note-cancel" onClick={close}>取消</button>
-            <span className={count > NOTE_MAX ? 'count-over small' : 'muted small'} data-testid="status-note-count">{count} / {NOTE_MAX}{count > NOTE_MAX && '，超過上限'}</span>
-          </div>
-          {err && <p className="pm-inline-error" role="alert" data-testid="status-note-error">{err}</p>}
-        </form>
       )}
     </div>
   );
