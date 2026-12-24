@@ -1,9 +1,9 @@
 // PM-5: 收件匣 (ADR-0028 §6). "What is waiting for me?" - one list computed by the Engine (GET /me/inbox); nothing is stored
 // here but which items I have read. The type filter lives in the URL (?type=), so reload, back and a pasted link agree.
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { api, post, type ApiError } from './api';
 import { fmt, usePoll } from './common';
-import { useSearch } from './route';
+import { NAV_EVENT, useSearch } from './route';
 import './pm-inbox.css';
 
 export type InboxItemType = 'question' | 'spec_approval' | 'task_approval' | 'merge_approval' | 'release' | 'attention';
@@ -36,33 +36,79 @@ const typeOf = (t: string) => TYPE[t as InboxItemType] ?? OTHER;
 const hrefOf = (it: InboxItem) => (typeof it.link === 'string' && it.link.startsWith('/') && !it.link.startsWith('//') ? it.link
   : it.task_id ? `/tasks/${it.task_id}` : '/inbox');
 
-/** A question is answered in the question area of the task page: once that page has drawn it, bring it into view. */
+/** A question is answered in the question area of the task page: when that page draws it - however long its data takes -
+ *  bring it into view, once. Given up when the user leaves the page or starts to move around it themselves. */
 function revealQuestion() {
   const path = window.location.pathname;
-  let tries = 0;
-  const look = () => {
-    if (window.location.pathname !== path) return;
-    const panel = document.querySelector<HTMLElement>('[data-testid="question-panel"]');
-    if (panel) { panel.scrollIntoView({ block: 'center' }); return; }
-    if (++tries < 50) window.setTimeout(look, 100);
+  const TOOK_OVER = ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const;
+  const watch = new MutationObserver(() => look());
+  const stop = () => {
+    watch.disconnect();
+    window.removeEventListener('popstate', left);
+    window.removeEventListener(NAV_EVENT, left);
+    TOOK_OVER.forEach((t) => window.removeEventListener(t, stop, true));
   };
-  window.setTimeout(look, 0);
+  const left = () => { if (window.location.pathname !== path) stop(); };
+  const look = () => {
+    if (window.location.pathname !== path) { stop(); return; }
+    const panel = document.querySelector<HTMLElement>('[data-testid="question-panel"]');
+    if (!panel) return;
+    stop();
+    panel.scrollIntoView({ block: 'center' });
+  };
+  watch.observe(document.body, { childList: true, subtree: true });
+  window.addEventListener('popstate', left);
+  window.addEventListener(NAV_EVENT, left);
+  TOOK_OVER.forEach((t) => window.addEventListener(t, stop, { capture: true, passive: true }));
+  look();
 }
+
+type Loaded = Inbox & { fetchedFor: Filter };
+type LoadError = ApiError & { fetchedFor?: Filter };
+/** One answer of GET /me/inbox, or its failure, labelled with the filter it was asked for: an answer (or an error) of
+ *  another filter says nothing about this one - the list is cut at 200, so even the whole inbox cannot stand in for a type. */
+const load = (filter: Filter): Promise<Loaded> => api<Inbox>(`/me/inbox${filter ? `?type=${filter}` : ''}`).then(
+  (r) => ({ ...r, fetchedFor: filter }),
+  (e: LoadError) => { e.fetchedFor = filter; throw e; });
+
+type Sent = 'ok' | 'gone' | 'failed';
+/** What I just marked: shown at once. `since` ties it to this occurrence (a reopened item is unread again); `seq` to the
+ *  request that set it, so a failed request takes back only its own mark. */
+type Mark = { unread: boolean; since: string | null; seq: number };
+type Notice = { retry: () => void; href?: string };
 
 export function InboxPage({ go }: { go: (p: string) => void }) {
   const [search, setSearch] = useSearch();
   const raw = search.get('type') ?? '';
   const filter: Filter = FILTERS.some((f) => f.key === raw) ? (raw as Filter) : '';
-  const { data, error, reload } = usePoll(
-    () => api<Inbox>(`/me/inbox${filter ? `?type=${filter}` : ''}`).then((r) => ({ ...r, fetchedFor: filter })), POLL_MS, [filter]);
-  // What I just marked, shown at once and kept until the server says the same (a poll that was already on its way would
-  // otherwise flip the row back for a moment). `since` ties it to this occurrence: a reopened item is unread again.
-  const [marked, setMarked] = useState<Record<string, { unread: boolean; since: string | null }>>({});
-  const [failed, setFailed] = useState(false);
+  const { data, error, reload } = usePoll(() => load(filter), POLL_MS, [filter]);
+  // The unread number of the whole inbox. With a type chosen the list's own number counts that type only, so ask again.
+  const whole = usePoll<Inbox | null>(() => (filter ? api<Inbox>('/me/inbox') : Promise.resolve(null)), POLL_MS, [filter]);
+  const reloadWhole = whole.reload;
+
+  const [marked, setMarked] = useState<Record<string, Mark>>({});
+  const [sending, setSending] = useState(0);            // POST /me/inbox/read not answered yet
+  const [allRead, setAllRead] = useState(false);        // 全部標為已讀 was sent: nothing is unread until the server says otherwise
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const seq = useRef(0);
+  const pageRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
 
+  // only an answer for this filter is shown; until it comes: loading, or - when the request failed - the error with 重試
+  const usable = data && data.fetchedFor === filter ? data : undefined;
+  const failed = !usable && error && (error as LoadError).fetchedFor === filter ? error : undefined;
+  const items = (usable?.items ?? []).filter((it) => !filter || typeOf(it.type).filter === filter)
+    .map((it) => (marked[it.key] && marked[it.key].since === it.since ? { ...it, unread: marked[it.key].unread } : it));
+  const anyUnread = items.some((it) => it.unread);
+  const pending = Object.keys(marked).length > 0;
+  const counted = filter ? whole.data ?? undefined : usable;   // the answer that carries the number of the whole inbox
+  const total = allRead ? 0 : counted?.unread_count;
+
+  // A mark is kept until the server says the same. While a request is on its way an answer may be older than it, so
+  // nothing is dropped then; every request ends with a reload, and that answer decides.
   useEffect(() => {
-    if (!data) return;
+    if (!data || sending > 0) return;
     setMarked((m) => {
       const keep = Object.entries(m).filter(([k, v]) => {
         const it = data.items.find((x) => x.key === k);
@@ -70,48 +116,86 @@ export function InboxPage({ go }: { go: (p: string) => void }) {
       });
       return keep.length === Object.keys(m).length ? m : Object.fromEntries(keep);
     });
-  }, [data]);
-
-  // data of another filter can answer only if it is the whole inbox; otherwise wait for the right answer instead of
-  // flashing "nothing here"
-  const usable = data && (data.fetchedFor === filter || data.fetchedFor === '') ? data : undefined;
-  const items = (usable?.items ?? []).filter((it) => !filter || typeOf(it.type).filter === filter)
-    .map((it) => (marked[it.key] && marked[it.key].since === it.since ? { ...it, unread: marked[it.key].unread } : it));
-  const anyUnread = items.some((it) => it.unread);
-  const pending = Object.keys(marked).length > 0;
+  }, [data, sending]);
+  // a new number for the whole inbox arrived (requests in flight were dropped by the reload): it replaces the assumption
+  useEffect(() => { if (sending === 0) setAllRead(false); }, [counted]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (data && data.fetchedFor === '' && !pending) window.dispatchEvent(new CustomEvent(COUNTED, { detail: data.unread_count }));
-  }, [data, pending]);
+    if (counted && !pending && !allRead && sending === 0) window.dispatchEvent(new CustomEvent(COUNTED, { detail: counted.unread_count }));
+  }, [counted, pending, allRead, sending]);
 
-  const mark = useCallback(async (targets: InboxItem[], read: boolean, all = false) => {
-    if (targets.length === 0 && !all) return;
-    setFailed(false);
-    setMarked((m) => ({ ...m, ...Object.fromEntries(targets.map((it) => [it.key, { unread: !read, since: it.since }])) }));
-    try {
-      await post('/me/inbox/read', all ? { all: true, read: true } : { keys: targets.map((it) => it.key), read });
-    } catch (e) {
-      setMarked((m) => Object.fromEntries(Object.entries(m).filter(([k]) => !targets.some((it) => it.key === k))));
-      if ((e as ApiError).status !== 404) setFailed(true);  // 404: the item was handled meanwhile and is gone; the reload shows that
+  /** Tell the server. Requests go out one after the other, in the order I asked: two quick toggles of one row can then
+   *  not be committed in the wrong order, and the last thing I asked for is what the server ends with. */
+  const mark = useCallback((targets: InboxItem[], read: boolean, all = false): Promise<Sent> => {
+    if (targets.length === 0 && !all) return Promise.resolve('ok');
+    const mine = ++seq.current;
+    setNotice(null);
+    setSending((n) => n + 1);
+    if (all) setAllRead(true);
+    setMarked((m) => ({ ...m, ...Object.fromEntries(targets.map((it) => [it.key, { unread: !read, since: it.since, seq: mine }])) }));
+    const send = async (): Promise<Sent> => {
+      let sent: Sent = 'ok';
+      try {
+        await post('/me/inbox/read', all ? { all: true, read: true } : { keys: targets.map((it) => it.key), read });
+      } catch (e) {
+        // 404: the item was handled meanwhile and is gone; the reload shows that
+        sent = (e as ApiError).status === 404 ? 'gone' : 'failed';
+        setMarked((m) => Object.fromEntries(Object.entries(m).filter(([k, v]) => !(v.seq === mine && targets.some((it) => it.key === k)))));
+        if (all) setAllRead(false);
+        if (sent === 'failed') setNotice({ retry: () => void mark(targets, read, all) });
+      }
+      setSending((n) => n - 1);
+      reload();
+      reloadWhole();
+      window.dispatchEvent(new Event(CHANGED));
+      return sent;
+    };
+    const result = queue.current.then(send);
+    queue.current = result;
+    return result;
+  }, [reload, reloadWhole]);
+
+  const follow = (it: InboxItem) => {
+    go(hrefOf(it));
+    if (it.type === 'question') revealQuestion();
+  };
+  /** Mark it read, then go where it is handled. If the mark cannot be saved I stay here - the message would be gone with
+   *  the page - and offer to try again or to go without marking. */
+  const openItem = async (it: InboxItem) => {
+    if (it.unread && (await mark([it], true)) === 'failed') {
+      setNotice({ retry: () => void openItem(it), href: hrefOf(it) });
+      return;
     }
-    reload();
-    window.dispatchEvent(new Event(CHANGED));
-  }, [reload]);
-
+    follow(it);
+  };
   const open = (e: MouseEvent, it: InboxItem) => {
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) {  // new tab or window: the browser follows the href
       if (it.unread) void mark([it], true);
       return;
     }
     e.preventDefault();
-    void (async () => {
-      if (it.unread) await mark([it], true);
-      go(hrefOf(it));
-      if (it.type === 'question') revealQuestion();
-    })();
+    void openItem(it);
   };
-  // 全部標為已讀: with a type chosen it means the rows on screen; without, everything (also beyond the 200 listed)
-  const markAll = () => void mark(items.filter((it) => it.unread), true, !filter);
+  // 全部標為已讀 is always the whole inbox (PM5-R11, contract §3.2), whatever type is shown and beyond the 200 listed
+  const markAll = () => void mark(items.filter((it) => it.unread), true, true);
+  const canMarkAll = !!usable && !allRead && (anyUnread || (total ?? 0) > 0);
+
+  // When a refresh takes away the row that has the focus (someone handled the item), the focus would fall to the page and
+  // the keys would start from the top again. Remember where the focus is before the rows change and move it to the row
+  // that took the place - the one before it if it was the last; with no row left, to the chosen type.
+  const focused = useRef<{ key: string; index: number } | null>(null);
+  const active = listRef.current ? document.activeElement?.closest('[data-testid="inbox-row"]') ?? null : null;
+  focused.current = active && listRef.current?.contains(active)
+    ? { key: active.getAttribute('data-key') ?? '', index: Array.from(listRef.current.children).indexOf(active) } : null;
+  const keyList = items.map((it) => it.key).join('\n');
+  useLayoutEffect(() => {
+    const was = focused.current;
+    if (!was || keyList.split('\n').includes(was.key)) return;
+    const links = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-testid="inbox-open"]') ?? []);
+    const next = links[Math.min(was.index, links.length - 1)]
+      ?? pageRef.current?.querySelector<HTMLElement>('.inbox-chip[aria-pressed="true"]');
+    next?.focus();
+  }, [keyList]);
 
   // J/K and ↑/↓ move, U toggles read; Enter is the link's own. The handler reads the newest rows through a ref.
   const keys = useRef({ items, mark });
@@ -144,7 +228,7 @@ export function InboxPage({ go }: { go: (p: string) => void }) {
   }, []);
 
   return (
-    <section data-testid="inbox-page" className="inbox">
+    <section data-testid="inbox-page" className="inbox" ref={pageRef}>
       <h2>收件匣</h2>
       <p className="muted small">等你處理的事：提問、核准、放行，以及需要處理的狀況。處理完的項目會自己消失。</p>
       <div className="inbox-bar">
@@ -154,14 +238,23 @@ export function InboxPage({ go }: { go: (p: string) => void }) {
               data-testid={`inbox-filter-${f.id}`} onClick={() => setSearch({ type: f.key || null })}>{f.label}</button>
           ))}
         </div>
-        <button type="button" className="secondary" data-testid="inbox-mark-all" onClick={markAll}
-          disabled={!usable || (!anyUnread && (!!filter || usable.unread_count === 0 || pending))}>全部標為已讀</button>
+        <button type="button" className="secondary" data-testid="inbox-mark-all" onClick={markAll} disabled={!canMarkAll}
+          title={filter ? '整個收件匣，不只這個類型' : undefined}>全部標為已讀</button>
       </div>
-      {failed && <div className="banner error" role="alert" data-testid="inbox-mark-error">無法更新已讀狀態，請再試一次。</div>}
+      {notice && (
+        <div className="banner error inbox-notice" role="alert" data-testid="inbox-mark-error">
+          <span>無法更新已讀狀態。</span>
+          <button type="button" className="secondary" data-testid="inbox-mark-retry" onClick={notice.retry}>再試一次</button>
+          {notice.href !== undefined && (
+            <a href={notice.href} data-testid="inbox-open-anyway"
+              onClick={(e) => { e.preventDefault(); go(notice.href as string); }}>不標記，直接前往</a>
+          )}
+        </div>
+      )}
       {!usable ? (
-        error && !data ? (
+        failed ? (
           <div className="card pad inbox-state" role="alert" data-testid="inbox-error">
-            <p>{error.status === 0 ? 'Engine 目前無法連線，收件匣載入不了。' : `收件匣載入失敗（${error.code}）。`}</p>
+            <p>{failed.status === 0 ? 'Engine 目前無法連線，收件匣載入不了。' : `收件匣載入失敗（${failed.code}）。`}</p>
             <button type="button" data-testid="inbox-retry" onClick={reload}>重試</button>
           </div>
         ) : <p className="muted inbox-state" data-testid="inbox-loading" aria-busy="true">載入中…</p>

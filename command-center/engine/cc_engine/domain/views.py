@@ -95,6 +95,23 @@ def _one(conn: Conn, user: dict[str, Any], view_id: str, lock: bool = False) -> 
                         {"uid": user["id"], "id": view_id}).fetchone()
 
 
+def _role_held(conn: Conn, user: dict[str, Any], project_id: Any) -> str | None:
+    """My role in the project as it is committed now, kept until this transaction ends: the grant row is share-locked, so
+    a revoke or a role change either was committed before (and is seen here) or waits for this write. Call it after the
+    wait for the list's or the view's lock - a role read before that wait may have been taken away during it."""
+    g = conn.execute("select role from engine.project_grants where user_id = %s and project_id = %s for share",
+                     [user["id"], project_id]).fetchone()
+    return None if g is None else str(g["role"])
+
+
+def _locked_for_write(conn: Conn, user: dict[str, Any], view_id: str) -> dict[str, Any]:
+    """The view, row-locked, after checking that I may change it now (the grant of a shared view is read after the lock)."""
+    v = _one(conn, user, view_id, lock=True)
+    role = _role_held(conn, user, v["project_id"]) if v is not None and v["project_id"] is not None else None
+    check_write(v, user["id"], role)
+    return must(v)
+
+
 def create(conn: Conn, user: dict[str, Any], name: str, query: str, project_id: str | None) -> dict[str, Any]:
     if project_id is not None:
         access.require(conn, user, project_id, "owner")  # no grant: 404, like a project that does not exist; not owner: 403
@@ -103,6 +120,12 @@ def create(conn: Conn, user: dict[str, Any], name: str, query: str, project_id: 
     scope = f"saved_views:project:{project_id}" if project_id is not None else f"saved_views:user:{user['id']}"
     conn.execute("select pg_advisory_xact_lock(hashtextextended(%s, 0))", [scope])
     if project_id is not None:
+        # again, now that the wait is over (the check above only spares someone without the role the wait): same answers
+        role = _role_held(conn, user, project_id)
+        if role is None:
+            raise not_found("project")
+        if role != "owner":
+            raise ApiError(403, "forbidden", "owner role required")
         n = must(conn.execute("select count(*) as n from engine.saved_views where project_id = %s", [project_id]).fetchone())["n"]
         if n >= MAX_SHARED:
             raise conflict("view_limit", f"這個專案已經有 {MAX_SHARED} 個共用的檢視（上限），請先刪除不用的。", limit=MAX_SHARED)
@@ -118,9 +141,7 @@ def create(conn: Conn, user: dict[str, Any], name: str, query: str, project_id: 
 
 
 def update(conn: Conn, user: dict[str, Any], view_id: str, name: str | None, query: str | None) -> dict[str, Any]:
-    v = _one(conn, user, view_id, lock=True)
-    check_write(v, user["id"], v["role"] if v else None)
-    v = must(v)
+    v = _locked_for_write(conn, user, view_id)
     if name is None and query is None:
         raise _bad("沒有要修改的內容（name 或 query）。")
     new_name = v["name"] if name is None else clean_name(name)
@@ -131,6 +152,5 @@ def update(conn: Conn, user: dict[str, Any], view_id: str, name: str | None, que
 
 
 def delete(conn: Conn, user: dict[str, Any], view_id: str) -> None:
-    v = _one(conn, user, view_id, lock=True)
-    check_write(v, user["id"], v["role"] if v else None)
-    conn.execute("delete from engine.saved_views where id = %s", [must(v)["id"]])
+    v = _locked_for_write(conn, user, view_id)
+    conn.execute("delete from engine.saved_views where id = %s", [v["id"]])

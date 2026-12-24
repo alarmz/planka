@@ -115,3 +115,121 @@ def test_view_json_has_the_contract_fields_and_can_edit():
 def test_limits_are_the_work_order_numbers():
     assert (views.MAX_MINE, views.MAX_SHARED, views.NAME_MAX, views.QUERY_MAX) == (50, 20, 60, 2000)
     assert set(views.QUERY_KEYS) == {"project_id", "state", "priority", "agent_id", "milestone_id", "q", "sort", "group", "layout", "collapsed"}
+
+
+# ---------------------------------------------------------------- PM4-R5 (FIX-W7 #1): the grant is checked again after the wait
+VIEW = "44444444-4444-4444-4444-444444444444"
+USER = {"id": ME, "username": "me"}
+
+
+class _Rows:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return self.rows
+
+
+class RacingDb:
+    """Stands in for the connection and answers the statements of views.py the way Postgres does when an administrator
+    changes my grant while my request waits for a lock: every read before the wait sees `before`, every statement that
+    starts after it sees `after`. The row lock of a view is itself a wait, and the grant joined to that statement was read
+    before it. The real two-connection race is in tests/integration_pm/test_views.py."""
+
+    def __init__(self, before, after, shared=True, count=0):
+        self.before, self.after, self.shared, self.count = before, after, shared, count
+        self.waited = False
+        self.sql: list[str] = []
+
+    def _view(self, role):
+        from datetime import UTC, datetime
+
+        return {"id": VIEW, "name": "共用", "query": "state=RUNNING", "owner_user_id": OTHER if self.shared else ME,
+                "project_id": PROJECT if self.shared else None, "project_name": "真實 AI 試跑" if self.shared else None,
+                "role": role if self.shared else None, "updated_at": datetime(2026, 12, 24, 1, 2, 3, tzinfo=UTC)}
+
+    def execute(self, sql, params=None):
+        s = " ".join(sql.lower().split())
+        self.sql.append(s)
+        now = self.after if self.waited else self.before
+        if "pg_advisory_xact_lock" in s:
+            self.waited = True
+            return _Rows([])
+        if s.startswith("select v.*"):
+            if "for update of v" in s:
+                self.waited = True
+                return _Rows([self._view(self.before)])
+            return _Rows([self._view(now)])
+        if s.startswith("select role from engine.project_grants"):
+            return _Rows([{"role": now}] if now else [])
+        if s.startswith("select count(*)"):
+            return _Rows([{"n": self.count}])
+        if s.startswith("insert into engine.saved_views"):
+            return _Rows([{"id": VIEW}])
+        if s.startswith(("update engine.saved_views", "delete from engine.saved_views")):
+            return _Rows([])
+        raise AssertionError(f"statement the stand-in does not know: {s}")
+
+    def writes(self):
+        return [s for s in self.sql if s.startswith(("insert", "update", "delete"))]
+
+    def after_wait(self):
+        at = next(i for i, s in enumerate(self.sql) if "pg_advisory_xact_lock" in s or "for update of v" in s)
+        return self.sql[at + 1:]
+
+
+def refusal(fn, *args):
+    with pytest.raises(ApiError) as e:
+        fn(*args)
+    return (e.value.status, e.value.code)
+
+
+@pytest.mark.parametrize(("after", "expected"), [(None, (404, "not_found")), ("operator", (403, "forbidden")), ("viewer", (403, "forbidden"))])
+def test_pm4_r5_create_shared_checks_the_grant_again_after_waiting_for_the_list_lock(after, expected):
+    db = RacingDb(before="owner", after=after)
+    assert refusal(views.create, db, USER, "共用", "state=RUNNING", PROJECT) == expected
+    assert db.waited, "precondition: the request did wait for the lock of the project's list"
+    assert db.writes() == []
+
+
+def test_pm4_r5_create_shared_after_revocation_is_404_even_when_the_list_is_full():
+    """Otherwise the 409 would tell someone without a grant that the project exists and has 20 shared views."""
+    db = RacingDb(before="owner", after=None, count=views.MAX_SHARED)
+    assert refusal(views.create, db, USER, "共用", "state=RUNNING", PROJECT) == (404, "not_found")
+    assert db.writes() == []
+
+
+@pytest.mark.parametrize(("after", "expected"), [(None, (404, "not_found")), ("operator", (403, "forbidden")), ("viewer", (403, "forbidden"))])
+def test_pm4_r5_update_and_delete_shared_check_the_grant_again_after_waiting_for_the_view_lock(after, expected):
+    db = RacingDb(before="owner", after=after)
+    assert refusal(views.update, db, USER, VIEW, "被改了", None) == expected
+    assert db.writes() == []
+    db = RacingDb(before="owner", after=after)
+    assert refusal(views.delete, db, USER, VIEW) == expected
+    assert db.writes() == []
+
+
+def test_pm4_r5_the_check_after_the_wait_keeps_the_grant_locked_until_the_write_is_committed():
+    """FOR SHARE on the grant row: a revoke or a role change that comes later waits for this transaction."""
+    for run in (lambda db: views.create(db, USER, "共用", "state=RUNNING", PROJECT),
+                lambda db: views.update(db, USER, VIEW, "改名", None), lambda db: views.delete(db, USER, VIEW)):
+        db = RacingDb(before="owner", after="owner")
+        run(db)
+        locked = [i for i, s in enumerate(db.after_wait()) if "engine.project_grants" in s and s.endswith("for share")]
+        wrote = [i for i, s in enumerate(db.after_wait()) if s.startswith(("insert", "update", "delete"))]
+        assert len(wrote) == 1 and locked and locked[0] < wrote[0], db.sql
+
+
+def test_pm4_r5_an_owner_who_stays_owner_and_a_view_of_mine_still_write():
+    db = RacingDb(before="owner", after="owner")
+    assert views.create(db, USER, "共用", "state=RUNNING", PROJECT)["can_edit"] is True
+    db = RacingDb(before=None, after=None, shared=False)
+    assert views.update(db, USER, VIEW, "改名", None)["id"] == VIEW
+    assert len(db.writes()) == 1
+    assert not any("for share" in s for s in db.sql), "a view of mine depends on no grant"
+    db = RacingDb(before=None, after=None, shared=False)
+    views.delete(db, USER, VIEW)
+    assert len(db.writes()) == 1

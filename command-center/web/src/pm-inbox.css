@@ -10,6 +10,9 @@
 .inbox-chip:focus-visible, .inbox-bar button:focus-visible, .inbox-state button:focus-visible, .inbox-toggle:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 2px; }
 
+.inbox-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.inbox-notice button:focus-visible, .inbox-notice a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
 .inbox-state { margin: 0; }
 .inbox-state p { margin: 0 0 10px; } .inbox-state p:last-child { margin-bottom: 0; }
 
