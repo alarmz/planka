@@ -29,3 +29,11 @@ def test_attempt_exposes_snapshot(revision):  # PM9-R5
     row = dict.fromkeys("id task_id stage_kind seq agent_id lease_epoch state exit_code failure_class started_at finished_at".split())
     row["guidance_revision"] = revision
     assert attempt_json(row)["guidance_revision"] == revision
+
+
+@pytest.mark.parametrize("content,expected", [("", None), (" \t\n　", None), ("  keep  ", 2)])
+def test_snapshot_after_edit(content, expected):  # PM9-R4, PM9-R5, m1/m3
+    from cc_engine.domain.guidance import snapshot_revision
+
+    assert snapshot_revision({"revision": 2, "content": content}) == expected
+    assert snapshot_revision(None) is None
