@@ -77,3 +77,48 @@ def test_invalid_fields(body):
     with pytest.raises(ApiError) as error:
         save(None, "project", body, "milestone")
     assert error.value.status == 400
+
+
+def test_dashboard_skips_empty_milestones():
+    # PM7-R1 PM7-R3 FIX-W4 m2
+    from cc_engine.domain.milestones import dashboard_fields
+
+    empty = dict(name="empty", target_date="2026-01-01", done=0, total=0)
+    summary = dict(health="on_track", health_reasons=[], status_note=None, items=[empty])
+    assert dashboard_fields(summary)["next_milestone"] is None
+    upcoming = dict(name="next", target_date="2026-02-01", done=1, total=2)
+    summary["items"].append(upcoming)
+    assert dashboard_fields(summary)["next_milestone"] == upcoming
+
+
+def test_blank_note_response():
+    # PM7-R5 FIX-W4 m3
+    from unittest.mock import Mock
+
+    from cc_engine.domain.milestones import set_note
+
+    conn = Mock()
+    conn.execute.return_value.fetchone.return_value = {"status_note_at": None}
+    assert set_note(conn, "p", {"id": "u", "username": "owner"}, " \t ") == {
+        "status_note": None, "status_note_by": None, "status_note_at": None,
+    }
+
+
+@pytest.mark.parametrize(("hour", "expected"), [(15, "at_risk"), (16, "off_track")])
+def test_taipei_midnight(hour, expected):
+    # PM7-R1 FIX-W4 待確認 1
+    from datetime import UTC, datetime
+    from unittest.mock import Mock
+
+    from cc_engine.domain.milestones import summaries
+
+    instant = datetime(2026, 12, 31, hour, tzinfo=UTC)
+    project = dict(id="p", active=1, today=instant.date(), observed_at=instant,
+                   status_note=None, status_note_by=None, status_note_at=None)
+    milestone = dict(id="m", project_id="p", name="v1", target_date=date(2026, 12, 31),
+                     today=instant.date(), done=0, total=1)
+    conn = Mock()
+    conn.execute.return_value.fetchall.side_effect = [[project], [milestone]]
+    result = summaries(conn, ["p"])["p"]
+    assert result["health"] == expected
+    assert result["items"][0]["overdue_days"] == int(hour == 16)

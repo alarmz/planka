@@ -1,6 +1,7 @@
 """PM-7 planning labels and project health (ADR-0028 §8)."""
 from datetime import date
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from psycopg.errors import UniqueViolation
 
@@ -9,6 +10,7 @@ from cc_engine.domain import service
 from cc_engine.domain.errors import ApiError, conflict, not_found
 
 Row = dict[str, Any]
+PROJECT_TZ = ZoneInfo("Asia/Taipei")
 DUE_DAYS = 3
 MIN_PROGRESS = 80
 
@@ -48,9 +50,11 @@ def summaries(conn: Conn, projects: list[str]) -> dict[str, Row]:
         return {}
     rows = conn.execute("""
         with transitions as (
-            select o.aggregate_id, max(o.created_at) changed
+            select o.aggregate_id, coalesce(max(o.created_at) filter (where o.type='task.transitioned'),
+                                            max(o.created_at) filter (where t.state='HOLD' and o.type='task.created')) changed
             from engine.outbox o join engine.tasks t on t.id=o.aggregate_id
-            where t.project_id=any(%(ids)s::uuid[]) and t.state in ('HOLD','BLOCKED') and o.type='task.transitioned'
+            where t.project_id=any(%(ids)s::uuid[]) and t.state in ('HOLD','BLOCKED')
+              and o.type in ('task.transitioned','task.created')
             group by o.aggregate_id
         ), stats as (
             select t.project_id,
@@ -63,32 +67,37 @@ def summaries(conn: Conn, projects: list[str]) -> dict[str, Row]:
             left join transitions x on x.aggregate_id=t.id
             where t.project_id=any(%(ids)s::uuid[]) group by t.project_id
         )
-        select p.id, p.status_note, u.username status_note_by, p.status_note_at, current_date today,
+        select p.id, p.status_note, u.username status_note_by, p.status_note_at, now() observed_at,
                s.active, s.failed, s.attention, s.blocked, s.held,
-               (select count(*) from engine.approvals a where a.project_id=p.id and a.task_id is not null
+               (select count(*) from engine.approvals a join engine.tasks t on t.id=a.task_id
+                  where a.project_id=p.id and t.project_id=p.id
+                  and ((a.id=t.approval_id and t.state='WAIT_APPROVAL') or a.id=t.merge_approval_id)
                   and a.decision='pending' and a.created_at < now()-interval '48 hours') approvals,
                (select count(*) from engine.task_questions q join engine.tasks t on t.id=q.task_id
                   where t.project_id=p.id and q.state='open' and q.asked_at < now()-interval '24 hours') questions
         from engine.projects p left join stats s on s.project_id=p.id left join engine.users u on u.id=p.status_note_by
         where p.id=any(%(ids)s::uuid[])""", {"ids": projects}).fetchall()
+    if not rows:
+        return {}
+    today = rows[0]["observed_at"].astimezone(PROJECT_TZ).date()
     results: dict[str, Row] = {str(r["id"]): {"items": []} for r in rows}
     for m in conn.execute("""
-        select m.*, current_date today, count(a.id) total, count(a.id) filter (where t.state='DONE') done
+        select m.*, count(a.id) total, count(a.id) filter (where t.state='DONE') done
         from engine.milestones m left join engine.tasks t on t.milestone_id=m.id and t.project_id=m.project_id
           and t.state<>'CANCELED' and not exists (select 1 from engine.tasks c where c.parent_task_id=t.id)
         left join engine.approvals a on a.id=t.approval_id and a.decision='approve'
         where m.project_id=any(%s::uuid[]) group by m.id order by m.target_date nulls last, m.created_at, m.id
         """, [projects]).fetchall():
-        results[str(m["project_id"])]["items"].append(item(m, m["today"]))
+        results[str(m["project_id"])]["items"].append(item(m, today))
     for row in rows:
         result = results[str(row["id"])]
-        result.update(health(row, result["items"]), status_note=row["status_note"],
+        result.update(health({**row, "today": today}, result["items"]), status_note=row["status_note"],
                       status_note_by=row["status_note_by"], status_note_at=service.iso(row["status_note_at"]))
     return results
 
 
 def dashboard_fields(summary: Row) -> Row:
-    upcoming = next((m for m in summary["items"] if not m["total"] or m["done"] < m["total"]), None)
+    upcoming = next((m for m in summary["items"] if m["done"] < m["total"]), None)
     return {"health": summary["health"], "health_reasons": summary["health_reasons"], "status_note": summary["status_note"],
             "next_milestone": {k: upcoming[k] for k in ("name", "target_date", "done", "total")} if upcoming else None}
 
@@ -142,6 +151,11 @@ def assign(conn: Conn, task: Row, mid: str | None) -> Row:
 def set_note(conn: Conn, pid: str, user: Row, note: str) -> Row:
     if len(note) > 500 or "\x00" in note:
         raise ApiError(400, "validation_failed", "invalid note")
+    note = note.strip()
+    if not note:
+        conn.execute("""update engine.projects set status_note=null, status_note_by=null, status_note_at=null
+                        where id=%s""", [pid])
+        return {"status_note": None, "status_note_by": None, "status_note_at": None}
     row = must(conn.execute("""update engine.projects set status_note=%s,status_note_by=%s,status_note_at=now()
                                where id=%s returning status_note_at""", [note, user["id"], pid]).fetchone())
     return {"status_note": note, "status_note_by": user["username"], "status_note_at": service.iso(row["status_note_at"])}
