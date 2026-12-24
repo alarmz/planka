@@ -52,14 +52,22 @@ test('PM9-001 | owner 儲存指引並查看修改紀錄', {
   await expect(page.getByTestId('guidance-history-row')).toHaveCount(2);
   await expect(page.getByTestId('guidance-history-row').first(), 'newest first').toHaveAttribute('data-revision', '2');
 
-  // 點第 1 版看得到舊內容；Esc 關閉
+  // 用鍵盤開第 1 版看得到舊內容；直接按 Esc 關閉，焦點回到原來的按鈕 (FIX-W8#6: no manual focus on 關閉 first)
   const old = page.locator('[data-testid="guidance-history-row"][data-revision="1"]');
-  await old.getByTestId('guidance-history-open').click();
+  const opener = old.getByTestId('guidance-history-open');
+  await opener.focus();
+  await page.keyboard.press('Enter');
   await expect(page.getByTestId('guidance-old')).toHaveAttribute('data-revision', '1');
+  await expect(page.getByTestId('guidance-old'), 'the opened revision takes the focus').toBeFocused();
   await expect(page.getByTestId('guidance-old-content')).toHaveText(FIRST);
   await expect(input, 'viewing an old revision does not change the editor').toHaveValue(SECOND);
   await checkpoint(page, info, '02-history');
-  await page.getByTestId('guidance-old-close').focus();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('guidance-old')).toHaveCount(0);
+  await expect(opener, 'focus returns to the button that opened it').toBeFocused();
+  // 滑鼠開啟後焦點留在面板，Esc 一樣有效
+  await opener.click();
+  await expect(page.getByTestId('guidance-old-content')).toHaveText(FIRST);
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('guidance-old')).toHaveCount(0);
 
