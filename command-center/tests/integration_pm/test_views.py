@@ -253,7 +253,8 @@ def test_pm4_r10_the_51st_view_of_mine_is_409_with_an_explanation(world):
     assert create(who["owner"], "owner 的第一個", "state=RUNNING").status == 201
     assert create(who["owner"], "共用不算在我的 50 個", "state=RUNNING", project_id).status == 201
     # freeing one place makes room again
-    assert delete(who["operator"], listed(who["operator"])[0]["id"]).status == 204
+    mine = [v for v in listed(who["operator"]) if v["project_id"] is None]  # the list also holds shared views of the operator's projects
+    assert delete(who["operator"], mine[0]["id"]).status == 204
     assert create(who["operator"], "補上", "state=RUNNING").status == 201
 
 
