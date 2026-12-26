@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, ApiError, post, put, type Dashboard } from "./api";
 import { Banner, canWrite, Crumb, Denied, fmt, usePoll } from "./common";
 import "./p2-notion.css";
@@ -20,8 +20,13 @@ const messages: Record<string, string> = {
   offline: '無法連線至伺服器，請檢查網路。',
 };
 
-export function notionError(error: ApiError) {
-  if (error.code === "secret_detected") return `這份文件不能歸檔。疑似含有秘密（規則 ${error.details?.rule}，第 ${error.details?.line} 行）。`;
+type ErrorContext = Kind | 'credential' | 'settings';
+export function notionError(error: ApiError, context?: ErrorContext) {
+  if (error.status === 401) return '登入已逾時，請重新登入。';
+  if (error.status === 404 && context === 'task') return '只有已完成的任務可歸檔。';
+  if (error.status === 404 && context === 'run') return '請確認執行 ID 已連結至本專案。';
+  if (error.code === 'validation_failed' && context !== 'credential') return '請檢查 Notion 設定或文件資料。';
+  if (error.code === "secret_detected") return (context === 'settings' ? '不能儲存目的地設定。' : '這份文件不能歸檔。') + `疑似含有秘密（規則 ${error.details?.rule}，第 ${error.details?.line} 行）。`;
   if (error.code === "database_schema") return "請修正資料庫欄位與型別：" + Object.entries(error.details?.required ?? {}).map(([k,v]) => k + "（" + v + "）").join("、");
   if (error.code === 'forbidden') return error.message === 'Password verification failed'
     ? '目前的登入密碼錯誤或嘗試次數過多。' : '需要具備權限的本機帳號。';
@@ -55,14 +60,15 @@ export function archiveFailure(reason = '') {
   if (reason === 'delivery disabled') return '已停用歸檔或變更目的地。';
   if (reason === 'credential changed') return messages.credential_changed;
   if (reason === 'Notion request failed (429)') return '請求過於頻繁，請稍後重試。';
+  if (reason === "Notion request failed (-1)" || reason === "Notion request failed (0)") return messages.notion_unavailable;
   const status = /^Notion request failed \((-?\d+)\)$/.exec(reason);
   return status ? 'Notion 請求失敗（代碼 ' + status[1] + '）。' : messages.notion_unavailable;
 }
 
-function Problem({ error }: { error: ApiError }) {
-  if (error.status === 404 || (error.status === 403 && error.code !== 'tls_required' &&
+export function Problem({ error, context }: { error: ApiError; context?: ErrorContext }) {
+  if ((error.status === 404 && context !== 'task' && context !== 'run') || (error.status === 403 && error.code !== 'tls_required' &&
     !['Password verification failed', '這個動作需要本機帳號'].includes(error.message))) return <Denied error={error} />;
-  return <Banner text={notionError(error)} />;
+  return <Banner text={notionError(error, context)} />;
 }
 
 const integration = '/integrations/notion';
@@ -73,13 +79,21 @@ type Credential = {
 const statusText = { configured: '已設定', invalid: '無效', unset: '未設定' };
 const sources = { database: '畫面輸入', file: '伺服器檔案', none: '無' };
 
+export function canSendSecret(protocol: string, hostname: string) {
+  return protocol === 'https:' || (protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(hostname));
+}
+
 export function IntegrationsPage(_: { go: (p: string) => void }) {
   const query = usePoll(() => Promise.all([api<Credential>(integration), api<{ auth_source: string }>('/me')]), 0, []);
   return <><h2>整合設定</h2>{query.error ? <Problem error={query.error} /> : query.data
-    ? <CredentialPanel initial={query.data[0]} local={query.data[1].auth_source === 'local'} /> : '載入中…'}</>;
+    ? <CredentialPanel secure={canSendSecret(window.location.protocol, window.location.hostname)} initial={query.data[0]} local={query.data[1].auth_source === 'local'} /> : '載入中…'}</>;
 }
 
-export function CredentialPanel({ initial, local = true }: { initial: Credential; local?: boolean }) {
+export function canTestCredential(source: Credential['source'], removing: boolean) {
+  return source === 'file' || (source === 'database' && !removing);
+}
+
+export function CredentialPanel({ initial, secure, local = true }: { initial: Credential; secure: boolean; local?: boolean }) {
   const [current, setCurrent] = useState(initial);
   const [remove, setRemove] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -97,7 +111,10 @@ export function CredentialPanel({ initial, local = true }: { initial: Credential
         : remove ? '已移除金鑰。' : '已儲存金鑰，請測試連線。');
     } catch (e) {
       setError(e as ApiError);
-      if ((e as ApiError).code === 'file_credential') setCurrent(await api<Credential>(integration).catch(() => current));
+      if ((e as ApiError).code === 'file_credential') {
+        setRemove(false);
+        setCurrent(await api<Credential>(integration).catch(() => current));
+      }
     } finally { setBusy(false); }
   }
   return <section className="card notion">
@@ -109,6 +126,7 @@ export function CredentialPanel({ initial, local = true }: { initial: Credential
     </div>
     {current.source === 'file' ? <p>{messages.file_credential}</p> :
       !local ? <p>只有本機帳號的管理員可以設定或移除金鑰。</p> :
+      !secure ? <p>這個網址不是 HTTPS，不能在這裡輸入金鑰。</p> :
       <form key={String(remove)} onSubmit={event => {
         event.preventDefault();
         const form = event.currentTarget;
@@ -127,10 +145,10 @@ export function CredentialPanel({ initial, local = true }: { initial: Credential
             onClick={() => { setRemove(!remove); setError(undefined); setResult(''); }}>{remove ? '取消' : '移除金鑰'}</button>}
         </div>
       </form>}
-    {current.source !== 'none' && !remove && <button data-testid="notion-test" disabled={busy}
+    {canTestCredential(current.source, remove) && <button data-testid="notion-test" disabled={busy}
       onClick={() => void submit(api<Credential>(integration + '/test', { method: 'POST' }), true)}>測試連線</button>}
     <span role="status" data-testid="notion-result">{busy ? '處理中…' : result}</span>
-    {error && <Problem error={error} />}
+    {error && <Problem error={error} context="credential" />}
   </section>;
 }
 
@@ -172,7 +190,7 @@ function ProjectPanel({ projectId }: { projectId: string }) {
         }} /> :
         <div data-testid="notion-readonly">唯讀 · 目的地：{settings.kind ? destinationType[settings.kind] + ' ' + settings.destination : '尚未設定'}
           <p>自動歸檔：{settings.auto.map(k => events[k]).join('、') || '無'}</p></div>}
-      {error && <Problem error={error} />}
+      {error && <Problem error={error} context="settings" />}
       {saved && <span role="status" data-testid="notion-saved">已儲存設定</span>}
     </section>
     {settings.enabled && <Documents key={settings.version} path={path} settings={settings} role={role} admin={admin} refresh={query.reload} />}
@@ -205,7 +223,7 @@ function Editor({ path, settings, changed, finish }: {
     <fieldset disabled={busy}>
       <label><input type="checkbox" data-testid="notion-enabled" checked={draft.enabled} onChange={e => edit({ enabled: e.target.checked })} />啟用 Notion</label>
       {settings.destination && <p className="muted">目前目的地：{settings.destination}。變更目的地後需重新確認歸檔。</p>}
-      {choices.error ? <Problem error={choices.error} /> : !choices.data ? <p>正在載入目的地…</p> :
+      {choices.error ? <Problem error={choices.error} context="settings" /> : !choices.data ? <p>正在載入目的地…</p> :
         items.length === 0 ? <p>請先在 Notion 將頁面或資料庫分享給整合。{choices.data.hint}</p> :
         <label>目的地<select data-testid="notion-destination" disabled={!draft.enabled} value={selected?.id ?? ''} onChange={e => {
           const item = items.find(d => d.id === e.target.value);
@@ -268,11 +286,50 @@ export function ArchiveButton(props: ButtonProps) {
   return <ProjectArchive key={props.projectId + '/' + props.kind + '/' + props.docId} {...props} />;
 }
 
+const reads = new Map<string, Promise<Settings>>();
+export function sharedSettings(path: string, load: () => Promise<Settings>) {
+  const pending = reads.get(path);
+  if (pending) return pending;
+  const request = load().finally(() => reads.delete(path));
+  reads.set(path, request);
+  return request;
+}
+
+// Keep version rows on the same tick even when they mount at different times.
+const groups = new Map<string, { listeners: Set<() => void>; timer: number }>();
 function ProjectArchive({ projectId, ...doc }: ButtonProps) {
   const path = '/projects/' + projectId + '/notion';
-  const query = usePoll(() => api<Settings>(path), 30000, []);
-  if (query.error) return <Problem error={query.error} />;
-  return query.data?.enabled ? <DocumentStatus key={query.data.version} path={path} refresh={query.reload} settings={query.data} {...doc} /> : null;
+  const query = usePoll(() => sharedSettings(path, () => api<Settings>(path)), 0, []);
+  const denied = !!query.error && [401, 403, 404].includes(query.error.status);
+  useEffect(() => {
+    if (denied) return;
+    let group = groups.get(path);
+    if (!group) {
+      const listeners = new Set<() => void>();
+      group = { listeners, timer: window.setInterval(() => listeners.forEach(reload => reload()), 30000) };
+      groups.set(path, group);
+    }
+    group.listeners.add(query.reload);
+    return () => {
+      group.listeners.delete(query.reload);
+      if (!group.listeners.size) {
+        window.clearInterval(group.timer);
+        groups.delete(path);
+      }
+    };
+  }, [path, query.reload, denied]);
+  return <ArchiveView path={path} refresh={query.reload} settings={query.data} error={query.error} {...doc} />;
+}
+
+export function ArchiveView({ settings, error, ...doc }: Omit<DocContext, 'settings'> & {
+  settings?: Settings; error?: ApiError; kind: Auto; docId: string;
+}) {
+  if (!settings?.enabled || (error && [401, 403, 404].includes(error.status))) return null;
+  return <DocumentStatus key={settings.version} settings={settings} {...doc} />;
+}
+
+export function archiveDelay(state?: Archive['state']) {
+  return state === 'pending' ? 5000 : 60000;
 }
 
 export function archiveBody(role: Role, confirmed: boolean, digest: string) {
@@ -287,8 +344,14 @@ function DocumentStatus({ path, settings, role, kind, docId, refresh }: DocConte
   const [preview, setPreview] = useState<Preview>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError>();
-  const query = usePoll(() => api<Archive>(url), 5000, []);
-  if (query.error) return <Problem error={query.error} />;
+  const query = usePoll(() => api<Archive>(url), 0, []);
+  useEffect(() => {
+    if (!query.data && !query.error) return;
+    if (query.error && [401, 403, 404].includes(query.error.status)) return;
+    const timer = window.setTimeout(query.reload, archiveDelay(query.data?.state));
+    return () => window.clearTimeout(timer);
+  }, [query.data, query.error, query.reload]);
+  if (!query.data && query.error) return <Problem error={query.error} context={kind} />;
   if (!query.data) return <span className="muted">載入歸檔狀態中…</span>;
   const record = query.data;
   const confirmed = settings.confirmed.includes(kind);
@@ -324,9 +387,7 @@ function DocumentStatus({ path, settings, role, kind, docId, refresh }: DocConte
     {role === 'operator' && !confirmed && <span className="muted">待專案擁有者首次確認</span>}
     {action && <button type="button" className="link" data-testid="notion-archive" disabled={busy || !!preview} onClick={send}>{action}</button>}
     {busy && <span role="status">處理中…</span>}
-    {error && <Problem error={error} />}
-    {error?.status === 404 && kind === 'task' && <span>只有已完成的任務可歸檔。</span>}
-    {error?.status === 404 && kind === 'run' && <span>請確認執行 ID 已連結至本專案。</span>}
+    {error && <Problem error={error} context={kind} />}
     {preview && <dialog className="notion" ref={node => { if (node && !node.open) node.showModal(); }}
       aria-label="歸檔預覽" data-testid="notion-preview" onCancel={e => { e.preventDefault(); if (!busy) setPreview(undefined); }}>
       <h3>歸檔預覽</h3>
