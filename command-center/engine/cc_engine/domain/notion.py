@@ -1,5 +1,6 @@
 """Notion transport and durable archive queue (ADR-0025)."""
 
+import hashlib
 import os
 import threading
 import time
@@ -36,7 +37,7 @@ def credential(row: Row | None) -> tuple[str, str]:
     path = root() / "notion/token"
     try:
         if path.exists():
-            if path.stat().st_mode & 0o077:
+            if path.stat().st_mode & 0o007:
                 raise ValueError
             value = path.read_text().strip()
             source = "file"
@@ -68,11 +69,22 @@ PACE = Pace()
 class Failure(Exception):
     def __init__(self, status: int, wait: int = 0):
         self.status, self.wait = status, wait
-        super().__init__("Share the destination with the Notion integration first" if status in (403, 404) else f"Notion request failed ({status})")
+        messages = {
+            400: "Notion rejected the page content or properties. Check the destination schema.",
+            401: "Notion credential is invalid. Replace the credential.",
+            403: "Share the destination with the Notion integration and grant edit access",
+            404: "Destination unavailable. Share the destination with the Notion integration first",
+        }
+        super().__init__(messages.get(status, f"Notion request failed ({status})"))
+
+
+class InvalidResponse(Failure):
+    def __init__(self) -> None:
+        super().__init__(502)
 
 
 def retry(error: Failure, attempt: int) -> int | None:
-    if attempt >= 8:
+    if isinstance(error, InvalidResponse) or attempt >= 8 or (error.status not in (0, 429) and not 500 <= error.status < 600):
         return None
     return error.wait or int(2 ** (attempt - 1))
 
@@ -80,6 +92,11 @@ def retry(error: Failure, attempt: int) -> int | None:
 class Client:
     def __init__(self, value: str, send: Callable[..., httpx.Response] = httpx.request, pace: Pace = PACE):
         self.value, self.send, self.pace = value, send, pace
+
+    def check_identity(self) -> None:
+        user = self.call("GET", "/users/me")
+        if user.get("object") != "user" or not isinstance(user.get("id"), str) or not user["id"]:
+            raise InvalidResponse()
 
     def call(self, method: str, path: str, body: Row | None = None) -> Row:
         self.pace.wait()
@@ -94,19 +111,56 @@ class Client:
                 headers={"Authorization": "Bearer " + self.value, "Notion-Version": "2022-06-28"},
             )
             if not response.is_success:
+                if response.status_code == 400 and method == "PATCH" and path.startswith("/pages/"):
+                    # Notion rejects edits to archived pages with validation_error.
+                    detail = response.json()
+                    message = str(detail.get("message", "")).lower() if isinstance(detail, dict) else ""
+                    if any(term in message for term in ("is archived", "archived page", "archived block", "in trash", "in the trash")):
+                        raise Failure(404)
                 delay = response.headers.get("Retry-After", "") if response.status_code == 429 else ""
                 raise Failure(response.status_code, int(delay) if delay.isdecimal() else 0)
             result = response.json()
             if not isinstance(result, dict):
-                raise Failure(502)
+                raise InvalidResponse()
             return result
-        except (httpx.HTTPError, ValueError):
+        except httpx.TimeoutException:
             raise Failure(0) from None
+        except httpx.HTTPError:
+            raise Failure(-1) from None
+        except ValueError:
+            raise InvalidResponse() from None
 
 
 def current(conn: Conn) -> Row | None:
     return conn.execute("""select s.*,u.username from engine.integration_secrets s join engine.users u on u.id=s.configured_by
                            where integration='notion'""").fetchone()
+
+
+# File credentials have no database row. Retain only the rejected fingerprint in this process.
+_invalid_file: bytes | None = None
+
+
+def file_invalid(value: str) -> bool:
+    return _invalid_file == hashlib.sha256(value.encode()).digest()
+
+
+def set_file_status(value: str, invalid: bool) -> None:
+    global _invalid_file
+    _invalid_file = hashlib.sha256(value.encode()).digest() if invalid else None
+
+
+def invalidate(conn: Conn, c: Client) -> None:
+    row = current(conn)
+    try:
+        source, value = credential(row)
+    except ApiError:
+        return
+    if value != c.value:
+        return
+    if source == "file":
+        set_file_status(value, True)
+    elif row:
+        conn.execute("update engine.integration_secrets set invalid=true where integration='notion' and ciphertext=%s", [row["ciphertext"]])
 
 
 def client(conn: Conn) -> Client:
@@ -117,19 +171,53 @@ def client(conn: Conn) -> Client:
 
 
 def destinations(c: Client) -> list[Row]:
+    try:
+        return _search(c)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise InvalidResponse() from None
+
+
+def _search(c: Client) -> list[Row]:
     items = []
     query: Row = {}
     while True:
         result = c.call("POST", "/search", query)
+        if not isinstance(result["results"], list) or not isinstance(result.get("has_more", False), bool):
+            raise InvalidResponse()
         for obj in result["results"]:
             if obj["object"] not in ("page", "database"):
-                continue
-            title: list[Row] = obj.get("title") or next((v["title"] for v in obj.get("properties", {}).values() if v.get("type") == "title"), [])
+                raise InvalidResponse()
+            if "title" in obj or obj["object"] == "database":
+                title = obj["title"]
+            else:
+                title = next((v["title"] for v in obj["properties"].values() if v.get("type") == "title"), [])
+            if not isinstance(title, list):
+                raise InvalidResponse()
             name = "".join(t["plain_text"] for t in title)
             items.append({"kind": obj["object"], "id": str(UUID(obj["id"])), "title": name.replace(c.value, "[redacted]")})
         if not result.get("has_more"):
             return items
-        query = {"start_cursor": result["next_cursor"]}
+        cursor = result["next_cursor"]
+        if not isinstance(cursor, str) or not cursor or cursor == query.get("start_cursor"):
+            raise InvalidResponse()
+        query = {"start_cursor": cursor}
+
+
+def database_title(c: Client, destination: str) -> str:
+    props = c.call("GET", "/databases/" + destination).get("properties")
+    if not isinstance(props, dict) or not all(isinstance(v, dict) for v in props.values()):
+        raise InvalidResponse()
+    title = next((name for name, prop in props.items() if prop.get("type") == "title"), None)
+    required = dict.fromkeys(("類型", "專案", "版本", "狀態"), "rich_text")
+    required.update({"Command Center": "url", "歸檔時間": "date"})
+    missing = {k: v for k, v in required.items() if props.get(k, {}).get("type") != v}
+    if not title:
+        missing["標題 (any name)"] = "title"
+    if missing:
+        fields = ", ".join(f"{k}: {v}" for k, v in missing.items())
+        raise conflict("database_schema", "Missing or incorrect Notion properties: " + fields, required=missing)
+    notion_docs.scan(str(title))
+    return str(title)
 
 
 def settings(conn: Conn, pid: str) -> Row | None:
@@ -168,7 +256,7 @@ def enqueue(conn: Conn, s: Row, kind: str, doc: str, digest: str, stamp: str, au
     return status(conn, pid, kind, doc)
 
 
-def deliver(c: Client, payload: Row, page: str | None, checkpoint: Callable[[str], None]) -> None:
+def deliver(c: Client, payload: Row, page: str | None, checkpoint: Callable[[str | None], None]) -> None:
     groups = payload["batches"]
     if not page:
         result = c.call("POST", "/pages", {"parent": payload["parent"], "properties": payload["properties"], "children": groups[0]})
@@ -176,7 +264,15 @@ def deliver(c: Client, payload: Row, page: str | None, checkpoint: Callable[[str
         checkpoint(page)
         groups = groups[1:]
     else:
-        updated = c.call("PATCH", "/pages/" + page, {"properties": payload["properties"]})
+        try:
+            updated = c.call("PATCH", "/pages/" + page, {"properties": payload["properties"]})
+            if updated.get("archived") or updated.get("in_trash"):
+                raise Failure(404)
+        except Failure as error:
+            if error.status != 404:
+                raise
+            checkpoint(None)
+            return deliver(c, payload, None, checkpoint)
         author = updated.get("created_by", {}).get("id")
         children: list[str] = []
         query = ""
@@ -202,12 +298,16 @@ def consume(conn: Conn, url: str) -> None:
         where enabled and auto && confirmed order by project_id for update of s skip locked""").fetchall()
     for s in rows:
         pid = str(s["project_id"])
+        # Bound each scan by the committed high-water mark, even for quiet projects.
+        high = must(conn.execute("select max(stream_seq) as seq from engine.outbox").fetchone())["seq"]
+        if high is None or high <= s["cursor_seq"]:
+            continue
         events = conn.execute(
             """select stream_seq,aggregate_id,case type when 'spec.approved' then 'spec'
             when 'task.transitioned' then 'task' else 'run' end as kind from engine.outbox
-            where project_id=%s and stream_seq>%s and created_at>=%s and (type in ('spec.approved','test_run.imported')
+            where project_id=%s and stream_seq>%s and stream_seq<=%s and created_at>=%s and (type in ('spec.approved','test_run.imported')
             or (type='task.transitioned' and payload->>'to'='DONE')) order by stream_seq limit 50""",
-            [pid, s["cursor_seq"], s["since"]],
+            [pid, s["cursor_seq"], high, s["since"]],
         ).fetchall()
         for event in events:
             kind, doc = event["kind"], str(event["aggregate_id"])
@@ -222,8 +322,8 @@ def consume(conn: Conn, url: str) -> None:
                 continue
             enqueue(conn, s, kind, doc, data["digest"], stamp, True)
             service.audit(conn, "notion_archiver", "notion.auto", f"{kind}:{doc}", "ok", None)
-        if events:
-            conn.execute("update engine.notion_settings set cursor_seq=%s where project_id=%s", [events[-1]["stream_seq"], pid])
+        cursor = events[-1]["stream_seq"] if len(events) == 50 else high
+        conn.execute("update engine.notion_settings set cursor_seq=%s where project_id=%s", [cursor, pid])
 
 
 def work(cfg: Settings) -> None:
@@ -246,7 +346,7 @@ def work(cfg: Settings) -> None:
     pid, kind, doc = str(job["project_id"]), job["doc_kind"], job["doc_id"]
     fence = [job["id"], job["generation"]]
 
-    def checkpoint(page: str) -> None:
+    def checkpoint(page: str | None) -> None:
         with tx(cfg.db_dsn) as conn:
             conn.execute("update engine.notion_archives set notion_page_id=%s where id=%s and generation=%s", [page, *fence])
 
@@ -261,6 +361,7 @@ def work(cfg: Settings) -> None:
                 raise Failure(409)
         return httpx.request(*args, **kwargs)
 
+    unauthorized = False
     attempts = job["attempts"] + 1
     state, message, delay = "done", None, None
     try:
@@ -272,13 +373,13 @@ def work(cfg: Settings) -> None:
         c.send = guarded_send
         deliver(c, data, str(job["notion_page_id"]) if job["notion_page_id"] else None, checkpoint)
     except Failure as error:
+        unauthorized = error.status == 401
         delay = retry(error, attempts)
         state, message = ("pending" if delay else "failed"), str(error)
     except ApiError as error:
         state, message = "failed", error.message
-    except (KeyError, TypeError, ValueError):
-        delay = retry(Failure(502), attempts)
-        state, message = ("pending" if delay else "failed"), "Invalid Notion response"
+    except (AttributeError, KeyError, TypeError, ValueError):
+        state, message = "failed", "Invalid Notion response"
     with tx(cfg.db_dsn) as conn:
         updated = conn.execute(
             """update engine.notion_archives set state=%s,last_error=%s,attempts=%s,lease_until=null,
@@ -288,5 +389,9 @@ def work(cfg: Settings) -> None:
         ).rowcount
         if updated:
             service.audit(conn, "notion_archiver", "notion.deliver", f"{kind}:{doc}", state, None)
+            if unauthorized:
+                invalidate(conn, c)
+            if state == "done":
+                fleet.resolve_key(conn, f"notion:{pid}:{kind}:{doc}", "notion_archiver", "Archive delivered")
             if state == "failed":
                 fleet.raise_attention(conn, f"notion:{pid}:{kind}:{doc}", "warning", message or "Notion archive failed", project_id=pid)

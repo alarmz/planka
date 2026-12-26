@@ -21,6 +21,7 @@ create table engine.notion_settings (
   destination uuid not null,
   kind text not null check(kind in ('page','database')),
   enabled boolean not null default false,
+  title_column text,
   auto text[] not null default '{}',
   confirmed text[] not null default '{}',
   version int not null default 1,
