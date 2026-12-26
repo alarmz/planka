@@ -721,8 +721,8 @@ def _grant_list(grants: Any, user: dict[str, Any]) -> list[tuple[str, str]]:
 
 def set_grants(conn: Conn, user: dict[str, Any], import_id: Any, grants: Any, cid: str) -> None:
     """Step 5: give the listed people their project role (adds or changes; never removes anyone)."""
+    row = _own_row(conn, user, import_id)   # whose import this is comes before what the body says
     wanted = _grant_list(grants, user)
-    row = _own_row(conn, user, import_id)
     pid = _project(row)
     project_access.require(conn, user, pid, "owner")
     for username, role in wanted:

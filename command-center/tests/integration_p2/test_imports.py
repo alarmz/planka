@@ -326,7 +326,11 @@ def test_board_is_created_once_with_six_columns(st: Stack):  # I7-R4, I7-002
     assert pid in projects_of(owner)
     assert execute("select role from engine.project_grants g join engine.users u on u.id = g.user_id "
                    "where g.project_id = :'p' and u.username = :'u';", p=pid, u=username(st, "owner")) == ["owner"]
-    board = st.planka().get(f"/api/boards/{step(first, 'board')['board_id']}").body
+    # the board is private to the Engine's service user: the Planka administrator is not on it and cannot read it
+    service = Client(st.planka().base).req("GET", f"/api/boards/{step(first, 'board')['board_id']}",
+                                           headers={"X-Api-Key": st.env["CC_PLANKA_SERVICE_API_KEY"]})
+    assert service.status == 200
+    board = service.body
     assert len(board["included"]["lists"]) >= 6
 
 
