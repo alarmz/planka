@@ -1876,12 +1876,6 @@ components:
       host: { type: ['string', 'null'] },
       certificate_expires_at: { type: ['string', 'null'], format: date-time },
       bind_password: { enum: [present, missing, bad_mode], description: "$CC_SECRETS_DIR/ad/bind_password: 已設定 / 缺少 / 權限錯誤 (not a regular file, or readable by others)" } } }
-    AuthSettingsTest: { type: object, required: [ok, steps], additionalProperties: false, properties: {
-      ok: { type: boolean, description: "every step passed" },
-      steps: { type: array, minItems: 3, maxItems: 3, items: { type: object, required: [step, result, detail], additionalProperties: false, properties: {
-        step: { enum: [tls, bind, search] },
-        result: { enum: [pass, fail, skipped] },
-        detail: { type: string, description: "empty on pass/skipped; on fail one of: connect, configuration (tls) · rejected, connect, bind_password_missing, bind_password_bad_mode (bind) · not_found, ambiguous, search (search)" } } } } } }
     ProjectProposal:
       type: object
       required:
@@ -2030,3 +2024,9 @@ components:
     ProjectImportView: { oneOf: [ { $ref: '#/components/schemas/ProjectImport' }, { $ref: '#/components/schemas/ImportFleetView' } ] }
     ProjectImportPage: { type: object, required: [items, next_cursor], additionalProperties: false, properties: {
       items: { type: array, items: { $ref: '#/components/schemas/ProjectImport' } }, next_cursor: { type: ['string', 'null'] } } }
+    AuthSettingsTest: { type: object, required: [ok, steps], additionalProperties: false, properties: {
+      ok: { type: boolean, description: "every step passed" },
+      steps: { type: array, minItems: 3, maxItems: 3, items: { type: object, required: [step, result, detail], additionalProperties: false, properties: {
+        step: { enum: [tls, bind, search] },
+        result: { enum: [pass, fail, skipped] },
+        detail: { type: string, description: "empty on pass/skipped; on fail one of: connect, configuration, timeout (tls) · rejected, connect, bind, timeout, bind_password_missing, bind_password_bad_mode (bind) · not_found, ambiguous, incomplete, search, timeout (search). `timeout`: the three steps share one deadline (the AD timeout, at most 10 s) and it passed during this step. `incomplete`: the server cut the search short (size, time or administrative limit), so the answer is not taken as one account." } } } } } }
