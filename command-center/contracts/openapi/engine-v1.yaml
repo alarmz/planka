@@ -713,138 +713,55 @@ paths:
   # ---- Phase 2 / F6 Notion archive (ADR-0025)
   /integrations/notion:
     get:
-      tags: [integrations]
+      tags:
+      - integrations
       operationId: getNotionStatus
-      responses: &status
-        '200': {description: Write-only credential status for repo_admin, content: {application/json: {schema: {$ref: '#/components/schemas/NotionStatus'}}}}
-        '4XX': {$ref: '#/components/responses/Error'}
-        '502': {$ref: '#/components/responses/Error'}
-  /integrations/notion/credential:
-    put:
-      tags: [integrations]
-      operationId: setNotionCredential
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [key, password]
-              properties:
-                key: {type: string, minLength: 8, maxLength: 1024, writeOnly: true}
-                password: {type: string, format: password, writeOnly: true}
-      responses: *status
-    delete:
-      tags: [integrations]
-      operationId: removeNotionCredential
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {type: object, additionalProperties: false, required: [password], properties: {password: {type: string, format: password, writeOnly: true}}}
-      responses: *status
-  /integrations/notion/test:
-    post:
-      tags: [integrations]
-      operationId: testNotionCredential
-      responses: *status
-  /projects/{projectId}/notion:
-    get:
-      tags: [integrations]
-      operationId: getNotionSettings
-      parameters: [&project {name: projectId, in: path, required: true, schema: {$ref: '#/components/schemas/Uuid'}}]
-      responses: &settings
-        '200': {description: Project settings, content: {application/json: {schema: {$ref: '#/components/schemas/NotionSettings'}}}}
-        '4XX': {$ref: '#/components/responses/Error'}
-        '502': {$ref: '#/components/responses/Error'}
-    put:
-      tags: [integrations]
-      operationId: setNotionSettings
-      parameters: [*project]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [expected_version, enabled, destination, kind, auto]
-              additionalProperties: false
-              properties:
-                expected_version: {type: integer, minimum: 0}
-                enabled: {type: boolean}
-                destination: {$ref: '#/components/schemas/Uuid'}
-                kind: {enum: [page, database]}
-                auto: &auto {type: array, items: {enum: [spec, task, run]}}
-      responses: *settings
-  /projects/{projectId}/notion/destinations:
-    get:
-      tags: [integrations]
-      operationId: searchNotionDestinations
-      parameters: [*project]
       responses:
         '200':
-          description: Shared pages and databases
+          description: Write-only credential status for repo_admin
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  hint: {type: string}
-                  items:
-                    type: array
-                    items: {type: object, properties: {id: {type: string, format: uuid}, kind: {enum: [page, database]}, title: {type: string}}}
-        '4XX': {$ref: '#/components/responses/Error'}
-        '502': {$ref: '#/components/responses/Error'}
-  /projects/{projectId}/notion/adrs:
-    get:
-      tags: [integrations]
-      operationId: listNotionAdrs
-      parameters: [*project]
-      responses:
-        '200': {description: Admin-selectable ADR filenames, content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {type: string}}}}}}}
-        '4XX': {$ref: '#/components/responses/Error'}
+                $ref: '#/components/schemas/NotionStatus'
+        4XX:
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
   /projects/{projectId}/notion/{kind}/{docId}:
     get:
-      tags: [integrations]
+      tags:
+      - integrations
       operationId: getNotionArchive
-      parameters: &doc
-        - *project
-        - &kind {name: kind, in: path, required: true, schema: {enum: [spec, task, run, adr]}}
-        - &docId {name: docId, in: path, required: true, schema: {type: string}, description: Revision/task/run UUID or ADR filename}
-      responses: &archive
-        '200': {description: Archive delivery status, content: {application/json: {schema: {$ref: '#/components/schemas/NotionArchive'}}}}
-        '4XX': {$ref: '#/components/responses/Error'}
-  /projects/{projectId}/notion/{kind}/{docId}/preview:
-    post:
-      tags: [integrations]
-      operationId: previewNotionArchive
-      parameters: *doc
+      parameters:
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      - name: kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - spec
+          - task
+          - run
+          - adr
+      - name: docId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: Revision/task/run UUID or ADR filename
       responses:
         '200':
-          description: Exact destination, properties and ordered groups of children
+          description: Archive delivery status
           content:
             application/json:
               schema:
-                type: object
-                required: [digest, parent, properties, batches]
-                properties:
-                  digest: {$ref: '#/components/schemas/Digest'}
-                  parent: {type: object}
-                  properties: {type: object}
-                  batches: {type: array, items: {type: array, maxItems: 100, items: {type: object}}}
-        '4XX': {$ref: '#/components/responses/Error'}
-  /projects/{projectId}/notion/{kind}/{docId}/archive:
-    post:
-      tags: [integrations]
-      operationId: enqueueNotionArchive
-      description: First delivery of each kind requires owner preview and matching confirm digest. Retry a failed delivery with a fresh idempotency key.
-      parameters: [*project, *kind, *docId, {$ref: '#/components/parameters/IdempotencyKey'}]
-      requestBody:
-        content:
-          application/json:
-            schema: {type: object, additionalProperties: false, properties: {confirm: {$ref: '#/components/schemas/Digest'}}}
-      responses: *archive
+                $ref: '#/components/schemas/NotionArchive'
+        4XX:
+          $ref: '#/components/responses/Error'
   # ---- Phase 2 / F3 planning agents (ADR-0022)
   /proposals:
     get:
@@ -1150,6 +1067,356 @@ paths:
                           enum: [owner, operator, viewer, null]
                         version: {type: integer}
         4XX: {$ref: '#/components/responses/Error'}
+  # ---- Phase 2 / F6 (review fixes)
+  /integrations/notion/credential:
+    put:
+      tags:
+      - integrations
+      operationId: setNotionCredential
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - key
+              - password
+              properties:
+                key:
+                  type: string
+                  minLength: 8
+                  maxLength: 1024
+                  writeOnly: true
+                password:
+                  type: string
+                  format: password
+                  writeOnly: true
+      responses:
+        '200':
+          description: Write-only credential status for repo_admin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotionStatus'
+        4XX:
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+      description: Requires local repo_admin password and HTTPS except for unset or
+        loopback HTTP public URL.
+    delete:
+      tags:
+      - integrations
+      operationId: removeNotionCredential
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - password
+              properties:
+                password:
+                  type: string
+                  format: password
+                  writeOnly: true
+      responses:
+        '200':
+          description: Write-only credential status for repo_admin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotionStatus'
+        4XX:
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: file_credential requires removal of the server token file
+  /integrations/notion/test:
+    post:
+      tags:
+      - integrations
+      operationId: testNotionCredential
+      responses:
+        '200':
+          description: Write-only credential status for repo_admin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotionStatus'
+        4XX:
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+          description: Notion unavailable or malformed response
+  /projects/{projectId}/notion:
+    get:
+      tags:
+      - integrations
+      operationId: getNotionSettings
+      parameters:
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      responses:
+        '200':
+          description: Project settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotionSettings'
+        4XX:
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+    put:
+      tags:
+      - integrations
+      operationId: setNotionSettings
+      parameters:
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - expected_version
+              - enabled
+              - destination
+              - kind
+              - auto
+              additionalProperties: false
+              properties:
+                expected_version:
+                  type: integer
+                  minimum: 0
+                enabled:
+                  type: boolean
+                destination:
+                  $ref: '#/components/schemas/Uuid'
+                kind:
+                  enum:
+                  - page
+                  - database
+                auto:
+                  type: array
+                  items:
+                    enum:
+                    - spec
+                    - task
+                    - run
+      responses:
+        '200':
+          description: Project settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotionSettings'
+        4XX:
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: Version conflict, unshared destination or database_schema with
+            details.required mapping missing or incorrect names to expected types
+  /projects/{projectId}/notion/destinations:
+    get:
+      tags:
+      - integrations
+      operationId: searchNotionDestinations
+      parameters:
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      responses:
+        '200':
+          description: Shared pages and databases
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  hint:
+                    type: string
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        kind:
+                          enum:
+                          - page
+                          - database
+                        title:
+                          type: string
+        4XX:
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+          description: Notion unavailable or malformed response
+  /projects/{projectId}/notion/adrs:
+    get:
+      tags:
+      - integrations
+      operationId: listNotionAdrs
+      parameters:
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      responses:
+        '200':
+          description: Admin-selectable ADR filenames
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: string
+        4XX:
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: adr_directory_unavailable when the ADR directory is missing
+  /projects/{projectId}/notion/{kind}/{docId}/preview:
+    post:
+      tags:
+      - integrations
+      operationId: previewNotionArchive
+      parameters:
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      - name: kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - spec
+          - task
+          - run
+          - adr
+      - name: docId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: Revision/task/run UUID or ADR filename
+      responses:
+        '200':
+          description: Exact destination, properties and ordered groups of children
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - digest
+                - parent
+                - properties
+                - batches
+                properties:
+                  digest:
+                    $ref: '#/components/schemas/Digest'
+                  parent:
+                    type: object
+                  properties:
+                    type: object
+                  batches:
+                    type: array
+                    items:
+                      type: array
+                      maxItems: 100
+                      items:
+                        type: object
+        4XX:
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: adr_directory_unavailable when the ADR directory is missing
+        '422':
+          $ref: '#/components/responses/Error'
+          description: secret_detected with details.rule and one-based details.line
+      description: Uses the validated database title property. Omits Command Center
+        links when no public URL is configured.
+  /projects/{projectId}/notion/{kind}/{docId}/archive:
+    post:
+      tags:
+      - integrations
+      operationId: enqueueNotionArchive
+      description: First delivery of each kind requires owner preview and matching
+        confirm digest. Retry a failed delivery with a fresh idempotency key.
+      parameters:
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      - name: kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - spec
+          - task
+          - run
+          - adr
+      - name: docId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: Revision/task/run UUID or ADR filename
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                confirm:
+                  $ref: '#/components/schemas/Digest'
+      responses:
+        '200':
+          description: Archive delivery status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotionArchive'
+        4XX:
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: adr_directory_unavailable when the ADR directory is missing
+        '422':
+          $ref: '#/components/responses/Error'
+          description: secret_detected with details.rule and one-based details.line
   /health/live:
     get: { tags: [health], operationId: live, security: [], responses: { '200': { description: process alive } } }
   /health/ready:
@@ -1340,14 +1607,43 @@ components:
         configured_at: {type: [string, 'null'], format: date-time}
     NotionSettings:
       type: object
-      required: [version, enabled, destination, kind, auto, confirmed]
+      required:
+      - version
+      - enabled
+      - destination
+      - kind
+      - auto
+      - confirmed
       properties:
-        version: {type: integer}
-        enabled: {type: boolean}
-        destination: {type: [string, 'null'], format: uuid}
-        kind: {enum: [page, database, null]}
-        auto: *auto
-        confirmed: {type: array, items: {enum: [spec, task, run, adr]}}
+        version:
+          type: integer
+        enabled:
+          type: boolean
+        destination:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        kind:
+          enum:
+          - page
+          - database
+          - null
+        auto:
+          type: array
+          items:
+            enum:
+            - spec
+            - task
+            - run
+        confirmed:
+          type: array
+          items:
+            enum:
+            - spec
+            - task
+            - run
+            - adr
     NotionArchive:
       type: object
       required: [state]
