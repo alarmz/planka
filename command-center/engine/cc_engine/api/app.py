@@ -112,9 +112,13 @@ def _bearer(h: str | None) -> str | None:
 
 # ---------------------------------------------------------------- access helpers
 def _user(conn: Conn, request: Request) -> JSON_T:
+    if _bearer(request.headers.get("authorization")):
+        raise ApiError(401, "unauthenticated", "session required")
     u = auth.session_user(conn, request.cookies.get(COOKIE))
     if not u:
         raise ApiError(401, "unauthenticated", "login required")
+    if u.get("must_change_password") is True and request.url.path not in ("/api/v1/me", "/api/v1/auth/change-password", "/api/v1/auth/logout"):
+        raise ApiError(403, "password_change_required", "change your password first")
     return u
 
 
@@ -285,6 +289,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise ApiError(401, "unauthenticated", "invalid username or password")
         response.set_cookie(COOKIE, token, max_age=cfg.session_ttl_s, httponly=True, samesite="strict", path="/")
         return {"username": b["username"]}
+
+    @app.post(f"{api}/auth/change-password")
+    def change_password(request: Request, body: Any = Body(None)) -> JSON_T:
+        import hashlib
+
+        from cc_engine.domain import users
+
+        with tx(cfg.db_dsn) as conn:
+            u = _user(conn, request)
+            b = _shape(body, {"expected_version": int, "current_password": str, "new_password": str})
+            row = users.lock_user(conn, u["id"], b["expected_version"])
+            if row["auth_source"] != "local":
+                raise conflict("external_account", "AD passwords cannot be changed here")
+            users.validate_password(b["new_password"])
+            if b["new_password"] == b["current_password"]:
+                raise _bad("choose a different password")
+            stored = must(conn.execute("select password_hash from engine.users where id=%s", [u["id"]]).fetchone())
+            if not stored["password_hash"] or not auth.verify_password(b["current_password"], stored["password_hash"]):
+                raise ApiError(403, "forbidden", "current password incorrect")
+            conn.execute("update engine.users set password_hash=%s,must_change_password=false,version=version+1 where id=%s",
+                         [auth.hash_password(b["new_password"]), u["id"]])
+            conn.execute("delete from engine.sessions where user_id=%s and token_hash<>%s",
+                         [u["id"], hashlib.sha256(request.cookies[COOKIE].encode()).hexdigest()])
+            users.record(conn, f"user:{u['username']}", "user.change_password", f"user:{u['id']}",
+                         row["must_change_password"], False, request.state.cid)
+            return {"version": row["version"] + 1, "must_change_password": False}
 
     @app.post(f"{api}/auth/logout")
     def logout(request: Request, response: Response) -> JSON_T:
@@ -856,7 +886,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             u = _user(conn, request)
             roles = [r["role"] for r in conn.execute("select role from engine.user_roles where user_id = %s order by role", [u["id"]]).fetchall()]
             owns = conn.execute("select 1 from engine.project_grants where user_id = %s and role = 'owner' limit 1", [u["id"]]).fetchone()
-        return {"username": u["username"], "roles": roles, "owns_projects": owns is not None}
+        return {"username": u["username"], "roles": roles, "owns_projects": owns is not None,
+                "id": str(u["id"]), "version": u["version"], "display_name": u["display_name"],
+                "auth_source": u["auth_source"], "must_change_password": u["must_change_password"]}
 
     def _repo_admin(conn: Conn, request: Request) -> JSON_T:
         u = _user(conn, request)
