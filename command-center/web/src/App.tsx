@@ -21,6 +21,7 @@ import { Login, NoAccessHint, PasswordGate, type Me } from './login';
 import { AuthSettingsPage } from './p2-auth';
 import { ImportPage } from './p2-import';
 import { ArchiveButton, IntegrationsPage, ProjectNotionPage } from './p2-notion';
+import { canArchiveTask, shellMode } from './shell';
 import { ProposalPage, ProposalsPage } from './p2-proposals';
 import { ProjectMembersPage, UsersPage } from './p2-users';
 import { TasksPage } from './tasks';
@@ -85,6 +86,21 @@ function Shell({ children, go }: { children: ReactNode; go: (p: string) => void 
     <a href={to} data-testid={testid} onClick={(e) => { e.preventDefault(); go(to); }}>{label}</a>
   );
   const logout = async () => { await api('/auth/logout', { method: 'POST' }).catch(() => undefined); window.location.assign('/login'); };
+  const mode = shellMode(me);
+  // Nothing of the signed-in app is rendered before the Engine said who this is (review P2-RW4 #1).
+  if (mode === 'loading') return <div className="app" data-testid="shell-loading"><main><p className="muted">載入中…</p></main></div>;
+  if (mode === 'failed') {
+    return (
+      <div className="app" data-testid="shell-failed">
+        <main>
+          <div className="banner error" role="alert" data-testid="error-banner">無法確認你的登入身分（伺服器沒有回應或發生錯誤）。頁面內容在確認之前不會顯示。</div>
+          <p><button data-testid="shell-retry" onClick={me.reload}>重試</button></p>
+        </main>
+      </div>
+    );
+  }
+  // A person who must change their password gets that form alone: no menu, no sync status, no command menu.
+  if (mode === 'password') return <div className="app" data-testid="shell-password"><main><PasswordGate me={me.data ?? null}>{null}</PasswordGate></main></div>;
   return (
     <div className="app">
       <header className="top">
@@ -106,8 +122,7 @@ function Shell({ children, go }: { children: ReactNode; go: (p: string) => void 
         <div className="top-right"><PaletteButton /><SyncStatus /><button className="link" onClick={logout}>登出</button></div>
       </header>
       <main>
-        {/* nothing below asks the API before /me answered: a person who must change their password sees only that form */}
-        {(me.data || me.error) && <PasswordGate me={me.data ?? null}><PollWarnings>{children}</PollWarnings></PasswordGate>}
+        <PasswordGate me={me.data ?? null}><PollWarnings>{children}</PollWarnings></PasswordGate>
       </main>
       <Palette go={go} />
     </div>
@@ -125,7 +140,7 @@ function Projects({ go }: { go: (p: string) => void }) {
     <section>
       <h2>專案</h2>
       <p className="small" data-testid="project-new-links">
-        <Link to="/proposals" go={go}>提出新專案</Link>・<Link to="/projects/import" go={go}>匯入既有專案</Link>
+        <Link to="/proposals?new=1" go={go}>提出新專案</Link>・<Link to="/projects/import" go={go}>匯入既有專案</Link>
       </p>
       {!data ? <p className="muted">載入中…</p> : data.items.length === 0 ? (
         <><p className="muted">你目前沒有任何專案的權限。</p><NoAccessHint me={me.data ?? null} /></>
@@ -234,7 +249,7 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
           <p className="muted small">任務</p>
           <h2>{t.title}</h2>
           <p className="muted small"><code>{t.id}</code></p>
-          <ArchiveButton projectId={t.project_id} kind="task" docId={t.id} role={role} />
+          {canArchiveTask(t.state) && <ArchiveButton projectId={t.project_id} kind="task" docId={t.id} role={role} />}
         </div>
         <div className="kv">
           <div><span className="muted">狀態</span><span className={`pill big st-${t.state}`} data-testid="task-state" data-state={t.state}>{STATE_LABEL[t.state] ?? t.state}</span></div>
