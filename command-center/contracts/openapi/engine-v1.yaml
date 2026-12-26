@@ -1083,6 +1083,51 @@ paths:
             application/json:
               schema: {type: object, properties: {accepted: {type: integer}, control: {type: [object, 'null']}}}
         '409': {description: "Lease, sequence, owner or pending proposal limit conflict"}
+  # ---- Phase 2 / F5 import wizard (ADR-0024)
+  /imports:
+    get: { tags: [imports], operationId: listImports, description: "The caller's own imports, newest first (at most 200); repo_admin sees every import.",
+      responses: { '200': { description: imports, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/ProjectImport' } } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+    post: { tags: [imports], operationId: startImport, parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }],
+      description: "Step 1 (project_creator or repo_admin, else 403): choose a repo target. 404 unknown target; 409 target_not_checked when its 測試連線 has not passed.",
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [repo_target_id], additionalProperties: false, properties: { repo_target_id: { $ref: '#/components/schemas/Uuid' } } } } } },
+      responses: { '201': { description: started, content: { application/json: { schema: { $ref: '#/components/schemas/ProjectImport' } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /imports/{importId}:
+    get: { tags: [imports], operationId: getImport, parameters: [{ $ref: '#/components/parameters/ImportId' }],
+      description: "Visible to its starter, repo_admin and fleet_admin; otherwise 404.",
+      responses: { '200': { description: the import, content: { application/json: { schema: { $ref: '#/components/schemas/ProjectImport' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /imports/{importId}/assess:
+    post: { tags: [imports], operationId: assessImport, parameters: [{ $ref: '#/components/parameters/ImportId' }],
+      description: "Step 2 (starter): read-only GitLab assessment, stored as the import's assessment. A failed item never blocks; an unreachable GitLab leaves the step todo.",
+      responses: { '200': { description: the import, content: { application/json: { schema: { $ref: '#/components/schemas/ProjectImport' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /imports/{importId}/board:
+    put: { tags: [imports], operationId: importBoard, parameters: [{ $ref: '#/components/parameters/ImportId' }],
+      description: "Step 3 (starter): create the six-column board (board_factory key import:<id>) or bind an existing board. Idempotent. 409 board_not_visible (Planka service user not on the board) / board_already_bound / import_has_board.",
+      requestBody: { required: true, content: { application/json: { schema: { oneOf: [
+        { type: object, required: [mode, name], additionalProperties: false, properties: { mode: { const: create }, name: { type: string, minLength: 1, maxLength: 100 } } },
+        { type: object, required: [mode, board_id, list_mapping], additionalProperties: false, properties: { mode: { const: existing }, board_id: { type: string, pattern: '^[0-9]{1,30}$' },
+          list_mapping: { type: object, required: [backlog, ready, running, waiting, review, done], additionalProperties: false, description: "six different lists of that board",
+            properties: { backlog: { type: string }, ready: { type: string }, running: { type: string }, waiting: { type: string }, review: { type: string }, done: { type: string } } } } } ] } } } },
+      responses: { '200': { description: the import, content: { application/json: { schema: { $ref: '#/components/schemas/ProjectImport' } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /imports/{importId}/repository:
+    put: { tags: [imports], operationId: importRepository, parameters: [{ $ref: '#/components/parameters/ImportId' }],
+      description: "Step 4 (starter, owner of the project): the same binding as PUT /projects/{id}/repository to the import's target. 409 needs_board / target_not_checked / binding_locked.",
+      responses: { '200': { description: the import, content: { application/json: { schema: { $ref: '#/components/schemas/ProjectImport' } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /imports/{importId}/grants:
+    put: { tags: [imports], operationId: importGrants, parameters: [{ $ref: '#/components/parameters/ImportId' }],
+      description: "Step 5 (starter, owner): add or change project roles; never removes anyone; not your own entry. 400 unknown or disabled user.",
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [grants], additionalProperties: false, properties: { grants: { type: array, maxItems: 50,
+        items: { type: object, required: [username, role], additionalProperties: false, properties: { username: { type: string, minLength: 1, maxLength: 128 }, role: { enum: [owner, operator, viewer] } } } } } } } } },
+      responses: { '200': { description: the import, content: { application/json: { schema: { $ref: '#/components/schemas/ProjectImport' } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /imports/{importId}/agents:
+    put: { tags: [imports], operationId: importAgents, parameters: [{ $ref: '#/components/parameters/ImportId' }],
+      description: "Step 6 (fleet_admin only, else 403 with details.code needs_fleet_admin): allow these agents on the project; adds, never removes. 400 unknown agent.",
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [agent_ids], additionalProperties: false, properties: { agent_ids: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/Uuid' } } } } } } },
+      responses: { '200': { description: the import, content: { application/json: { schema: { $ref: '#/components/schemas/ProjectImport' } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /imports/{importId}/spec:
+    put: { tags: [imports], operationId: importFirstSpec, parameters: [{ $ref: '#/components/parameters/ImportId' }],
+      description: "Step 7 (starter, owner): ai = planning.request_spec_draft once (ADR-0022 entry B; a repeat returns the same request); self = done.",
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [mode], additionalProperties: false, properties: { mode: { enum: [ai, self] }, note: { type: ['string', 'null'], maxLength: 2000 } } } } } },
+      responses: { '200': { description: the import, content: { application/json: { schema: { $ref: '#/components/schemas/ProjectImport' } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
   /health/live:
     get: { tags: [health], operationId: live, security: [], responses: { '200': { description: process alive } } }
   /health/ready:
@@ -1106,6 +1151,7 @@ components:
     Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
     IdempotencyKey: { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 8, maxLength: 128 } }
     ProposalId: { name: proposalId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
+    ImportId: { name: importId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
   responses:
     Error: { description: error, content: { application/json: { schema: { $ref: '../schemas/error.schema.json' } } } }
     PlanningResult: { description: "the current proposal or draft request", content: { application/json: { schema: { $ref: '#/components/schemas/ProjectProposal' } } } }
@@ -1355,3 +1401,25 @@ components:
         spec: {type: [object, 'null']}
         answers: {type: array, items: {type: object}}
         attachments: {type: array, items: {type: object, properties: {filename: {type: string}, text: {type: string}}}}
+    ImportAssessment: { type: object, required: [complete, checked_at, error, items, first_task_suggestion], properties: {
+      complete: { type: boolean, description: "false only when GitLab could not be read; then every item is unknown" },
+      checked_at: { type: string, format: date-time }, error: { type: ['string', 'null'] }, first_task_suggestion: { type: ['string', 'null'] },
+      items: { type: array, items: { type: object, required: [name, status, detail, value, consequence], properties: {
+        name: { enum: [has_main, main_protected, has_ci, has_test_command, repo_size, open_mrs] }, status: { enum: [pass, fail, warn, unknown] },
+        detail: { type: string }, value: { description: "has_test_command: the command; repo_size: bytes; open_mrs: count (100 = 100 or more)" },
+        consequence: { type: ['string', 'null'], description: "set when status is fail or warn" } } } } } }
+    ImportStep: { type: object, required: [step, key, status, reason, code], properties: {
+      step: { type: integer, minimum: 1, maximum: 7 }, key: { enum: [repo, assess, board, repository, grants, agents, spec] }, status: { enum: [done, todo, blocked] },
+      reason: { type: ['string', 'null'], description: "null exactly when done" }, code: { type: ['string', 'null'], enum: [needs_board, needs_fleet_admin, binding_locked, null] },
+      first_task_suggestion: { type: ['string', 'null'], description: "assess" }, project_id: { type: string, description: "board" }, board_id: { type: ['string', 'null'], description: "board" },
+      grants: { type: array, description: "grants", items: { type: object, properties: { username: { type: string }, role: { enum: [owner, operator, viewer] } } } },
+      agents: { type: array, description: "agents", items: { type: object, properties: { id: { type: string }, unix_user: { type: string }, capabilities: { type: array, items: { type: string } } } } },
+      missing_capabilities: { type: array, items: { enum: [dev, review, validation] } }, hint: { type: ['string', 'null'] },
+      mode: { type: ['string', 'null'], enum: [ai, self, null] }, request_id: { type: ['string', 'null'] } } }
+    ProjectImport: { type: object, required: [id, created_by, created_at, updated_at, project_id, repo_target, assessment, steps, complete, next_step, can_edit], properties: {
+      id: { $ref: '#/components/schemas/Uuid' }, created_by: { type: ['string', 'null'] }, created_at: { type: string, format: date-time }, updated_at: { type: string, format: date-time },
+      project_id: { type: ['string', 'null'] },
+      repo_target: { oneOf: [{ type: 'null' }, { type: object, required: [id, connection_name, project_path, gitlab_project_id, check_ok], properties: { id: { type: string }, connection_name: { type: string }, project_path: { type: string }, gitlab_project_id: { type: integer }, check_ok: { type: boolean } } }] },
+      assessment: { oneOf: [{ type: 'null' }, { $ref: '#/components/schemas/ImportAssessment' }] },
+      steps: { type: array, minItems: 7, maxItems: 7, items: { $ref: '#/components/schemas/ImportStep' } },
+      complete: { type: boolean }, next_step: { type: ['integer', 'null'] }, can_edit: { type: boolean, description: "the caller started it and may still import" } } }
