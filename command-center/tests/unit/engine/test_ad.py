@@ -1045,3 +1045,70 @@ def test_overlay_build_paths_exist_from_the_first_compose_file():  # RE4-2 / D7-
     for src in copied:
         assert (context / src).is_file(), src
     assert not re.search(r"^\s+- \.{1,2}/", text, re.MULTILINE)   # no other relative path (volumes come from absolute variables)
+
+
+def test_e4b_6_settings_cached_until_environment_changes(caplog):  # FIX-E4B #6
+    from cc_engine.domain import ad
+
+    env = {"CC_AD_HOST": "cache.example", "CC_AD_BIND_DN": SVC_DN}
+    assert ad.settings_from_env(env) is None
+    assert ad.settings_from_env(dict(env, OTHER="changed")) is None
+    assert len(caplog.records) == 1 and "CC_AD_BASE_DN" in caplog.text
+    env["CC_AD_BASE_DN"] = BASE
+    current = ad.settings_from_env(env)
+    assert current is not None and ad.settings_from_env(dict(env)) is current
+    env["CC_AD_RECHECK_S"] = "12"
+    assert ad.settings_from_env(env).recheck_s == 12
+
+
+@pytest.mark.parametrize("fail_at", ["ldap", "engine", "none"])
+def test_e4b_11_ldap_up_rollback(tmp_path, fail_at):  # FIX-E4B #11
+    import subprocess
+
+    script = Path(__file__).resolve().parents[3] / "scripts" / "ldap-up.sh"
+    (tmp_path / "ldap-up.sh").write_bytes(script.read_bytes())
+    (tmp_path / "lib.sh").write_text("""
+guard_not_production() { :; }
+load_env() { :; }
+STATE_DIR=$PWD CC_ROOT=$PWD CC_STACK_NAME=ccs1 CC_SECRETS_HOST_DIR=$PWD/secrets
+dc() {
+    echo "${CC_LDAP_OVERLAY:-0} $1 ${!#}" >> calls
+    if [[ $1 == up && ${!#} == "$FAIL_AT" && ${CC_LDAP_OVERLAY:-0} == 1 ]]; then
+        echo private-marker >&2
+        return 42
+    fi
+}
+""")
+    ca = tmp_path / "deploy/s1/ldap/make-ca.sh"
+    ca.parent.mkdir(parents=True)
+    ca.write_text('mkdir -p "$1"; touch "$1/ca.crt"')
+    (tmp_path / "ldap.env").write_text("CC_LDAP_PORT=47636\n")
+    (tmp_path / "ldap.on").touch()
+    result = subprocess.run(["bash", "ldap-up.sh", "up"], cwd=tmp_path, env={"PATH": os.environ["PATH"], "FAIL_AT": fail_at},
+                            capture_output=True, text=True, check=False)
+    calls = (tmp_path / "calls").read_text().splitlines()
+    if fail_at == "none":
+        assert result.returncode == 0 and (tmp_path / "ldap.on").exists()
+        assert calls == ["1 build ldap", "1 up ldap", "1 up engine"]
+    else:
+        assert result.returncode != 0 and not (tmp_path / "ldap.on").exists()
+        assert calls[-2:] == ["1 rm ldap", "0 up engine"]
+        assert "scripts/ldap-up.sh" in result.stderr
+        assert "private-marker" not in result.stdout + result.stderr
+
+
+def test_e4b_11_preparation_failure_stays_off(tmp_path):  # FIX-E4B #11
+    import subprocess
+
+    script = Path(__file__).resolve().parents[3] / "scripts" / "ldap-up.sh"
+    (tmp_path / "ldap-up.sh").write_bytes(script.read_bytes())
+    (tmp_path / "lib.sh").write_text("""
+guard_not_production() { :; }
+load_env() { :; }
+STATE_DIR=$PWD CC_ROOT=$PWD CC_STACK_NAME=ccs1 CC_SECRETS_HOST_DIR=$PWD/secrets
+openssl() { return 1; }
+dc() { touch called; }
+""")
+    result = subprocess.run(["bash", "ldap-up.sh", "up"], cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert result.returncode != 0 and "scripts/ldap-up.sh" in result.stderr
+    assert not any((tmp_path / name).exists() for name in ("ldap.on", "ldap.env", "called"))

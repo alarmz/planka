@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -117,6 +118,13 @@ class FakeDb:
             return _Result([{"auth_source": u["auth_source"], "external_id": u["external_id"],
                              "due": u["ad_checked_at"] is None or u["ad_checked_at"] <= self.now - timedelta(seconds=p[0])}
                             for u in self.users if u["id"] == p[1]])
+        if q.startswith("update engine.users set ad_checked_at = now() where id = %s and auth_source = 'ad'"):
+            assert "and (ad_checked_at is null or ad_checked_at <= now() - make_interval(secs => %s)) returning external_id" in q
+            u = self.by_id(p[0])
+            if u["auth_source"] != "ad" or (u["ad_checked_at"] and u["ad_checked_at"] > self.now - timedelta(seconds=p[1])):
+                return _Result([])
+            u["ad_checked_at"] = self.now
+            return _Result([{"external_id": u["external_id"]}])
         if q.startswith("update engine.users set ad_checked_at = now() where id = %s"):
             self.by_id(p[0])["ad_checked_at"] = self.now
             return _Result([])
@@ -127,8 +135,16 @@ class FakeDb:
 
 
 @pytest.fixture
-def db() -> FakeDb:
-    return FakeDb()
+def db(monkeypatch) -> FakeDb:
+    from cc_engine.domain import ad_login
+
+    database = FakeDb()
+    monkeypatch.setattr(ad_login, "_misses", ad_login.OrderedDict())
+    monkeypatch.setattr(ad_login, "monotonic", lambda: database.now.timestamp())
+    monkeypatch.delenv("CC_AD_PLANKA_RETRY_S", raising=False)
+    monkeypatch.setenv("CC_ENGINE_DB_DSN", "postgresql://unused")
+    monkeypatch.setattr(ad_login, "tx", lambda dsn: nullcontext(database), raising=False)
+    return database
 
 
 @pytest.fixture
@@ -497,6 +513,7 @@ def test_first_login_binds_the_one_planka_user_with_the_same_email(db, settings,
 
 def test_a_later_login_binds_a_user_who_was_not_bound_yet(db, settings, directory):  # ADR-0023 §2.6
     row = login(db, settings, directory)
+    db.now += timedelta(hours=1)  # FIX-E4B #8: retry after the miss expires
     assert db.by_id(row["id"])["planka_user_id"] is None
     login(db, settings, directory, planka_ids=PlankaUsers({"alice@corp.example": ["1357"]}))
     assert db.by_id(row["id"])["planka_user_id"] == "1357" and len(db.audit) == 1
@@ -569,6 +586,7 @@ def test_planka_is_only_asked_for_a_login_that_can_succeed(case, db, tmp_path, d
 
 def test_planka_is_asked_before_any_row_is_locked(db, settings, directory):  # ADR-0023 §2.6 (db/conn.py: no network call inside a lock)
     login(db, settings, directory)
+    db.now += timedelta(hours=1)  # FIX-E4B #8: retry after the miss expires
     seen: list[int] = []
 
     def planka(email: str) -> list[str]:
@@ -625,3 +643,63 @@ def test_default_planka_lookup_is_what_login_uses_and_its_failure_is_harmless(db
     monkeypatch.setattr(ad_login, "planka_ids_by_email", broken)
     row = ad_login.login(db, settings, "alice", ALICE_PW, connect=directory.connect)      # the signature auth.login uses
     assert row is not None and asked == ["alice@corp.example"] and db.by_id(row["id"])["planka_user_id"] is None
+
+
+@pytest.mark.parametrize("failure", ["down", "truncated"])
+def test_e4b_7_one_lookup_per_period_even_on_failure(db, settings, directory, failure):  # FIX-E4B #7
+    from cc_engine.domain import ad_login
+
+    user = login(db, settings, directory)
+    _session(db, user)
+    db.now += timedelta(seconds=900)
+    directory.binds.clear()
+    setattr(directory, failure, True)
+    competing = []
+
+    def connect(*args):
+        competing.append(recheck(db, settings, directory, user))
+        return directory.connect(*args)
+
+    assert ad_login.recheck(db, settings, user, connect=connect)
+    assert competing == [True] and len(directory.binds) == 1 and len(db.sessions) == 1
+    setattr(directory, failure, False)
+    del directory.entries[ALICE_DN]
+    db.now += timedelta(seconds=900)
+    assert not recheck(db, settings, directory, user) and db.sessions == []
+
+
+def test_e4b_7_stale_due_read_loses_claim(db, settings, directory, monkeypatch):  # FIX-E4B #7
+    user = login(db, settings, directory)
+    db.now += timedelta(seconds=900)
+    directory.binds.clear()
+    execute = db.execute
+
+    def raced(sql, params):
+        result = execute(sql, params)
+        if "as due" in sql:
+            db.by_id(user["id"])["ad_checked_at"] = db.now  # another request won after our read
+        return result
+
+    monkeypatch.setattr(db, "execute", raced)
+    assert recheck(db, settings, directory, user)
+    assert directory.binds == []
+
+
+@pytest.mark.parametrize(("value", "period"), [(None, 3600), ("15", 15), ("bad", 3600)])
+def test_e4b_8_retry_miss_after_period(db, settings, directory, monkeypatch, value, period):  # FIX-E4B #8
+    from cc_engine.domain import ad_login
+
+    now = 100
+    monkeypatch.setattr(ad_login, "monotonic", lambda: now, raising=False)
+    monkeypatch.delenv("CC_AD_PLANKA_RETRY_S", raising=False)
+    if value:
+        monkeypatch.setenv("CC_AD_PLANKA_RETRY_S", value)
+    planka = PlankaUsers()
+    row = login(db, settings, directory, planka_ids=planka)
+    planka.found["alice@corp.example"] = ["1357"]
+    now += period - 1
+    assert login(db, settings, directory, planka_ids=planka)["id"] == row["id"]
+    assert len(planka.asked) == 1 and db.audit == []
+    now += 1
+    login(db, settings, directory, planka_ids=planka)
+    assert len(planka.asked) == 2 and db.by_id(row["id"])["planka_user_id"] == "1357"

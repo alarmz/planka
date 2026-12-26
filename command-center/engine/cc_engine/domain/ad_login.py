@@ -9,14 +9,18 @@ No row lock is held while the directory or Planka is being asked (either may blo
 from __future__ import annotations
 
 import logging
+import os
+from collections import OrderedDict
 from collections.abc import Callable
+from threading import Lock
+from time import monotonic
 from typing import Any
 
 import psycopg
 
 from cc_engine import config
 from cc_engine.adapters.planka.client import Planka
-from cc_engine.db.conn import Conn
+from cc_engine.db.conn import Conn, tx
 from cc_engine.domain import ad, service, users
 
 log = logging.getLogger("cc_engine.ad")
@@ -38,17 +42,36 @@ def planka_ids_by_email(email: str) -> list[str]:
     return [str(u["id"]) for u in items if isinstance(u.get("email"), str) and u["email"].strip().lower() == wanted]
 
 
-def _planka_match(email: str | None, planka_ids: PlankaIds | None) -> str | None:
-    """The Planka user to bind (ADR-0023 §2.6): the only one with this e-mail address. None when there is none, more than
-    one, or Planka cannot be asked - which never fails the login."""
-    if not email:
+_misses: OrderedDict[tuple[str, str], float] = OrderedDict()
+_misses_lock = Lock()
+
+
+def _planka_match(who: ad.AdIdentity, planka_ids: PlankaIds | None) -> str | None:
+    """Only a unique match can bind. Keep bounded, process-local misses, never a positive identity."""
+    if not who.email:
         return None
+    key = (who.external_id, who.email.strip().lower())
     try:
-        found = list((planka_ids or planka_ids_by_email)(email))
-    except Exception as e:  # noqa: BLE001 - whatever goes wrong with Planka, the AD login itself has succeeded
+        retry = int(os.environ.get("CC_AD_PLANKA_RETRY_S", "3600"))
+    except ValueError:
+        retry = 3600
+    with _misses_lock:
+        last = _misses.get(key)
+        if last is not None and monotonic() - last < (retry if retry > 0 else 3600):
+            return None
+        _misses.pop(key, None)
+    try:
+        found = list((planka_ids or planka_ids_by_email)(who.email))
+    except Exception as e:  # noqa: BLE001 - Planka failures must not fail AD login
         log.warning("Planka user lookup for an AD login failed (%s)", type(e).__name__)
-        return None
-    return str(found[0]) if len(found) == 1 else None
+        found = []
+    if len(found) == 1:
+        return str(found[0])
+    with _misses_lock:
+        _misses[key] = monotonic()
+        if len(_misses) > 4096:
+            _misses.popitem(last=False)
+    return None
 
 
 def _bind_planka(conn: Conn, row: dict[str, Any], planka_id: str | None) -> None:
@@ -105,7 +128,7 @@ def login(conn: Conn, settings: ad.AdSettings | None, username: str, password: s
         return None
     if seen is not None and seen["disabled"]:
         return None
-    planka_id = _planka_match(who.email, planka_ids) if seen is None or seen["planka_user_id"] is None else None
+    planka_id = _planka_match(who, planka_ids) if seen is None or seen["planka_user_id"] is None else None
 
     known = _locked(conn, who.external_id)
     row: dict[str, Any] | None = None
@@ -142,12 +165,17 @@ def recheck(conn: Conn, settings: ad.AdSettings | None, user: dict[str, Any], co
                           from engine.users where id = %s""", [settings.recheck_s, user["id"]]).fetchone()
     if row is None or row["auth_source"] != "ad" or not row["due"]:
         return True
+    # Commit the claim before LDAP, leaving no lock across the lookup. Two readers may both have seen "due".
+    with tx(os.environ["CC_ENGINE_DB_DSN"]) as claim:
+        claimed = claim.execute("""update engine.users set ad_checked_at = now() where id = %s and auth_source = 'ad'
+                                   and (ad_checked_at is null or ad_checked_at <= now() - make_interval(secs => %s))
+                                   returning external_id""", [user["id"], settings.recheck_s]).fetchone()
+    if claimed is None:
+        return True
     try:
-        alive = ad.lookup(settings, str(row["external_id"]), connect) is not None
-    except ad.AdUnavailable:            # ad.SearchIncomplete included
-        alive = True                                # "cannot confirm" must not log anyone out; ask again after the next period
+        alive = ad.lookup(settings, str(claimed["external_id"]), connect) is not None
+    except ad.AdUnavailable:  # includes truncated searches
+        return True
     if not alive:
         users.revoke_sessions(conn, user["id"])
-        return False
-    conn.execute("update engine.users set ad_checked_at = now() where id = %s", [user["id"]])
-    return True
+    return alive
