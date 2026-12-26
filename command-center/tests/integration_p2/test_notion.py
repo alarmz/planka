@@ -22,9 +22,11 @@ CRED = GLOBAL + "/credential"
 def setup():
     s = Stack()
     pid = s.seed_board("N7-" + uuid4().hex[:8])["project_id"]
-    for role in ("owner", "repo_admin"):
-        args = ["--project-id", pid] if role == "owner" else []
-        admin("grant", "--username", s.env["CC_OWNER_USERNAME"], "--role", role, *args)
+    name = s.env["CC_OWNER_USERNAME"]
+    # the owner identity is no repo_admin on this stack (R4-001, PM8-003): the role is taken back when this fixture added it
+    had = "repo_admin" in s.engine_as("owner").get(API + "/me").body["roles"]
+    admin("grant", "--username", name, "--role", "owner", "--project-id", pid)
+    admin("grant", "--username", name, "--role", "repo_admin")
     owner, op = s.engine_as("owner"), s.engine_as("operator")
     assert owner.get(GLOBAL).body["fake"] is True
     fake = Client(os.environ["CC_NOTION_API_BASE"])
@@ -35,6 +37,8 @@ def setup():
         yield owner, op, pid, API + "/projects/" + pid + "/notion", fake, body
     finally:
         owner.req("DELETE", CRED, {"password": body["password"]})
+        if not had:
+            admin("revoke", "--username", name, "--role", "repo_admin")
 
 
 def test_credentials(setup):  # N7-R1,R2,R4

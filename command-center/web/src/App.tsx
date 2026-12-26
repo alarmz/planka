@@ -21,7 +21,7 @@ import { Login, LogoutButton, NoAccessHint, PasswordGate, type Me } from './logi
 import { AuthSettingsPage } from './p2-auth';
 import { ImportPage } from './p2-import';
 import { ArchiveButton, IntegrationsPage, ProjectNotionPage } from './p2-notion';
-import { canArchiveTask, shellMode } from './shell';
+import { canArchiveTask, paletteMounted, shellMode } from './shell';
 import { ProposalPage, ProposalsPage } from './p2-proposals';
 import { ProjectMembersPage, UsersPage } from './p2-users';
 import { TasksPage } from './tasks';
@@ -87,7 +87,8 @@ function Shell({ children, go }: { children: ReactNode; go: (p: string) => void 
   );
   const mode = shellMode(me);
   // Nothing of the signed-in app is rendered before the Engine said who this is (review P2-RW4 #1).
-  if (mode === 'loading') return <div className="app" data-testid="shell-loading"><main><p className="muted">載入中…</p></main></div>;
+  // (the command menu sits at the same place as in the full frame below, so one opened this early stays open)
+  if (mode === 'loading') return <div className="app" data-testid="shell-loading">{null}<main><p className="muted">載入中…</p></main>{paletteMounted(mode) && <Palette go={go} />}</div>;
   if (mode === 'failed') {
     return (
       <div className="app" data-testid="shell-failed">
@@ -99,7 +100,7 @@ function Shell({ children, go }: { children: ReactNode; go: (p: string) => void 
     );
   }
   // A person who must change their password gets that form alone: no menu, no sync status, no command menu.
-  if (mode === 'password') return <div className="app" data-testid="shell-password"><main><PasswordGate me={me.data ?? null}>{null}</PasswordGate></main></div>;
+  if (mode === 'password') return <div className="app"><main><PasswordGate me={me.data ?? null}>{null}</PasswordGate></main></div>;
   return (
     <div className="app">
       <header className="top">
@@ -123,7 +124,7 @@ function Shell({ children, go }: { children: ReactNode; go: (p: string) => void 
       <main>
         <PasswordGate me={me.data ?? null}><PollWarnings>{children}</PollWarnings></PasswordGate>
       </main>
-      <Palette go={go} />
+      {paletteMounted(mode) && <Palette go={go} />}
     </div>
   );
 }

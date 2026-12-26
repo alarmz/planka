@@ -63,12 +63,13 @@ test('I7-105 | 綁定既有看板：表單檢查、取消、兩種 409、鍵盤�
   const restore = [await setRole(request, 'operator', 'project_creator', true)];
   try {
     const importer = await engineLogin(request, 'operator');
-    const planka = dbq<{ planka_user_id: string | null }>('select planka_user_id from engine.users where username = $1',
-      [env().CC_OPERATOR_USERNAME])[0]?.planka_user_id;
-    expect(planka, 'operator is linked to a Planka identity').toBeTruthy();
     const service = env().CC_PLANKA_SERVICE_USER_ID;
     expect(service, 'Planka service user id known').toMatch(/^\d+$/);
     const pk = await PlankaS1.login(request);
+    // scripts/env-up.sh links the operator to the stack's Planka administrator, the account PlankaS1 signs in with (the
+    // read-only database role of the tests may not read engine.users)
+    const planka = (await pk.me()).id;
+    expect(planka, 'operator is linked to a Planka identity').toBeTruthy();
     const { boardId, lists } = await plankaBoard(pk, `I7-105-${Date.now()}`);
     const a = await startImport(importer);
     const b = await startImport(importer);

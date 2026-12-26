@@ -13,3 +13,7 @@ export function shellMode(me: { data?: Me | null; error?: unknown }): ShellMode 
 
 /** The Engine archives a task to Notion only once it is done (ADR-0025 §2.3); the button is not offered before. */
 export const canArchiveTask = (state: string): boolean => state === 'DONE';
+
+/** The command menu listens for its shortcut from the first render on (a Ctrl+K pressed while /me is on its way is not
+ *  lost); it is absent for someone who must change their password and when the identity could not be read. */
+export const paletteMounted = (mode: ShellMode): boolean => mode === 'loading' || mode === 'ready';

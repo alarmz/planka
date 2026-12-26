@@ -104,7 +104,7 @@ test('§16 登入設定與強制改密碼', async ({ page }) => {
   const temporary = String(Object.entries(reset.body).find(([k]) => /password/i.test(k))?.[1] ?? '');
   expect(temporary.length, 'the answer carries the one-time password').toBeGreaterThan(8);
   await uiLogin(page, { username: NEWCOMER, password: temporary });
-  await expect(page.getByTestId('shell-password')).toBeVisible();
+  await expect(page.getByTestId('password-gate')).toBeVisible();
   await shot(page, '31-change-password');
 });
 
