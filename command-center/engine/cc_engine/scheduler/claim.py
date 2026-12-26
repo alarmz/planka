@@ -109,10 +109,41 @@ def lease(conn: Conn, agent: dict[str, Any], t: dict[str, Any], actor: str, cid:
             "fencing_token": token, "expires_at": service.iso(ls["expires_at"])}
 
 
+def _plan(conn: Conn, agent: dict[str, Any], actor: str, cid: str | None) -> dict[str, Any] | None:
+    p = conn.execute("""select p.id from engine.project_proposals p join engine.users u on u.id=p.proposer_id
+                        where p.status='planning' and not u.disabled and
+                        (p.project_id is null or (exists (select 1 from engine.agent_projects ap
+                         where ap.agent_id=%s and ap.project_id=p.project_id) and exists
+                         (select 1 from engine.project_grants g where g.user_id=p.proposer_id
+                          and g.project_id=p.project_id and g.role in ('operator','owner'))))
+                        and not exists (select 1 from engine.attempts a where a.proposal_id=p.id
+                          and a.state in ('queued','leased','running','recovery_pending'))
+                        order by p.created_at,p.id limit 1 for update of p skip locked""", [agent["id"]]).fetchone()
+    if not p:
+        return None
+    att = must(conn.execute("""insert into engine.attempts(proposal_id,stage_kind,seq,agent_id,lease_epoch,state)
+                               select %s,'plan',count(*)+1,%s,nextval('engine.lease_epoch_seq'),'leased'
+                               from engine.attempts where proposal_id=%s returning id,lease_epoch""", [p["id"], agent["id"], p["id"]]).fetchone())
+    token = secrets.token_urlsafe(32)
+    ls = must(conn.execute("""insert into engine.leases(agent_id,attempt_id,epoch,fencing_token_hash,expires_at)
+                              values (%s,%s,%s,%s,engine.now()+make_interval(secs => %s)) returning expires_at""",
+                           [agent["id"], att["id"], att["lease_epoch"], token_hash(token), ACK_TIMEOUT_S]).fetchone())
+    service.audit(conn, actor, "planning.lease", f"proposal:{p['id']}", "ok", cid)
+    return {"task_id": None, "agent_id": str(agent["id"]), "attempt_id": str(att["id"]), "epoch": att["lease_epoch"],
+            "fencing_token": token, "expires_at": service.iso(ls["expires_at"])}
+
+
 def schedule(conn: Conn, actor: str, agent_id: Any | None = None, fresh_s: int = AGENT_FRESH_S, cid: str | None = None) -> list[dict[str, Any]]:
     """One scheduler pass inside the caller's transaction. Returns the leases created (with plain tokens)."""
     out = []
     for agent in _eligible_agents(conn, agent_id, fresh_s):
+        if "plan" in agent["capabilities"]:
+            if work := _plan(conn, agent, actor, cid):
+                out.append(work)
+                continue
+            agent = {**agent, "capabilities": [c for c in agent["capabilities"] if c != "plan"]}
+            if not agent["capabilities"]:
+                continue
         t = _pick_task(conn, agent)
         if t is None or not _within_limit(conn, t["project_id"]):
             continue

@@ -271,6 +271,9 @@ def cmd_board_add_waiting(a: argparse.Namespace) -> int:
 
 
 def cmd_register_agent(a: argparse.Namespace) -> int:
+    if not a.project_id and set(a.capability) != {"plan"}:
+        print("--project-id required unless registering a plan-only agent", file=sys.stderr)
+        return 2
     if a.unix_user not in UNIX_USERS:
         print(f"unix user must be one of the eight agent accounts: {sorted(UNIX_USERS)}", file=sys.stderr)
         return 2
@@ -525,7 +528,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--unix-user", required=True)
     s.add_argument("--provider", required=True, choices=("claude", "codex"))
     s.add_argument("--capability", required=True, action="append")
-    s.add_argument("--project-id", required=True, action="append", help="allowed project (repeatable); no project = no work")
+    s.add_argument("--project-id", default=[], action="append", help="allowed project (repeatable); optional for plan-only agents")
     s.add_argument("--token-out", required=True)
     s.set_defaults(fn=cmd_register_agent)
     s = sub.add_parser("agent-state")

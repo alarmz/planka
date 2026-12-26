@@ -31,6 +31,9 @@ _CODEX_SANDBOX = {"dev": "workspace-write", "review": "read-only", "validation":
 
 
 def command(dialect: str, stage: str) -> list[str]:
+    if stage == "plan":
+        from cc_runner import plan
+        return plan.command(dialect)
     if dialect not in DIALECTS or stage not in STAGES:
         raise ValueError(f"no live provider for {dialect}/{stage}")
     if dialect == "codex":
@@ -91,6 +94,9 @@ _VERDICT_RULES = """\
 
 def prompt(instr: dict[str, Any], envelope: dict[str, Any]) -> str:
     stage = str(envelope.get("stage_kind", "dev"))
+    if stage == "plan":
+        from cc_runner import plan
+        return plan.prompt(instr)
     if stage not in STAGES:
         raise ValueError(f"no live provider for stage {stage}")
     base, cand = envelope.get("base_sha"), envelope.get("candidate_sha")
