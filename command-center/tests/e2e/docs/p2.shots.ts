@@ -145,7 +145,9 @@ test('§17 提出新專案與 AI 起草', async ({ page }) => {
   await page.goto(`${engineUrl()}/proposals?new=1`);
   await expect(page.getByTestId('proposal-form')).toBeVisible();
   await page.getByTestId('proposal-idea').fill('客服常常要查某段期間的訂單。想做一個「訂單匯出」：選日期區間與欄位，匯出成 CSV，先給客服部用。');
-  await shot(page, '32-proposal-new', true);
+  // the form alone: the list below it holds whatever other runs left on the shared test stack
+  await page.waitForTimeout(800);
+  await page.getByTestId('proposal-form').screenshot({ path: path.join(OUT, '32-proposal-new.png') });
 
   // planning work other runs left behind would be handed to the demo agent first: it is rejected (test stack only)
   const left = (await admin.ok<{ items: { id: string; status: string; project_id: string | null; version: number }[] }>('/proposals')).items;
@@ -182,6 +184,8 @@ test('§18 匯入既有專案', async ({ page }) => {
   expect((await admin.call('POST', `/imports/${started.body.id}/assess`, { data: {} })).status).toBe(200);
   await page.goto(`${engineUrl()}/projects/import/${started.body.id}`);
   await expect(page.getByTestId('import-page')).toBeVisible();
+  // a finished step is folded once the page moves on to the next one: open the assessment again for the picture
+  if (!(await page.getByTestId('import-assess-item').first().isVisible())) await page.getByTestId('import-step-2-toggle').click();
   await expect(page.getByTestId('import-assess-item').first()).toBeVisible();
   await shot(page, '35-import-start', true);
   expect((await admin.call('PUT', `/imports/${started.body.id}/board`, { data: { mode: 'create', name: `app2 匯入示範 ${Date.now() % 10000}` } })).status).toBe(200);
