@@ -1,5 +1,6 @@
 """Run serially against a disposable stack with cc_testkit.fake_notion and shared test secrets."""
 
+import hashlib
 import json
 import os
 import time
@@ -8,6 +9,7 @@ from uuid import uuid4
 
 import pytest
 from cc_testkit.dbw import execute
+from cc_testkit.fleet import register
 from cc_testkit.http import Client
 from cc_testkit.stack import Stack, admin, idem
 
@@ -36,7 +38,7 @@ def setup():
 
 
 def test_credentials(setup):  # N7-R1,R2,R4
-    owner, op, _, _, _, body = setup
+    owner, op, _, _, fake, body = setup
     assert op.req("PUT", CRED, body).status == 403
     assert owner.req("PUT", CRED, {**body, "password": uuid4().hex}).status == 403
     status = owner.get(GLOBAL).body
@@ -54,15 +56,30 @@ def test_credentials(setup):  # N7-R1,R2,R4
         end $$; select t from hits""",
         needle=body["key"],
     ) == ["t"]
+    # FIX-E6 M6: bytea is hex-escaped in to_jsonb. Check the bytes and effective grants directly.
+    assert execute(
+        """select position(convert_to(:'needle','UTF8') in ciphertext) from engine.integration_secrets where integration='notion';
+        select has_any_column_privilege('cc_engine_ro','engine.integration_secrets','SELECT')""",
+        needle=body["key"],
+    ) == ["0", "f"]
     path = Path(os.environ["CC_SECRETS_DIR"]) / "notion/token"
     path.parent.mkdir(exist_ok=True)
+    file_value = uuid4().hex
     with path.open("x") as f:
-        path.chmod(0o600)
-        f.write(uuid4().hex)
+        path.chmod(0o640)
+        f.write(file_value)
     try:
-        assert owner.get(GLOBAL).body["source"] == "file"
+        status = owner.get(GLOBAL).body
+        assert status["source"] == "file" and status["status"] == "configured" and status["last4"] == file_value[-4:]
+        assert fake.post("/control", {"reset": True, "require_sha256": hashlib.sha256(file_value.encode()).hexdigest()}).status == 200
+        assert owner.post(GLOBAL + "/test").body["status"] == "configured"
+        assert fake.get("/calls").body[-1]["path"] == "/v1/users/me"
+        denied = owner.req("DELETE", CRED, {"password": body["password"]})  # FIX-E6 m6
+        assert denied.status == 409 and "file" in denied.body["message"].lower()
     finally:
         path.unlink()
+    assert owner.get(GLOBAL).body["source"] == "database"
+    assert owner.post(GLOBAL + "/test").body["status"] == "invalid"
 
 
 def configure(setup):  # N7-R5,R12
@@ -121,17 +138,39 @@ def test_preview_update_and_auto(setup):  # N7-R5,R6,R10,R11,R12
     assert submit(op, path, {}).body["state"] == "done"
     assert fake.get("/calls").body == calls
     execute("update engine.specs set title='Updated' where project_id=:'pid'", pid=pid)
+    assert op.post(path + "/preview").status == 200
+    execute("update engine.notion_previews set stamp='2000-01-01' where project_id=:'pid'", pid=pid)
     assert submit(op, path, {}).body["state"] == "pending"
+    assert execute("select stamp::timestamptz > now()-interval '1 minute' from engine.notion_archives where project_id=:'pid'", pid=pid) == ["t"]  # m7
     assert wait(owner, path, "done")["url"] == done["url"]
     assert sum(c["path"] == "/v1/pages" for c in fake.get("/calls").body) == 1
+    since = "select since from engine.notion_settings where project_id=:'pid'"
+    started = execute(since, pid=pid)
     assert owner.req("PUT", url, {**config, "auto": ["spec"]}).status == 200
+    assert execute(since, pid=pid) == started  # FIX-E6 m2
     wait(owner, approved(setup), "done")
+    # FIX-E6 m1: even a non-DONE transition must be covered by the next scan.
+    event = execute(
+        """insert into engine.outbox(project_id,aggregate_id,aggregate_version,type,payload)
+        values(:'pid',gen_random_uuid(),1,'task.transitioned','{"to":"READY"}') returning event_id""", pid=pid,
+    )[0]
+    for _ in range(40):
+        if execute(
+            """select 1 from engine.notion_settings s join engine.outbox o using(project_id)
+            where o.event_id=:'event' and s.cursor_seq>=o.stream_seq""", event=event,
+        ) == ["1"]:
+            break
+        time.sleep(0.25)
+    else:
+        pytest.fail("cursor did not advance past an unrelated event")
     assert owner.req("PUT", url, {**config, "expected_version": 2, "enabled": False}).status == 200
+    assert execute(since, pid=pid) == started
     count = len(fake.get("/calls").body)
     disabled = approved(setup)
     time.sleep(3)
     assert owner.get(disabled).body["state"] is None and len(fake.get("/calls").body) == count
     assert owner.req("PUT", url, {**config, "expected_version": 3, "auto": ["spec"]}).status == 200
+    assert execute(since, pid=pid) != started
     assert owner.req("DELETE", CRED, {"password": body["password"]}).status == 200
     count = len(fake.get("/calls").body)
     removed = approved(setup)
@@ -156,6 +195,21 @@ def test_failure_then_resend(setup):  # N7-R9
     assert execute("select count(*) from engine.attentions where project_id=:'pid' and dedup_key like 'notion:%'", pid=pid) == ["1"]
     assert submit(owner, path, {}).status == 200
     wait(owner, path, "done")
+    assert execute("select state from engine.attentions where dedup_key=:'key'", key=f"notion:{pid}:spec:{path.split('/')[-1]}") == ["resolved"]  # m5
+
+
+def test_permanent_failures(setup):  # N7-R9,R12 FIX-E6 m4
+    owner, _, _, _, fake, _ = setup
+    configure(setup)
+    path = approved(setup)
+    confirm = {"confirm": owner.post(path + "/preview").body["digest"]}
+    for status in (400, 403, 404, 401):
+        assert fake.post("/control", {"failures": [status]}).status == 200
+        assert submit(owner, path, confirm).status == 200
+        confirm = {}
+        failed = wait(owner, path, "failed")
+        assert failed["attempts"] == 1 and failed["last_error"]
+        assert owner.get(GLOBAL).body["status"] == ("invalid" if status == 401 else "configured")
 
 
 def seed_doc(pid, kind):
@@ -198,3 +252,52 @@ def test_consent_by_kind_and_events(setup):  # N7-R8,R10,R11
     assert owner.req("PUT", url, {**config, "auto": ["task", "run"]}).status == 200
     for kind in ("task", "run"):
         wait(owner, url + "/" + kind + "/" + seed_doc(pid, kind), "done")
+
+
+def test_database_schema_and_delivery(setup):  # N7-R5,R6,R10 FIX-E6 M4
+    owner, _, pid, url, fake, _ = setup
+    target = next(item for item in owner.get(url + "/destinations").body["items"] if item["kind"] == "database")
+    body = {"destination": target["id"], "kind": "database", "auto": [], "enabled": True, "expected_version": 0}
+    wrong = {"Name": {"type": "title"}, "類型": {"type": "number"}}
+    assert fake.post("/control", {"properties": wrong}).status == 200
+    rejected = owner.req("PUT", url, body)
+    assert rejected.status == 409
+    for name in ("類型", "專案", "版本", "狀態", "Command Center", "歸檔時間", "rich_text", "url", "date"):
+        assert name in rejected.body["message"]
+    assert owner.get(url).body["version"] == 0
+    assert all(call["method"] == "GET" or call["path"] == "/v1/search" for call in fake.get("/calls").body)
+    assert fake.post("/control", {"reset": True}).status == 200
+    assert owner.req("PUT", url, body).status == 200
+    assert any(call["method"] == "GET" and call["path"] == "/v1/databases/" + target["id"] for call in fake.get("/calls").body)
+    path = approved(setup)
+    preview = owner.post(path + "/preview").body
+    assert preview["properties"]["Name"]["title"][0]["text"]["content"] == "N7"
+    assert submit(owner, path, {"confirm": preview["digest"]}).status == 200
+    wait(owner, path, "done")
+    sent = next(call for call in fake.get("/calls").body if call["path"] == "/v1/pages")
+    assert sent["body"]["properties"] == preview["properties"]
+    assert sent["body"]["parent"] == {"database_id": target["id"]}
+
+
+def test_agent_denied_every_route(tmp_path):  # FIX-E6 m11, contract §3.1
+    stack = Stack()
+    pid = stack.seed_board("N7-" + uuid4().hex[:8])["project_id"]
+    agent = stack.runner(register(tmp_path, "codex-ai01", [pid])["token_file"])
+    project = f"{API}/projects/{pid}/notion"
+    doc = project + "/spec/" + str(uuid4())
+    settings = {"expected_version": 0, "destination": str(uuid4()), "kind": "page", "enabled": True, "auto": []}
+    for method, path, data in (
+        ("GET", GLOBAL, None),
+        ("PUT", CRED, {"key": uuid4().hex, "password": uuid4().hex}),
+        ("DELETE", CRED, {"password": uuid4().hex}),
+        ("POST", GLOBAL + "/test", None),
+        ("GET", project, None),
+        ("PUT", project, settings),
+        ("GET", project + "/destinations", None),
+        ("GET", project + "/adrs", None),
+        ("GET", doc, None),
+        ("POST", doc + "/preview", {}),
+        ("POST", doc + "/archive", {}),
+    ):
+        response = agent.req(method, path, data, headers={"Idempotency-Key": idem()})
+        assert response.status in (401, 403), (method, path, response.status)
