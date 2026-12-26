@@ -20,8 +20,12 @@ test('G7-102 | 請 AI 起草的按鈕、權限與進行中狀態', {
   const note = `G7-102 ${Date.now()} 為訂單匯出寫一份規格`;
 
   await webLogin(page, 'viewer');
+  // RW3: the button depends on the role query; "no button" only counts once that query has answered with the viewer role
+  const roleAnswer = page.waitForResponse((r) => r.url().includes(`/api/v1/dashboard?project_id=${seeded.projectId}`) && r.status() === 200);
   await page.goto(url);
   await expect(page.getByTestId('project-tab-specs')).toBeVisible();
+  const dash = await (await roleAnswer).json() as { projects: { id: string; role: string }[] };
+  expect(dash.projects.find((p) => p.id === seeded.projectId)?.role, 'the page was told this is a viewer').toBe('viewer');
   await expect(page.getByTestId('ai-draft-open'), 'a viewer may not ask for a draft').toHaveCount(0);
 
   await page.context().clearCookies();

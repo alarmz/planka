@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { ApiError } from '../../web/src/api';
 // The root tsconfig has no `jsx` option (TS6142); web/src itself is type-checked by `npx tsc -p web`.
 // @ts-ignore TS6142
-import { AiDraftButton, AI_APPROVAL_NOTE, answerBody, answerProblem, canAskDraft, canPickTarget, canPropose, confirmText, draftProgress, errorText, personLabel, pollMs, proposalActions, ProposalList, ProposalView, REJECTABLE, reasonText, sourceLabel, SpecAuthorLabel, STATUS_LABEL, statusLabel, submitBody, taskRows, textProblem, TEXT_MAX } from '../../web/src/p2-proposals';
+import { AiDraftButton, AI_APPROVAL_NOTE, ANSWER_MAX, answerBody, answerProblem, ATTACH_MAX, ATTACH_MAX_BYTES, ATTACH_NOTICE, AuxProblem, auxState, awaitingFresh, canAskDraft, canPickTarget, canPropose, ConfirmPanel, confirmText, decisionBody, draftDoneText, draftProgress, DraftStatusLine, draftWatch, errorText, isSpecDraftRequest, mustForget, newEntry, OwnerField, ownerOptions, ownerProblem, ownerSummary, personLabel, pinDecision, pinProblem, planUploads, pollMs, proposalActions, ProposalList, ProposalView, REJECTABLE, reasonText, resultUnknown, roleAuxState, sourceLabel, SpecAuthorLabel, STATUS_LABEL, statusLabel, storeLocked, submissionKeys, submitBody, taskRows, textProblem, TEXT_MAX } from '../../web/src/p2-proposals';
 
 type Me = { id: string; roles: string[]; owns_projects: boolean };
 type P = Record<string, unknown>;
@@ -73,6 +73,14 @@ test('W3-1 清單：每列有構想摘要、來源、狀態、owner、時間；�
   expect(html).toContain('>agent<');
   expect(html, 'the summary is cut').not.toContain(long);
   expect(html).toContain('…');
+  // RW3 測試有效性 (U62): every row carries its own source, owner and time
+  const rows = html.split('data-testid="proposal-row"').slice(1);
+  const when = new Date('2026-12-26T01:02:03Z').toLocaleString('zh-TW', { hour12: false });
+  for (const row of rows) expect(row, 'each row shows the time').toContain(when);
+  expect(rows[0]).toContain('>人<');
+  expect(rows[0]).toContain('bob');
+  expect(rows[1]).toContain('>agent<');
+  expect(rows[1], 'the second proposal is owned by the viewer').toContain('>你<');
 });
 
 test('W3-1 空清單說明這一頁是做什麼的', () => {
@@ -117,12 +125,17 @@ test('W3-2 送出的內容：選填欄位沒填就不送；附件沒勾同意就
 test('W3-3 失敗原因有中文對照；不認得的原因帶原始代碼', () => {
   for (const r of ['secret_detected', 'invalid_document', 'invalid_proposal', 'unknown_key', 'cycle', 'duplicate_key', 'self_dependency',
     'capability', 'too_many', 'provider_failed', 'permission_denied', 'workspace_error', 'tree_not_clear', 'draft_refused', 'owner_required',
-    'project_access_denied', 'attachment_unavailable', 'proposer_unavailable', 'artifact_tampered', 'unsupported_type', 'cancel']) {
+    'project_access_denied', 'attachment_unavailable', 'proposer_unavailable', 'artifact_tampered', 'unsupported_type', 'cancel',
+    'deadline_exceeded', 'no_progress']) {
     expect(reasonText(r), r).toMatch(/[一-鿿]/);
     expect(reasonText(r), r).not.toContain(r);
   }
   expect(reasonText('cycle')).toContain('循環');
   expect(reasonText('secret_detected')).toContain('機密');
+  // FIX-W3 minor「已知錯誤仍只顯示代碼」: the two ways the Engine stops a planning attempt, with what to do next
+  expect(reasonText('deadline_exceeded')).toContain('時間上限');
+  expect(reasonText('no_progress')).toContain('沒有進度');
+  for (const r of ['deadline_exceeded', 'no_progress']) expect(reasonText(r), r).toContain('重新提出');
   expect(reasonText('weird_new')).toBe('規劃失敗（weird_new）');
   expect(reasonText(null)).toBe('');
 });
@@ -146,12 +159,17 @@ test('W3-3 提案頁：構想、狀態、規格草稿（markdown）、任務清�
   expect(html, 'markdown is rendered').toContain('<strong>十點</strong>');
   expect(html.match(/data-testid="proposal-task"/g)).toHaveLength(3);
   expect(html).toContain('訂單 API');
+  // RW3 測試有效性 (U139): the prerequisite and parent columns, by title
+  const task = (key: string) => html.split(`data-key="${key}"`)[1].split('</tr>')[0];
+  expect(task('api')).toContain('>無<');
+  expect(task('ui-list')).toContain('訂單 API、ghost');
+  expect(task('ui-list')).toContain('>訂單畫面<');
 });
 
 test('W3-3 失敗的提案顯示中文原因；規劃中但上一次失敗也說明', () => {
   const failed = view(prop({ status: 'failed', reason: 'cycle', failures: 3 }), alice);
   expect(failed).toContain('data-testid="proposal-reason"');
-  expect(failed).toContain(reasonText('cycle'));
+  expect(failed, 'RW3 測試有效性 (U151): the sentence itself, not whatever reasonText returns').toContain('失敗原因：任務清單的前置關係形成循環');
   const retry = view(prop({ status: 'planning', reason: 'invalid_proposal', failures: 1 }), alice);
   expect(retry).toContain('data-testid="proposal-retry"');
   expect(retry).toContain('第 1 次');
@@ -210,7 +228,7 @@ test('W3-4 可拒絕的狀態與身分：待受理、規劃中、等待回答、
 
 test('W3-4 已建立／草稿完成 → 連到規格頁；已拒絕沒有任何動作', () => {
   const created = prop({ status: 'created', project_id: PROJECT, spec_id: SPEC });
-  expect(proposalActions(created, bob)).toEqual([{ key: 'open_spec', label: '前往新專案的規格頁', href: `/specs/${SPEC}` }]);
+  expect(proposalActions(created, bob, 'owner')).toEqual([{ key: 'open_spec', label: '前往新專案的規格頁', href: `/specs/${SPEC}` }]);
   expect(proposalActions(prop({ status: 'drafted', project_id: PROJECT, spec_id: SPEC }), alice, 'operator'))
     .toEqual([{ key: 'open_spec', label: '前往規格頁看新草稿', href: `/specs/${SPEC}` }]);
   expect(keys(prop({ status: 'rejected' }), bob)).toEqual([]);
@@ -232,7 +250,7 @@ test('W3-4 畫面只出現可用的動作按鈕', () => {
   const stranger = view(p, dave);
   expect(stranger).not.toContain('data-testid="proposal-reject"');
   expect(stranger).toContain('data-testid="proposal-no-actions"');
-  const created = view(prop({ status: 'created', project_id: PROJECT, spec_id: SPEC }), bob);
+  const created = view(prop({ status: 'created', project_id: PROJECT, spec_id: SPEC }), bob, { projectRole: 'owner' });
   expect(created).toContain(`href="/specs/${SPEC}"`);
 });
 
@@ -305,7 +323,8 @@ test('W3-5 請 AI 起草：operator／owner 才看得到；沒有 specId 是「�
 
 test('W3-5 起草進度：進行中 → 完成導向規格頁；失敗顯示原因；有問題時引導到提案頁', () => {
   const base = { project_id: PROJECT, spec_id: SPEC };
-  expect(draftProgress(prop({ ...base, status: 'planning' }))).toEqual({ kind: 'working', text: 'AI 正在起草，完成後會自動帶你到規格頁。' });
+  // FIX-W3 #3: the page is never changed for the person, so the text no longer promises it
+  expect(draftProgress(prop({ ...base, status: 'planning' }))).toEqual({ kind: 'working', text: 'AI 正在起草。完成後這裡會出現「載入新版本」，不會自動換頁。' });
   expect(draftProgress(prop({ ...base, status: 'planning', failures: 1, reason: 'invalid_proposal' })).text).toContain('第 1 次');
   expect(draftProgress(prop({ ...base, status: 'drafted', revision_id: PID }))).toEqual({ kind: 'done', to: `/specs/${SPEC}` });
   const failed = draftProgress(prop({ ...base, status: 'failed', reason: 'provider_failed' }));
@@ -334,4 +353,363 @@ test('W3-7 提案頁與 AI 草稿旁都有「AI 起草的規格一樣要 owner �
   expect(view(prop({ status: 'awaiting_owner', document: DOC }), bob)).toContain(AI_APPROVAL_NOTE);
   expect(view(prop({ status: 'created', project_id: PROJECT, spec_id: SPEC }), bob)).toContain(AI_APPROVAL_NOTE);
   expect(renderToStaticMarkup(createElement(SpecAuthorLabel, { authorKind: 'agent', authorAgentId: AGENT }))).toContain(AI_APPROVAL_NOTE);
+  // RW3 測試有效性 (U332): the sentence is visible text, not only a title attribute
+  expect(view(prop({ status: 'planning' }), alice)).toContain(`data-testid="proposal-approval-note">${AI_APPROVAL_NOTE}</p>`);
+  expect(renderToStaticMarkup(createElement(AiDraftButton, { projectId: PROJECT, role: 'operator', go: noop })))
+    .toContain(`data-testid="ai-draft-note">${AI_APPROVAL_NOTE}</span>`);
+});
+
+// ================================================================ FIX-W3 (docs/dev/reviews/P2-RW3.result.md)
+// Each test below fails when the fix it names is reverted.
+const UPDATED = '這個提案在你確認之前已經被更新';
+const buttonHtml = (html: string, testid: string) => html.match(new RegExp(`<button[^>]*data-testid="${testid}"[^>]*>`))?.[0] ?? '';
+
+// ---------------------------------------------------------------- #1 the confirmation is pinned to what the person read
+test('FIX-W3 #1 確認框固定在開啟當下的版本：送出的是那個版本，不是輪詢後的新版本', () => {
+  const seen = prop({ status: 'awaiting_owner', version: 5, document: DOC });
+  const pin = pinDecision('create', seen);
+  expect(pin).toEqual({ action: 'create', id: PID, version: 5, text: confirmText('create', seen) });
+  expect(decisionBody(pin, ''), 'the version that was on screen').toEqual({ expected_version: 5 });
+  expect(decisionBody(pinDecision('return', seen), ' 任務拆細一點 ')).toEqual({ expected_version: 5, feedback: '任務拆細一點' });
+  expect(decisionBody(pinDecision('reject', seen), '不該送出')).toEqual({ expected_version: 5 });
+});
+
+test('FIX-W3 #1 版本、提案或資格變了：確認取消並請使用者重看；同一版本才可以送', () => {
+  const seen = prop({ status: 'awaiting_owner', version: 5, document: DOC });
+  const pin = pinDecision('create', seen);
+  expect(pinProblem(pin, seen, proposalActions(seen, bob))).toBeNull();
+  // 另一個分頁退回重做，新草稿回到 awaiting_owner：名稱相同、內容換過、版本不同
+  const redone = prop({ status: 'awaiting_owner', version: 7, document: { ...DOC, content_markdown: '# 完全不同的內容' } });
+  const stale = pinProblem(pin, redone, proposalActions(redone, bob));
+  expect(stale).toContain(UPDATED);
+  expect(stale).toContain('版本 5');
+  expect(stale).toContain('版本 7');
+  expect(stale).toContain('沒有送出');
+  // 退回後還在規劃中：建立的資格沒了（拒絕的資格還在，但版本不同）
+  const planning = prop({ status: 'planning', version: 6 });
+  expect(pinProblem(pin, planning, proposalActions(planning, bob))).toContain(UPDATED);
+  expect(pinProblem(pinDecision('reject', seen), planning, proposalActions(planning, bob)), 'still rejectable, but not what was read').toContain(UPDATED);
+  // 版本沒變但資格沒了（例如身分資料換了）
+  expect(pinProblem(pin, seen, proposalActions(seen, alice))).toContain('不能再做這個操作');
+  expect(pinProblem(pin, prop({ id: SPEC, status: 'awaiting_owner', version: 5 }), proposalActions(seen, bob)), 'another proposal').not.toBeNull();
+});
+
+test('FIX-W3 #1 確認框：過期時沒有「確定」按鈕，只剩說明與關閉；沒過期時顯示開啟當下的文字', () => {
+  const seen = prop({ status: 'awaiting_owner', version: 5, document: DOC });
+  const pin = pinDecision('create', seen);
+  const panel = (problem: string | null) => renderToStaticMarkup(createElement(ConfirmPanel, { pin, problem, busy: false, feedback: '',
+    onFeedback: noop, error: null, onYes: noop, onNo: noop }));
+  const ok = panel(null);
+  expect(ok).toContain('data-testid="proposal-confirm-yes"');
+  expect(ok).toContain('訂便當系統');
+  const stale = panel(`${UPDATED}（測試）`);
+  expect(stale).toContain('data-testid="proposal-confirm-stale"');
+  expect(stale).toContain(UPDATED);
+  expect(stale).not.toContain('data-testid="proposal-confirm-yes"');
+  expect(stale).toContain('data-testid="proposal-confirm-no"');
+});
+
+// ---------------------------------------------------------------- #2 / #8 who the proposal goes to
+const U = (id: string, username: string, display_name: string | null = null, disabled = false) => ({ id, username, display_name, disabled });
+const ADMIN = { id: ALICE, roles: ['user_admin'], owns_projects: true };
+const ownerField = (me: Me, choice: P, extra: P = {}) => renderToStaticMarkup(createElement(OwnerField, { me, choice, onChoice: noop, query: '',
+  onQuery: noop, users: [], state: 'ready', hasMore: false, onMore: noop, onRetry: noop, ...extra }));
+
+test('FIX-W3 #2 已選的 owner 不會因為搜尋結果不含他而從選單消失', () => {
+  const picked = { id: BOB, label: 'Bob（bob）' };
+  expect(ownerOptions([U(CAROL, 'carol')], ALICE, picked), 'the search no longer lists bob').toEqual([picked, { id: CAROL, label: 'carol' }]);
+  expect(ownerOptions([U(BOB, 'bob', 'Bob'), U(CAROL, 'carol')], ALICE, picked), 'listed once').toEqual([picked, { id: CAROL, label: 'carol' }]);
+  expect(ownerOptions([U(ALICE, 'alice'), U(DAVE, 'dave', null, true), U(CAROL, 'carol', 'Carol')], ALICE, null), 'not me, not disabled accounts')
+    .toEqual([{ id: CAROL, label: 'Carol（carol）' }]);
+  const html = ownerField(ADMIN, { mode: 'user', ...picked }, { query: 'car', users: [U(CAROL, 'carol')] });
+  expect(html, 'the select still shows the person the form will send').toMatch(new RegExp(`<option value="${BOB}" selected="">Bob（bob）</option>`));
+  expect(html).toContain('data-testid="proposal-owner-summary"');
+  expect(html).toContain('這個提案會交給「Bob（bob）」');
+});
+
+test('FIX-W3 #2 送出前把對象寫清楚', () => {
+  expect(ownerSummary({ mode: 'self' })).toBe('這個提案會由你自己決定要不要建立專案，建立後你是專案 owner。');
+  expect(ownerSummary({ mode: 'user', id: BOB, label: 'Bob（bob）' })).toBe('這個提案會交給「Bob（bob）」：對方看得到構想與附件，由對方決定要不要建立專案，建立後對方是專案 owner。');
+  expect(ownerSummary({ mode: 'username', username: ' bob ' })).toBe('這個提案會交給帳號「bob」：對方看得到構想與附件，由對方決定要不要建立專案，建立後對方是專案 owner。');
+  expect(ownerSummary({ mode: 'username', username: ' ' })).toBe('還沒輸入對方的帳號名稱。');
+});
+
+test('FIX-W3 #8 沒有 user_admin 的提案人：選「我自己」或輸入對方的帳號名稱', () => {
+  const self = ownerField(alice, { mode: 'self' });
+  expect(self).toContain('data-testid="proposal-owner-self"');
+  expect(self).toContain('data-testid="proposal-owner-other"');
+  expect(self).not.toContain('data-testid="proposal-owner-username"');
+  expect(self, 'no directory for people who may not read it').not.toContain('data-testid="proposal-owner"');
+  const other = ownerField(alice, { mode: 'username', username: 'bob' });
+  expect(other).toMatch(/<input[^>]*data-testid="proposal-owner-username"[^>]*value="bob"/);
+  expect(other).toContain('帳號「bob」');
+  const admin = ownerField(ADMIN, { mode: 'self' });
+  expect(admin, 'user_admin keeps the directory').toContain('data-testid="proposal-owner"');
+  expect(admin).not.toContain('data-testid="proposal-owner-username"');
+  expect(ownerProblem({ mode: 'username', username: '  ' })).toBe('請輸入對方的帳號名稱，或改選「我自己」。');
+  expect(ownerProblem({ mode: 'username', username: 'bob' })).toBeNull();
+  expect(ownerProblem({ mode: 'self' })).toBeNull();
+});
+
+test('FIX-W3 #8 送出內容：owner_username 與 owner_id 只會擇一；找不到帳號的 400 有專屬說明', () => {
+  const base = { idea: 'x', targetId: '', attachmentIds: [], consent: false };
+  expect(submitBody({ ...base, ownerId: '', ownerUsername: ' bob ' })).toEqual({ idea: 'x', owner_username: 'bob' });
+  expect(submitBody({ ...base, ownerId: BOB, ownerUsername: 'carol' }), 'never both').toEqual({ idea: 'x', owner_id: BOB });
+  expect(submitBody({ ...base, ownerId: '', ownerUsername: '  ' })).toEqual({ idea: 'x' });
+  expect(errorText(new ApiError(400, 'validation_failed', 'raw', { field: 'owner_username' }))).toBe('找不到這個帳號，或帳號已停用。請確認帳號名稱完全相同後再試。');
+  expect(errorText(new ApiError(400, 'validation_failed', 'raw')), 'other 400s keep the general text').not.toContain('找不到這個帳號');
+});
+
+test('FIX-W3 minor 使用者目錄：載入中、失敗（可重試）、沒有資料、還有下一頁', () => {
+  expect(ownerField(ADMIN, { mode: 'self' }, { state: 'loading' })).toContain('data-testid="proposal-owner-loading"');
+  const failed = ownerField(ADMIN, { mode: 'self' }, { state: 'error' });
+  expect(failed).toContain('讀不到使用者清單');
+  expect(failed).toContain('data-testid="proposal-owner-problem-retry"');
+  expect(ownerField(ADMIN, { mode: 'self' })).toContain('沒有符合的其他帳號');
+  expect(ownerField(ADMIN, { mode: 'self' }, { users: [U(BOB, 'bob')], hasMore: true })).toContain('data-testid="proposal-owner-more"');
+  expect(ownerField(ADMIN, { mode: 'self' }, { users: [U(BOB, 'bob')] })).not.toContain('data-testid="proposal-owner-more"');
+});
+
+// ---------------------------------------------------------------- #3 a finished draft never replaces the page by itself
+test('FIX-W3 #3 AI 修改完成：顯示「AI 草稿已完成（版本 N）」與「載入新版本」，提醒未儲存的內容會消失', () => {
+  expect(draftDoneText(4)).toBe('AI 草稿已完成（版本 4）。');
+  expect(draftDoneText(null), 'the revision number could not be read').toBe('AI 草稿已完成。');
+  const done = prop({ status: 'drafted', project_id: PROJECT, spec_id: SPEC, revision_id: PID });
+  expect(draftProgress(done)).toEqual({ kind: 'done', to: `/specs/${SPEC}` });
+  const line = (extra: P) => renderToStaticMarkup(createElement(DraftStatusLine, { current: done, revision: 4, samePage: true, go: noop, onLoad: noop, ...extra }));
+  const same = line({});
+  expect(same).toContain('AI 草稿已完成（版本 4）。');
+  expect(same).toMatch(/<button[^>]*data-testid="ai-draft-load"[^>]*>載入新版本<\/button>/);
+  expect(same).toContain('data-testid="ai-draft-unsaved"');
+  expect(same).toContain('尚未儲存的內容');
+  expect(same, 'nothing happens on its own').not.toContain('正在帶你到規格頁');
+  expect(line({ samePage: false })).toMatch(/<button[^>]*data-testid="ai-draft-load"[^>]*>前往規格頁看新草稿<\/button>/);
+  expect(draftProgress(prop({ status: 'planning', project_id: PROJECT })).text).not.toContain('自動帶你');
+});
+
+// ---------------------------------------------------------------- #4 retry keys
+test('FIX-W3 #4 重試用的 key：確定受理或確定被拒之後換新；只有結果不明的同一次操作沿用', () => {
+  const body = { note: '為訂單匯出寫一份規格', spec_id: SPEC };
+  const keys4 = submissionKeys();
+  const first = keys4.keyFor(body);
+  expect(first).toMatch(/^web-[0-9a-f-]{36}$/);
+  expect(keys4.keyFor(body), 'pressing again before any answer').toBe(first);
+  keys4.settle(new ApiError(0, 'offline', 'x'));
+  expect(keys4.keyFor(body), 'the response was lost: the same operation').toBe(first);
+  keys4.settle(new ApiError(502, 'internal', 'x'));
+  expect(keys4.keyFor(body), 'a 5xx does not say whether it was stored').toBe(first);
+  keys4.settle();
+  const second = keys4.keyFor(body);
+  expect(second, 'accepted (201): the same text later is a new request').not.toBe(first);
+  keys4.settle(new ApiError(422, 'secret_detected', 'x'));
+  expect(keys4.keyFor(body), 'refused for certain: nothing to retry').not.toBe(second);
+  const other = submissionKeys();
+  const k = other.keyFor(body);
+  expect(other.keyFor({ ...body, note: '另一段說明' }), 'different content is a different operation').not.toBe(k);
+  expect(resultUnknown(new ApiError(0, 'offline', 'x'))).toBe(true);
+  expect(resultUnknown(new ApiError(500, 'internal', 'x'))).toBe(true);
+  for (const s of [400, 403, 404, 409, 415, 422]) expect(resultUnknown(new ApiError(s, 'x', 'x')), String(s)).toBe(false);
+});
+
+test('FIX-W3 #4 重試資料不保存送出的全文', () => {
+  const secret = 'glpat-THIS-IS-THE-TEXT-THAT-MUST-NOT-BE-KEPT';
+  const keys4 = submissionKeys();
+  keys4.keyFor({ idea: secret });
+  expect(JSON.stringify(keys4.snapshot())).not.toContain(secret);
+  expect(keys4.snapshot()).toEqual({ sig: expect.stringMatching(/^[0-9a-z]+:\d+$/), key: expect.stringMatching(/^web-/) });
+  keys4.settle();
+  expect(keys4.snapshot(), 'nothing is kept once the outcome is known').toBeNull();
+});
+
+test('FIX-W3 #4 連不到伺服器的說明不再承諾「重新整理後重送不會重複」，改請先核對清單', () => {
+  const text = errorText(new ApiError(0, 'offline', 'x'));
+  expect(text).toContain('提案清單');
+  expect(text).toContain('核對');
+  expect(text).toContain('重新整理頁面之後再送，可能會多建立一筆');
+  expect(text).not.toContain('重送不會重複建立');
+});
+
+// ---------------------------------------------------------------- #5 answers: 2,000 characters
+test('FIX-W3 #5 回答（文字題與選項題的補充）上限 2,000 字：2,000 可以，2,001 不行', () => {
+  expect(ANSWER_MAX).toBe(2000);
+  const at = 'x'.repeat(2000);
+  const over = 'x'.repeat(2001);
+  const tooLong = '回答的文字最多 2,000 個字，目前 2,001 個字。';
+  expect(answerProblem(TEXT, [], at)).toBeNull();
+  expect(answerProblem(TEXT, [], over)).toBe(tooLong);
+  expect(answerProblem(SINGLE, ['2'], at)).toBeNull();
+  expect(answerProblem(SINGLE, ['2'], over), 'the note of an option question has the same limit').toBe(tooLong);
+  expect(answerProblem(MULTI, ['1'], over)).toBe(tooLong);
+  expect(answerProblem(TEXT, [], '😀'.repeat(2000)), 'astral characters count once, as on the server').toBeNull();
+  expect(view(prop({ status: 'needs_input', question: TEXT }), alice)).toMatch(/<textarea[^>]*data-testid="proposal-answer-text"[^>]*maxLength="2000"/i);
+});
+
+test('FIX-W3 #5 回答被伺服器拒絕（422）的說明：2,000 字與機密內容，不再說 20,000 字', () => {
+  const text = errorText(new ApiError(422, 'validation_failed', 'raw'), 'answer');
+  expect(text).toContain('2,000');
+  expect(text).toContain('機密');
+  expect(text).not.toContain('20,000');
+  expect(errorText(new ApiError(400, 'validation_failed', 'raw')), 'ideas and feedback keep 20,000').toContain('20,000');
+});
+
+// ---------------------------------------------------------------- #6 attachments
+test('FIX-W3 #6 選檔時先擋：超過剩餘數量、超過 5 MiB、不是純文字的檔案都不上傳', () => {
+  expect(ATTACH_MAX).toBe(10);
+  expect(ATTACH_MAX_BYTES).toBe(5 * 1024 * 1024);
+  const f = (name: string, size = 10, type = 'text/plain') => ({ name, size, type });
+  const eleven = Array.from({ length: 11 }, (_, i) => f(`n${i}.txt`));
+  const all = planUploads(eleven, 0);
+  expect(all.take).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  expect(all.refused).toEqual(['n10.txt：最多 10 個附件，這個檔案沒有上傳。']);
+  const some = planUploads(eleven.slice(0, 3), 8);
+  expect(some.take, '8 already attached: two more').toEqual([0, 1]);
+  expect(some.refused).toHaveLength(1);
+  const big = planUploads([f('big.md', ATTACH_MAX_BYTES + 1, 'text/markdown'), f('ok.md', ATTACH_MAX_BYTES, 'text/markdown')], 0);
+  expect(big.take, 'the oversized file does not use up a slot').toEqual([1]);
+  expect(big.refused).toEqual(['big.md：超過 5 MiB 上限，這個檔案沒有上傳。']);
+  const kinds = planUploads([f('a.png', 10, 'image/png'), f('b.MD', 10, ''), f('c', 10, 'text/markdown'), f('d.pdf', 10, '')], 0);
+  expect(kinds.take).toEqual([1, 2]);
+  expect(kinds.refused).toEqual(['a.png：只接受純文字（.txt）或 Markdown（.md），這個檔案沒有上傳。', 'd.pdf：只接受純文字（.txt）或 Markdown（.md），這個檔案沒有上傳。']);
+  expect(planUploads([f('x.txt')], 10)).toEqual({ take: [], refused: ['x.txt：最多 10 個附件，這個檔案沒有上傳。'] });
+});
+
+test('FIX-W3 #6 存放專案：上傳中與已有檔案存進去之後都鎖定；畫面講清楚讀權、留存與「取消只是不引用」', () => {
+  expect(storeLocked(false, 0)).toBe(false);
+  expect(storeLocked(true, 0), 'while the first upload is on its way').toBe(true);
+  expect(storeLocked(false, 1), 'something was stored there, even if it is no longer listed').toBe(true);
+  expect(ATTACH_NOTICE).toContain('一選就會上傳');
+  expect(ATTACH_NOTICE).toContain('viewer');
+  expect(ATTACH_NOTICE).toContain('只是不引用');
+  expect(ATTACH_NOTICE).toContain('仍留在該專案的附件裡');
+});
+
+test('FIX-W3 minor 非 UTF-8 的文字檔（415 type_mismatch）與過大的檔案有中文說明；附件是下載檢閱不是預覽', () => {
+  expect(errorText(new ApiError(415, 'type_mismatch', 'raw'))).toContain('UTF-8');
+  expect(errorText(new ApiError(415, 'type_mismatch', 'raw'))).not.toContain('type_mismatch');
+  expect(errorText(new ApiError(413, 'too_large', 'raw'))).toContain('5 MiB');
+  expect(ATTACH_NOTICE).not.toContain('預覽');
+  expect(ATTACH_NOTICE).toContain('下載');
+});
+
+// ---------------------------------------------------------------- #7 the draft request can no longer be read
+test('FIX-W3 #7 起草後查詢被拒（403／404）：不再顯示進行中；首次查詢斷線時明講還沒確認', () => {
+  const sent = prop({ status: 'planning', project_id: PROJECT, spec_id: SPEC });
+  expect(draftWatch(null, {})).toEqual({ kind: 'none' });
+  expect(draftWatch(sent, {}), 'the 201 answer until the first read').toEqual({ kind: 'watching', current: sent, unconfirmed: false });
+  for (const status of [403, 404]) expect(draftWatch(sent, { error: new ApiError(status, 'x', 'x') }), String(status)).toEqual({ kind: 'denied' });
+  expect(draftWatch(sent, { error: new ApiError(0, 'offline', 'x') })).toEqual({ kind: 'watching', current: sent, unconfirmed: true });
+  const live = prop({ status: 'failed', reason: 'cycle', project_id: PROJECT });
+  expect(draftWatch(sent, { data: live })).toEqual({ kind: 'watching', current: live, unconfirmed: false });
+  expect(draftWatch(sent, { data: prop({ id: SPEC, status: 'drafted' }) }), 'never the previous request\'s last answer')
+    .toEqual({ kind: 'watching', current: sent, unconfirmed: false });
+  const line = renderToStaticMarkup(createElement(DraftStatusLine, { current: sent, unconfirmed: true, samePage: true, go: noop, onLoad: noop }));
+  expect(line).toContain('data-testid="ai-draft-unconfirmed"');
+  expect(line).toContain('連不到伺服器');
+  expect(line).toContain('重試');
+});
+
+// ---------------------------------------------------------------- minors
+test('FIX-W3 minor 輔助查詢：載入中、失敗、完成是三種不同的狀態；失敗有重試', () => {
+  expect(auxState({})).toBe('loading');
+  expect(auxState({ error: new ApiError(0, 'offline', 'x') })).toBe('error');
+  expect(auxState({ data: { id: ALICE } })).toBe('ready');
+  expect(auxState({ data: null }), 'an answer that says "nothing"').toBe('ready');
+  expect(auxState({ data: {}, error: new ApiError(0, 'offline', 'x') }), 'stale data: the shared warning covers it').toBe('ready');
+  expect(roleAuxState({ error: new ApiError(404, 'not_found', 'x') }), 'not a member is an answer, not a failure').toBe('ready');
+  expect(roleAuxState({ error: new ApiError(403, 'forbidden', 'x') })).toBe('ready');
+  expect(roleAuxState({ error: new ApiError(500, 'internal', 'x') })).toBe('error');
+  const html = renderToStaticMarkup(createElement(AuxProblem, { what: '讀不到你的帳號資料。', onRetry: noop, testid: 'me-problem' }));
+  expect(html).toContain('data-testid="me-problem"');
+  expect(html).toContain('讀不到你的帳號資料。');
+  expect(html).toMatch(/<button[^>]*data-testid="me-problem-retry"[^>]*>重試<\/button>/);
+});
+
+test('FIX-W3 minor 提案頁：權限還沒確認或查詢失敗時不說「等待他人」「沒有你可以做的動作」', () => {
+  const q = prop({ status: 'needs_input', project_id: PROJECT, owner_id: ALICE, question: TEXT });
+  const failed = view(q, alice, { projectRole: null, roleState: 'error', onRetry: noop });
+  expect(failed).toContain('data-testid="proposal-access-problem"');
+  expect(failed).toContain('data-testid="proposal-access-problem-retry"');
+  expect(failed).not.toContain('data-testid="proposal-question-waiting"');
+  expect(failed).not.toContain('data-testid="proposal-no-actions"');
+  const loading = view(q, undefined as unknown as Me, { meState: 'loading' });
+  expect(loading).toContain('data-testid="proposal-access-loading"');
+  expect(loading).not.toContain('data-testid="proposal-no-actions"');
+  const meFailed = view(prop({ status: 'awaiting_owner', document: DOC }), undefined as unknown as Me, { meState: 'error' });
+  expect(meFailed).toContain('data-testid="proposal-access-problem"');
+  expect(meFailed).not.toContain('data-testid="proposal-no-actions"');
+  const ready = view(q, alice, { projectRole: null });
+  expect(ready, 'confirmed: really someone else\'s turn').toContain('data-testid="proposal-question-waiting"');
+});
+
+test('FIX-W3 minor 已建立的新專案不標成「既有專案的草稿請求」；規格連結只有一條，而且要有專案讀權', () => {
+  const created = prop({ status: 'created', project_id: PROJECT, spec_id: SPEC });
+  const drafting = prop({ status: 'planning', project_id: PROJECT, spec_id: SPEC });
+  const links = (html: string) => html.match(new RegExp(`href="/specs/${SPEC}"`, 'g')) ?? [];
+  expect(isSpecDraftRequest(created)).toBe(false);
+  expect(isSpecDraftRequest(drafting)).toBe(true);
+  expect(isSpecDraftRequest(prop({ status: 'drafted', project_id: PROJECT, spec_id: SPEC }))).toBe(true);
+  expect(isSpecDraftRequest(prop({ status: 'awaiting_owner' }))).toBe(false);
+  const member = view(created, bob, { projectRole: 'owner' });
+  expect(member).not.toContain('既有專案的規格草稿請求');
+  expect(links(member), 'one link').toHaveLength(1);
+  expect(member).toContain('前往新專案的規格頁');
+  // a global project_creator who was not granted the new project
+  expect(keys(created, carol, null)).toEqual([]);
+  const outsider = view(created, carol, { projectRole: null });
+  expect(links(outsider)).toHaveLength(0);
+  expect(outsider).toContain('data-testid="proposal-no-spec-access"');
+  expect(view(created, carol, { projectRole: null, roleState: 'loading' }), 'not before the role is known').not.toContain('data-testid="proposal-no-spec-access"');
+  const draft = view(drafting, alice, { projectRole: 'operator' });
+  expect(draft).toContain('這是既有專案的規格草稿請求');
+  expect(links(draft)).toHaveLength(1);
+  const done = view(prop({ status: 'drafted', project_id: PROJECT, spec_id: SPEC }), alice, { projectRole: 'operator' });
+  expect(links(done), 'drafted: one link, in the actions').toHaveLength(1);
+  expect(done).toContain('前往規格頁看新草稿');
+});
+
+test('FIX-W3 minor 偵測到機密而被拒時要清掉輸入；其他錯誤保留使用者寫的內容', () => {
+  expect(mustForget(new ApiError(422, 'secret_detected', 'x'))).toBe(true);
+  expect(mustForget(new ApiError(400, 'validation_failed', 'x'))).toBe(false);
+  expect(mustForget(new ApiError(0, 'offline', 'x'))).toBe(false);
+  expect(mustForget(new ApiError(409, 'version_conflict', 'x'))).toBe(false);
+});
+
+test('FIX-W3 minor 所有動作共用一個送出鎖：拒絕送出中不能再送回答；新資料到之前不開放', () => {
+  const q = prop({ status: 'needs_input', question: SINGLE, version: 4 });
+  expect(buttonHtml(view(q, alice), 'proposal-answer-submit')).not.toContain('disabled');
+  expect(buttonHtml(view(q, alice, { busy: 'reject' }), 'proposal-answer-submit'), 'a rejection is on its way').toContain('disabled');
+  expect(buttonHtml(view(q, alice, { busy: 'answer' }), 'proposal-reject'), 'and the other way round').toContain('disabled');
+  expect(buttonHtml(view(q, alice, { busy: 'refresh' }), 'proposal-answer-submit'), 'waiting for the re-read').toContain('disabled');
+  expect(awaitingFresh(5, { version: 4 }), 'the action answered with version 5; the page still shows 4').toBe(true);
+  expect(awaitingFresh(5, { version: 5 })).toBe(false);
+  expect(awaitingFresh(5, { version: 6 })).toBe(false);
+  expect(awaitingFresh(null, { version: 4 })).toBe(false);
+  expect(awaitingFresh(5, undefined), 'the proposal can no longer be read').toBe(false);
+});
+
+test('FIX-W3 minor 409 的說明不在重新讀取完成前就說「已重新讀取」', () => {
+  const text = errorText(new ApiError(409, 'version_conflict', 'x'));
+  expect(text).toContain('資料已被別人更新');
+  expect(text).not.toContain('畫面已重新讀取');
+});
+
+test('FIX-W3 minor /proposals?new=1：可以提案的人直接開表單；不能的人看到清單與一句說明；身分還沒確認先等', () => {
+  expect(newEntry(true, 'ready', true)).toBe('open');
+  expect(newEntry(true, 'ready', false)).toBe('explain');
+  expect(newEntry(true, 'loading', false)).toBe('wait');
+  expect(newEntry(true, 'error', false)).toBe('wait');
+  expect(newEntry(false, 'ready', true)).toBe('none');
+  expect(newEntry(false, 'ready', false)).toBe('none');
+});
+
+test('RW3 測試有效性 錯誤訊息各有專屬的意思，不是任何中文都算', () => {
+  const e = (status: number, code: string) => errorText(new ApiError(status, code, 'raw english'));
+  expect(e(403, 'forbidden')).toContain('沒有做這個操作的權限');
+  expect(e(404, 'not_found')).toContain('找不到');
+  expect(e(409, 'consent_required')).toContain('同意把附件內容送給模型');
+  expect(e(409, 'target_not_checked')).toContain('測試連線');
+  expect(e(415, 'unsupported_type')).toContain('.txt');
+  expect(e(409, 'idempotency_conflict')).toContain('內容不同');
+  expect(e(500, 'artifact_tampered')).toContain('重新上傳');
+  expect(e(500, 'internal')).toContain('伺服器發生錯誤');
 });

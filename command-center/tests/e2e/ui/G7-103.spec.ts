@@ -30,13 +30,28 @@ test('G7-103 | 過期的版本：告知並重新讀取', {
   // Hold the page's own re-reads so the stale version is what the click sends (network timing only; nothing is faked).
   let release: () => void = () => undefined;
   const held = new Promise<void>((r) => { release = r; });
-  await page.route(`**/api/v1/proposals/${id}`, async (route) => { await held; await route.continue(); });
+  const early = new Set<unknown>(); // the page's re-reads that started before the refusal (the timer's, not the reaction to it)
+  let refused = false;
+  await page.route(`**/api/v1/proposals/${id}`, async (route) => {
+    if (!refused) early.add(route.request());
+    await held;
+    await route.continue();
+  });
   const current = await owner.ok<Proposal>(`/proposals/${id}`);
   const r = await owner.post<Proposal>(`/proposals/${id}/reject`, { expected_version: current.version }, false);
   expect(r.status, `background reject HTTP ${r.status}`).toBe(200);
 
+  const stale = page.waitForResponse((res) => res.url().endsWith(`/api/v1/proposals/${id}/reject`) && res.request().method() === 'POST');
+  // RW3: the re-read that the 409 itself causes, not a timer tick that happened to come later
+  const reread = page.waitForRequest((req) => req.method() === 'GET' && req.url().endsWith(`/api/v1/proposals/${id}`) && refused && !early.has(req));
+  // set in the order the browser reports events, so a re-read reported after the refusal is known to follow it
+  page.on('response', (res) => { if (res.request().method() === 'POST' && res.url().endsWith(`/api/v1/proposals/${id}/reject`)) refused = true; });
   await page.getByTestId('proposal-confirm-yes').click();
+  const answer = await stale;
+  expect(answer.status(), 'the stale decision is refused').toBe(409);
+  expect((answer.request().postDataJSON() as { expected_version: number }).expected_version, 'the version that was on screen was sent').toBe(current.version);
   await expect(page.getByTestId('error-banner')).toContainText('資料已被別人更新');
+  await reread;
   release();
   await expect(view).toHaveAttribute('data-state', 'rejected');
   await expect(view.getByTestId('proposal-reject')).toHaveCount(0);
