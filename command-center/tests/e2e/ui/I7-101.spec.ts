@@ -62,8 +62,10 @@ async function serviceBoardLists(request: APIRequestContext, boardId: string): P
 test('I7-101 | 從 sandbox repo 走完七步；重新整理與換人開啟都接續', {
   annotation: [{ type: 'case_id', description: 'I7-101' }, { type: 'requirement_id', description: 'ADR-0024 I7-001' },
     { type: 'requirement_id', description: 'ADR-0024 I7-002' }],
-}, async ({ page, request, browser }, info) => {
+}, async ({ page, request, browser, consoleGuard }, info) => {
   test.setTimeout(240_000);
+  // same as I7-102: the roles this test lends are taken back in `finally` while its pages are still open and polling
+  consoleGuard.allow(/status of 401 \(Unauthorized\)/, 'taking the borrowed role back ends that account\'s session while its page is still polling');
   makeRepoAdmin();
   const admin = await engineLogin(request, 'viewer');
   await app2Target(admin);

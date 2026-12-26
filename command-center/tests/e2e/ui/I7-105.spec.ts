@@ -108,7 +108,8 @@ test('I7-105 | 綁定既有看板：表單檢查、取消、兩種 409、鍵盤�
 
     // 成為看板的編輯者後再送：用鍵盤確認 → 成功
     await pk.post(`/api/boards/${boardId}/board-memberships`, { userId: service, role: 'editor' });
-    await pk.post(`/api/boards/${boardId}/board-memberships`, { userId: planka, role: 'editor' });
+    // (the importer's Planka identity made this board, so it already is a member: only the service user was missing)
+    expect((await pk.get(`/api/boards/${boardId}`)).included.boardMemberships.map((m: { userId: string }) => String(m.userId))).toContain(String(planka));
     await fillExisting(page, boardId, lists);
     await s3.getByTestId('import-board-submit').click();
     await s3.getByTestId('import-board-confirm-yes').focus();
