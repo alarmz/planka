@@ -17,7 +17,7 @@ import { InsightsPage } from './insights';
 import { MilestoneSelect, MilestonesPage } from './milestones';
 import { Palette, PaletteButton } from './palette';
 import { NAV_EVENT } from './route';
-import { Login, PasswordGate, type Me } from './login';
+import { Login, NoAccessHint, PasswordGate, type Me } from './login';
 import { AuthSettingsPage } from './p2-auth';
 import { ImportPage } from './p2-import';
 import { ArchiveButton, IntegrationsPage, ProjectNotionPage } from './p2-notion';
@@ -105,7 +105,10 @@ function Shell({ children, go }: { children: ReactNode; go: (p: string) => void 
         </nav>
         <div className="top-right"><PaletteButton /><SyncStatus /><button className="link" onClick={logout}>登出</button></div>
       </header>
-      <main><PasswordGate me={me.data ?? null}><PollWarnings>{children}</PollWarnings></PasswordGate></main>
+      <main>
+        {/* nothing below asks the API before /me answered: a person who must change their password sees only that form */}
+        {(me.data || me.error) && <PasswordGate me={me.data ?? null}><PollWarnings>{children}</PollWarnings></PasswordGate>}
+      </main>
       <Palette go={go} />
     </div>
   );
@@ -113,6 +116,7 @@ function Shell({ children, go }: { children: ReactNode; go: (p: string) => void 
 
 // ------------------------------------------------------------------ pages
 function Projects({ go }: { go: (p: string) => void }) {
+  const me = usePoll(() => api<Me>('/me'), 0, []);
   const { data, error } = usePoll(() => api<{ items: Project[] }>('/projects'), 5000, []);
   const [open, setOpen] = useState<string | null>(null);
   const tasks = usePoll(() => (open ? api<{ items: Task[] }>(`/projects/${open}/tasks`) : Promise.resolve({ items: [] as Task[] })), 5000, [open]);
@@ -123,7 +127,9 @@ function Projects({ go }: { go: (p: string) => void }) {
       <p className="small" data-testid="project-new-links">
         <Link to="/proposals" go={go}>提出新專案</Link>・<Link to="/projects/import" go={go}>匯入既有專案</Link>
       </p>
-      {!data ? <p className="muted">載入中…</p> : data.items.length === 0 ? <p className="muted">你目前沒有任何專案的權限。</p> : (
+      {!data ? <p className="muted">載入中…</p> : data.items.length === 0 ? (
+        <><p className="muted">你目前沒有任何專案的權限。</p><NoAccessHint me={me.data ?? null} /></>
+      ) : (
         <ul className="list">
           {data.items.map((p) => (
             <li key={p.id} className="card" data-testid="project-row" data-project-id={p.id}>
