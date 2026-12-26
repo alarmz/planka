@@ -152,12 +152,25 @@ def test_open_merge_requests_and_repo_size_are_reported_with_consequences(cfg): 
     assert got["repo_size"]["status"] == "unknown" and got["repo_size"]["value"] is None
 
 
-@pytest.mark.parametrize("n", [101, 250, 300])
+@pytest.mark.parametrize("n", [101, 250, 300, 499])
 def test_open_merge_requests_are_the_real_total(cfg, n):  # RE5-11: not capped at the first page of 100
     seen: list[httpx.Request] = []
     got = items(run(cfg, gitlab(mrs=[{"iid": i} for i in range(n)]), seen))
-    assert got["open_mrs"]["value"] == n and str(n) in got["open_mrs"]["detail"] and "以上" not in got["open_mrs"]["detail"]
+    assert got["open_mrs"]["value"] == n and str(n) in got["open_mrs"]["detail"]
+    assert got["open_mrs"]["detail"] == f"{n} 個未合併的 MR"  # FIX-E5B-15
     assert {r.method for r in seen} == {"GET"}
+
+
+@pytest.mark.parametrize("n", [500, 501])
+def test_full_fifth_page_is_a_lower_bound(cfg, n):  # FIX-E5B-14
+    seen: list[httpx.Request] = []
+    result = run(cfg, gitlab(mrs=[{}] * n), seen)
+    pages = [r.url.params["page"] for r in seen if r.url.path.endswith("/merge_requests")]
+    assert pages == ["1", "2", "3", "4", "5"]
+    for report in (result, imports.public_assessment(result)):
+        assert report is not None
+        mr = items(report)["open_mrs"]
+        assert mr["value"] == 500 and mr["detail"] == "至少 500 個未合併的 MR"
 
 
 SECRET_ARG = "hunter2-SECRET-ci-arg-7731"  # noqa: S105 - synthetic
@@ -193,6 +206,24 @@ def test_a_stored_assessment_is_cleaned_before_it_is_shown_or_saved():  # RE5-1:
     got = {i["name"]: i for i in imports.public_assessment(weird)["items"]}   # type: ignore[index]
     assert got["has_test_command"]["value"] is None and SECRET_ARG not in json.dumps(got, ensure_ascii=False)
     assert imports.public_assessment(None) is None
+
+
+@pytest.mark.parametrize("payload", ["arbitrary-row-text", "glpat-FAKE-marker", "pytest --flag=marker"])
+def test_public_assessment_rebuilds_all_details(cfg, payload):  # FIX-E5B-13
+    expected = run(cfg, gitlab(mrs=[{}] * 3))
+    dirty = {**expected, "error": payload, "items": [{**item, "detail": payload} for item in expected["items"]]}
+    clean = imports.public_assessment(dirty)
+    assert payload not in json.dumps(clean, ensure_ascii=False)
+    assert clean == expected
+
+
+def test_incomplete_error_is_safe_in_assessment_and_steps(cfg):  # FIX-E5B-13
+    failed = run(cfg, gitlab(down=True))
+    assert imports.public_assessment(failed) == failed
+    dirty = {**failed, "error": failed["error"] + " ; echo row-marker"}
+    clean = imports.public_assessment(dirty)
+    assert clean and clean["error"] and "row-marker" not in json.dumps(clean)
+    assert "row-marker" not in json.dumps(imports.steps(row(assessment=dirty), facts()))
 
 
 def test_migration_0026_hides_assessment_from_the_read_only_role():  # RE5-1
