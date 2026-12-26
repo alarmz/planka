@@ -1,0 +1,340 @@
+"""ADR-0023 §2.2/§2.3 (package E4, cases D7-R7..R10): AD identities mapped onto engine.users, and the periodic re-check.
+
+The database is an in-memory stand-in that understands exactly the statements ad_login issues (the real schema is exercised by
+tests/integration_p2/test_ad_login.py); the directory is the in-memory one of test_ad.py. No socket is opened."""
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from test_ad import ALICE_GUID, ALICE_PW, BASE, BOB_GUID, SVC_DN, SVC_PW, FakeDirectory, make_settings
+
+ALICE_DN = f"cn=Alice Liddell,ou=people,{BASE}"
+LOCAL_HASH = "scrypt$x"
+WRONG_PW = "wrong-Secret-0001"
+USER_COLUMNS = {"id", "username", "auth_source", "display_name", "email", "external_id", "disabled", "last_login_at"}
+
+
+class _Result:
+    def __init__(self, rows) -> None:
+        self.rows = rows
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return self.rows
+
+
+class FakeDb:
+    def __init__(self) -> None:
+        self.users: list[dict] = []
+        self.sessions: list[dict] = []
+        self.now = datetime(2026, 12, 26, 9, 0, tzinfo=UTC)
+        self.sql: list[tuple[str, list]] = []
+
+    def add_user(self, username: str, **over) -> dict:
+        row = {"id": str(uuid.uuid4()), "username": username, "password_hash": LOCAL_HASH, "auth_source": "local", "display_name": None,
+               "email": None, "external_id": None, "disabled": False, "last_login_at": None, "ad_checked_at": None, **over}
+        self.users.append(row)
+        return row
+
+    def by_id(self, user_id) -> dict:
+        return next(u for u in self.users if u["id"] == user_id)
+
+    def _public(self, u: dict) -> dict:
+        return {k: u[k] for k in USER_COLUMNS}
+
+    def execute(self, sql: str, params=()):
+        q, p = " ".join(sql.split()), list(params)
+        self.sql.append((q, p))
+        if any(isinstance(v, str) and "\x00" in v for v in p):
+            raise ValueError("PostgreSQL text fields cannot contain NUL (0x00) bytes")   # what psycopg does
+        if q.startswith("select 1 from engine.users where lower(username) = %s and auth_source = 'local'"):
+            return _Result([{"?column?": 1} for u in self.users if u["username"].lower() == p[0] and u["auth_source"] == "local"])
+        if q.startswith("select id, username, disabled from engine.users where external_id = %s"):
+            return _Result([{k: u[k] for k in ("id", "username", "disabled")} for u in self.users if u["external_id"] == p[0]])
+        if q.startswith("select 1 from engine.users where lower(username) = %s and id is distinct from %s"):
+            return _Result([{"?column?": 1} for u in self.users if u["username"].lower() == p[0] and u["id"] != p[1]])
+        if q.startswith("update engine.users set username = %s, display_name = %s, email = %s, last_login_at = now(), ad_checked_at = now() where id = %s"):
+            u = self.by_id(p[3])
+            u.update(username=p[0], display_name=p[1], email=p[2], last_login_at=self.now, ad_checked_at=self.now)
+            return _Result([self._public(u)])
+        if q.startswith("insert into engine.users (username, auth_source, display_name, email, external_id, last_login_at, ad_checked_at)"):
+            assert "'ad'" in q and "on conflict do nothing" in q
+            if any(u["username"] == p[0] or u["external_id"] == p[3] for u in self.users):
+                return _Result([])
+            u = self.add_user(p[0], password_hash=None, auth_source="ad", display_name=p[1], email=p[2], external_id=p[3],
+                              last_login_at=self.now, ad_checked_at=self.now)
+            return _Result([self._public(u)])
+        if q.startswith("select auth_source, external_id, (ad_checked_at is null or ad_checked_at <= now() - make_interval(secs => %s)) as due"):
+            return _Result([{"auth_source": u["auth_source"], "external_id": u["external_id"],
+                             "due": u["ad_checked_at"] is None or u["ad_checked_at"] <= self.now - timedelta(seconds=p[0])}
+                            for u in self.users if u["id"] == p[1]])
+        if q.startswith("update engine.users set ad_checked_at = now() where id = %s"):
+            self.by_id(p[0])["ad_checked_at"] = self.now
+            return _Result([])
+        if q.startswith("delete from engine.sessions where user_id = %s"):
+            self.sessions = [s for s in self.sessions if s["user_id"] != p[0]]
+            return _Result([])
+        raise AssertionError(f"unexpected statement: {q}")
+
+
+@pytest.fixture
+def db() -> FakeDb:
+    return FakeDb()
+
+
+@pytest.fixture
+def directory() -> FakeDirectory:
+    return FakeDirectory()
+
+
+@pytest.fixture
+def settings(tmp_path):
+    return make_settings(tmp_path)
+
+
+def login(db, settings, directory, username="alice", password=ALICE_PW):
+    from cc_engine.domain import ad_login
+
+    return ad_login.login(db, settings, username, password, connect=directory.connect)
+
+
+# ---------------------------------------------------------------- D7-R7
+def test_first_login_creates_a_user_without_any_access(db, settings, directory):  # D7-R7 (D7-001)
+    row = login(db, settings, directory)
+    assert row is not None and set(row) == USER_COLUMNS
+    assert (row["username"], row["auth_source"], row["display_name"], row["email"], row["external_id"], row["disabled"]) == \
+        ("alice", "ad", "Alice Liddell", "alice@corp.example", str(ALICE_GUID), False)
+    assert row["last_login_at"] == db.now
+    stored = db.by_id(row["id"])
+    assert stored["password_hash"] is None and stored["ad_checked_at"] == db.now
+    assert len(db.users) == 1
+    touched = " ".join(q for q, _ in db.sql)
+    for table in ("user_roles", "project_grants", "default_grants", "agent_projects", "sessions"):
+        assert table not in touched      # no role, no grant: an administrator opens access later (ADR-0023 §2.2)
+
+
+@pytest.mark.parametrize("typed", ["alice", "alice@corp.example", "CORP\\alice", "Alice"])
+def test_every_spelling_is_the_same_row(typed, db, settings, directory):  # D7-R7 (D7-001)
+    first = login(db, settings, directory)
+    again = login(db, settings, directory, username=typed)
+    assert again is not None and again["id"] == first["id"] and len(db.users) == 1
+
+
+def test_later_logins_refresh_name_and_email(db, settings, directory):  # D7-R7
+    first = login(db, settings, directory)
+    directory.entries[ALICE_DN].update(givenName=[b"Alicia"], sn=[b"Liddell-Hargreaves"], mail=[b"alicia@corp.example"])
+    db.now += timedelta(hours=3)
+    again = login(db, settings, directory)
+    assert again["id"] == first["id"] and len(db.users) == 1
+    assert (again["display_name"], again["email"], again["last_login_at"]) == ("Alicia Liddell-Hargreaves", "alicia@corp.example", db.now)
+    del directory.entries[ALICE_DN]["mail"], directory.entries[ALICE_DN]["givenName"], directory.entries[ALICE_DN]["sn"]
+    cleared = login(db, settings, directory)
+    assert (cleared["display_name"], cleared["email"]) == (None, None)
+
+
+def test_rename_in_ad_keeps_the_same_user(db, settings, directory):  # D7-R7 (D7-005)
+    first = login(db, settings, directory)
+    directory.entries[ALICE_DN]["sAMAccountName"] = [b"alicia"]     # renamed; objectGUID unchanged
+    assert login(db, settings, directory) is None                   # the old name no longer exists in AD
+    renamed = login(db, settings, directory, username="alicia")
+    assert renamed["id"] == first["id"] and renamed["username"] == "alicia" and renamed["external_id"] == str(ALICE_GUID)
+    assert len(db.users) == 1
+
+
+def test_rename_onto_a_taken_name_keeps_the_old_username(db, settings, directory):  # D7-R7 / D7-R8
+    first = login(db, settings, directory)
+    other = db.add_user("alicia", auth_source="ad", password_hash=None, external_id=str(uuid.UUID(int=5)))
+    directory.entries[ALICE_DN]["sAMAccountName"] = [b"alicia"]
+    renamed = login(db, settings, directory, username="alicia")
+    assert renamed["id"] == first["id"] and renamed["username"] == "alice"
+    assert db.by_id(other["id"])["username"] == "alicia"
+
+
+def test_auto_create_off_only_admits_known_users(db, tmp_path, directory):  # ADR-0023 §2.4 自動建立
+    s = make_settings(tmp_path, auto_create=False)
+    assert login(db, s, directory) is None and db.users == []
+    known = db.add_user("alice", auth_source="ad", password_hash=None, external_id=str(ALICE_GUID))
+    assert login(db, s, directory)["id"] == known["id"]
+
+
+def test_ad_not_configured(db, directory):  # ADR-0023 §2.4: AD 未設定時行為與現在完全相同
+    from cc_engine.domain import ad_login
+
+    assert ad_login.login(db, None, "alice", ALICE_PW, connect=directory.connect) is None
+    assert directory.binds == [] and db.sql == []
+
+
+# ---------------------------------------------------------------- D7-R8
+@pytest.mark.parametrize("local_name", ["alice", "Alice"])
+def test_local_account_of_the_same_name_wins(local_name, db, settings, directory):  # D7-R8 (D7-005)
+    local = db.add_user(local_name)
+    for typed in ("alice", "alice@corp.example", "CORP\\alice", "ALICE"):
+        assert login(db, settings, directory, username=typed) is None
+    assert directory.binds == []                      # AD is not even asked: the name belongs to the local account
+    assert db.users == [local] and local["auth_source"] == "local" and local["password_hash"] == LOCAL_HASH
+
+
+def test_local_account_created_after_the_ad_user_still_wins(db, settings, directory):  # D7-R8
+    login(db, settings, directory)
+    directory.entries[ALICE_DN]["sAMAccountName"] = [b"root"]
+    db.add_user("root")
+    assert login(db, settings, directory, username="root") is None
+
+
+def test_locally_disabled_ad_account_cannot_log_in(db, settings, directory):  # D7-R8
+    row = login(db, settings, directory)
+    db.by_id(row["id"])["disabled"] = True
+    before = dict(db.by_id(row["id"]))
+    assert login(db, settings, directory) is None
+    assert db.by_id(row["id"]) == before              # nothing refreshed, not re-enabled
+
+
+def test_recreated_ad_account_does_not_inherit_the_old_user(db, settings, directory):  # D7-R8 (保守：新的 objectGUID 不接手舊列)
+    old = login(db, settings, directory)
+    directory.entries[ALICE_DN]["objectGUID"] = [uuid.UUID(int=77).bytes_le]
+    assert login(db, settings, directory) is None
+    assert len(db.users) == 1 and db.users[0]["external_id"] == old["external_id"]
+
+
+@pytest.mark.parametrize("password", ["", "wrong-password"])
+def test_failed_ad_login_creates_nothing(password, db, settings, directory):  # D7-R7 / D7-R3
+    assert login(db, settings, directory, password=password) is None
+    assert login(db, settings, directory, username="nobody") is None
+    assert db.users == []
+
+
+@pytest.mark.parametrize("typed", ["alice\x00", "\x00", "al\x00ice", "CORP\\alice\x00", "*", "alice)(|(sAMAccountName=*"])
+def test_filter_characters_in_the_name_are_a_plain_refusal(typed, db, settings, directory):  # D7-R2 (D7-002)
+    assert login(db, settings, directory, username=typed) is None      # no database error for NUL, nobody else found for the rest
+    assert db.users == []
+
+
+def test_directory_values_the_database_cannot_hold_are_dropped(db, settings, directory):  # D7-R7
+    directory.entries[ALICE_DN].update(givenName=[b"Al\x00ice"], mail=[b"alice\x00@corp.example"])
+    row = login(db, settings, directory)
+    assert row is not None and (row["display_name"], row["email"]) == ("Alice Liddell", "alice@corp.example")
+
+
+def test_ad_down_surfaces_as_unavailable(db, settings, directory):  # D7-R6
+    from cc_engine.domain import ad
+
+    directory.down = True
+    with pytest.raises(ad.AdUnavailable):
+        login(db, settings, directory)
+    assert db.users == []
+
+
+# ---------------------------------------------------------------- D7-R9
+def _session(db: FakeDb, user: dict) -> None:
+    db.sessions.append({"user_id": user["id"], "token_hash": uuid.uuid4().hex})
+
+
+def recheck(db, settings, directory, user):
+    from cc_engine.domain import ad_login
+
+    return ad_login.recheck(db, settings, {"id": user["id"], "username": user["username"]}, connect=directory.connect)
+
+
+def test_recheck_waits_for_the_period(db, settings, directory):  # D7-R9
+    user = login(db, settings, directory)
+    _session(db, user)
+    directory.binds.clear()
+    db.now += timedelta(seconds=899)
+    del directory.entries[ALICE_DN]                   # gone from AD, but the period has not passed
+    assert recheck(db, settings, directory, user) is True
+    assert directory.binds == [] and len(db.sessions) == 1
+    db.now += timedelta(seconds=1)
+    assert recheck(db, settings, directory, user) is False
+    assert directory.binds == [SVC_DN] and db.sessions == []
+
+
+@pytest.mark.parametrize("change", ["deleted", "disabled"])
+def test_recheck_revokes_every_session(change, db, settings, directory):  # D7-R9 (D7-004)
+    user = login(db, settings, directory)
+    other = db.add_user("carol")
+    _session(db, user), _session(db, user), _session(db, other)
+    if change == "deleted":
+        del directory.entries[ALICE_DN]
+    else:
+        directory.entries[ALICE_DN]["userAccountControl"] = [b"514"]
+    db.now += timedelta(seconds=settings.recheck_s)
+    assert recheck(db, settings, directory, user) is False
+    assert db.sessions == [s for s in db.sessions if s["user_id"] == other["id"]] and len(db.sessions) == 1
+
+
+def test_recheck_passes_and_restarts_the_period(db, settings, directory):  # D7-R9
+    user = login(db, settings, directory)
+    _session(db, user)
+    db.now += timedelta(seconds=900)
+    directory.entries[ALICE_DN]["sAMAccountName"] = [b"alicia"]     # a rename is not a reason to end the session
+    directory.binds.clear()
+    assert recheck(db, settings, directory, user) is True
+    assert directory.binds == [SVC_DN] and len(db.sessions) == 1    # the query account only: no user password is involved
+    assert db.by_id(user["id"])["ad_checked_at"] == db.now
+    assert recheck(db, settings, directory, user) is True
+    assert directory.binds == [SVC_DN]                               # not asked again within the period
+
+
+def test_recheck_keeps_sessions_while_ad_is_down(db, settings, directory):  # D7-R9 (D7-004)
+    user = login(db, settings, directory)
+    _session(db, user)
+    db.now += timedelta(seconds=900)
+    directory.down = True
+    assert recheck(db, settings, directory, user) is True
+    assert len(db.sessions) == 1
+    attempts = len(directory.binds)
+    assert recheck(db, settings, directory, user) is True
+    assert len(directory.binds) == attempts          # an outage is not retried on every request (each try may block for the timeout)
+    directory.down = False
+    del directory.entries[ALICE_DN]
+    db.now += timedelta(seconds=900)
+    assert recheck(db, settings, directory, user) is False and db.sessions == []
+
+
+def test_recheck_period_comes_from_settings(db, tmp_path, directory):  # D7-R9 (CC_AD_RECHECK_S)
+    s = make_settings(tmp_path, recheck_s=60)
+    user = login(db, s, directory)
+    _session(db, user)
+    del directory.entries[ALICE_DN]
+    db.now += timedelta(seconds=59)
+    assert recheck(db, s, directory, user) is True
+    db.now += timedelta(seconds=1)
+    assert recheck(db, s, directory, user) is False
+
+
+def test_recheck_ignores_local_accounts_and_missing_configuration(db, settings, directory):  # D7-R9
+    from cc_engine.domain import ad_login
+
+    local = db.add_user("carol")
+    _session(db, local)
+    assert recheck(db, settings, directory, local) is True
+    user = login(db, settings, directory)
+    _session(db, user)
+    db.now += timedelta(days=1)
+    directory.binds.clear()
+    assert ad_login.recheck(db, None, {"id": user["id"], "username": "alice"}, connect=directory.connect) is True
+    assert directory.binds == [] and len(db.sessions) == 2
+
+
+# ---------------------------------------------------------------- D7-R10
+def test_passwords_are_not_stored_returned_or_logged(db, settings, directory, caplog):  # D7-R10 (D7-006)
+    from cc_engine.domain import ad
+
+    caplog.set_level(logging.DEBUG)
+    row = login(db, settings, directory)
+    login(db, settings, directory, password=WRONG_PW)
+    user = db.by_id(row["id"])
+    db.now += timedelta(seconds=900)
+    recheck(db, settings, directory, user)
+    directory.down = True
+    with pytest.raises(ad.AdUnavailable) as e:
+        login(db, settings, directory)
+    everything = f"{row!r} {db.users!r} {db.sql!r} {e.value!r} {e.value!s} " + " ".join(f"{r.getMessage()} {r.args!r}" for r in caplog.records)
+    for secret in (ALICE_PW, SVC_PW, WRONG_PW):
+        assert secret not in everything
+    assert BOB_GUID  # second directory entry exists so that "exactly one" is a real condition

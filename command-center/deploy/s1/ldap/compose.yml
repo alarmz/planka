@@ -1,0 +1,53 @@
+# ADR-0023 §2.7: overlay for the S1 compose (deploy/s1/compose.yml). Adds the test directory and points the Engine at it.
+# Used by scripts/ldap-up.sh, which generates every value below (certificate, random passwords) under .state/ (0600).
+# Test stacks only: synthetic accounts, loopback-bound port, a CA trusted by nothing else. Never the company AD.
+services:
+  ldap:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${CC_LDAP_IMAGE:-cc-test-ldap:s1-local}
+    restart: "no"
+    init: true
+    hostname: ${CC_LDAP_HOST:?run scripts/ldap-up.sh}
+    networks:
+      default:
+        aliases: ["${CC_LDAP_HOST}"]
+    ports:
+      - "127.0.0.1:${CC_LDAP_PORT:-47636}:636"   # loopback only; LDAPS is the only listener
+    environment:
+      - CC_LDAP_ADMIN_PASSWORD=${CC_LDAP_ADMIN_PASSWORD:?run scripts/ldap-up.sh}
+      - CC_LDAP_BIND_PASSWORD=${CC_LDAP_BIND_PASSWORD:?run scripts/ldap-up.sh}
+      - CC_LDAP_USER_PASSWORD=${CC_LDAP_USER_PASSWORD:?run scripts/ldap-up.sh}
+    volumes:
+      - ${CC_LDAP_TLS_DIR:?run scripts/ldap-up.sh}:/certs:ro
+    tmpfs:
+      - /run/cc-ldap
+      - /var/lib/cc-ldap
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "/opt/cc-ldap/ctl.sh", "ready"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  engine:
+    # ADR-0023 §2.4: non-secret settings in the environment; the query account's password is a server file under
+    # /run/cc/secrets/ad/ (never in the environment, the database or a response).
+    environment:
+      - CC_AD_HOST=${CC_LDAP_HOST}
+      - CC_AD_PORT=636
+      - CC_AD_BASE_DN=ou=people,dc=cctest,dc=invalid
+      - CC_AD_BIND_DN=cn=svc-cc,ou=service,dc=cctest,dc=invalid
+      # OpenLDAP has no AD bitwise matching rule, so the "not disabled" term of the production filter is left out here;
+      # the Engine also checks userAccountControl on the entry it gets back, which is what the dora account exercises.
+      - CC_AD_USER_FILTER=(&(objectClass=person)(objectClass=user))
+      - CC_AD_CA_FILE=/run/cc/secrets/ad/ca.crt
+      - CC_SECRETS_DIR=/run/cc/secrets
+    group_add:
+      - "${CC_HOST_GID:?set by scripts/ldap-up.sh}"
+    volumes:
+      - ${CC_SECRETS_HOST_DIR:?set by scripts/ldap-up.sh}:/run/cc/secrets:ro
+    depends_on:
+      ldap:
+        condition: service_healthy
