@@ -3,13 +3,16 @@
 // Then 新帳號可見專案、停用撤銷登入、一次性密碼不重現、viewer 被拒。
 import { randomUUID } from 'node:crypto';
 import { test, expect } from '../support/fixtures';
-import { engineUrl, seedBoard, webLogin } from '../support/s1';
+import { engineAdmin, engineUrl, s1Env, seedBoard, webLogin } from '../support/s1';
 import { grant } from '../support/s3';
 
 const cases = (id: string) => ({ annotation: [{ type: 'case_id', description: id }] });
 // This suite handles live credentials. Never record form payloads or the one-time dialog.
 test.use({ trace: 'off', video: 'off', screenshot: 'off' });
-test('U7-001 | 建帳、授權與停用', cases('U7-001'), async ({ page, request, browser }) => {
+// The Given: the stack's owner identity administers users (the stack bootstrap gives nobody this role).
+test.beforeAll(() => { engineAdmin('grant', '--username', s1Env().CC_OWNER_USERNAME, '--role', 'user_admin'); });
+test('U7-001 | 建帳、授權與停用', cases('U7-001'), async ({ page, request, browser, consoleGuard }) => {
+  consoleGuard.allow(/status of 409 \(Conflict\)/, 'the second tab changes the member first: the stale write is refused on purpose');
   const { projectId } = await seedBoard(request, 'U7-001-' + Date.now());
   grant('owner', projectId);
   const name = 'u7-' + randomUUID();
@@ -51,7 +54,7 @@ test('U7-001 | 建帳、授權與停用', cases('U7-001'), async ({ page, reques
   try {
     await other.goto(engineUrl() + '/login');
     const form = other.getByTestId('login-form');
-    await form.getByRole('textbox').fill(name);
+    await form.getByRole('textbox').first().fill(name);
     await form.locator('input[type=password]').fill(password);
     await form.getByRole('button').first().click();
     await expect(other).not.toHaveURL(/\/login/);

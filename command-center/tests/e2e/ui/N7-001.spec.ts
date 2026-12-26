@@ -2,6 +2,7 @@
 // When 設定金鑰、驗證目的地、預覽核准規格、取消及確認、失敗重送、移除金鑰
 // Then 不回填秘密，只有確認才派送，完成後有連結，未授權的人不能寫設定
 import { randomUUID } from 'node:crypto';
+import { request as pwRequest } from '@playwright/test';
 import { test, expect, checkpoint } from '../support/fixtures';
 import { engineAdmin, engineLogin, engineUrl, s1Env, seedBoard, webLogin } from '../support/s1';
 import { approveRevision, createSpec, grant, proposalFixture, saveRevision } from '../support/s3';
@@ -18,6 +19,11 @@ test('N7-001~006 | 假 Notion 設定、審閱與歸檔', {
   grant('operator', projectId);
   engineAdmin('grant', '--username', s1Env().CC_OWNER_USERNAME, '--role', 'repo_admin');
   const owner = await engineLogin(request, 'owner');
+  let author: Awaited<ReturnType<typeof engineLogin>> | undefined;
+  // the Given "no key yet": a run that stopped half way leaves its key behind; take it out the way an administrator would
+  if ((await owner.ok<{ source: string }>('/integrations/notion')).source === 'database') {
+    expect((await owner.call('DELETE', '/integrations/notion/credential', { data: { password: s1Env().CC_OWNER_PASSWORD } })).status).toBe(200);
+  }
   const settings = engineUrl() + '/settings/integrations';
   const project = engineUrl() + '/projects/' + projectId + '/notion';
   await webLogin(page, 'owner');
@@ -79,8 +85,10 @@ test('N7-001~006 | 假 Notion 設定、審閱與歸檔', {
   } finally { await other.close(); }
 
   async function openSpec(content_markdown: string) {
-    const spec = await createSpec(owner, projectId, 'N7 ' + randomUUID());
-    const rev = await saveRevision(owner, spec.id, { content_markdown, proposal: proposalFixture('chain3') });
+    // four-eyes: the operator writes, the owner approves (an author cannot approve their own revision)
+    author ??= await engineLogin(await pwRequest.newContext(), 'operator');
+    const spec = await createSpec(author, projectId, 'N7 ' + randomUUID());
+    const rev = await saveRevision(author, spec.id, { content_markdown, proposal: proposalFixture('chain3') });
     expect((await approveRevision(owner, rev.id)).status).toBe(200);
     await page.goto(engineUrl() + '/specs/' + spec.id);
     await by('archive').click();

@@ -13,7 +13,8 @@ type Proposal = { id: string; status: string; version: number; idea: string; pro
 
 test('G7-101 | 提出新專案、在清單看到、拒絕', {
   annotation: [{ type: 'case_id', description: 'G7-101' }, { type: 'requirement_id', description: 'W3-1 W3-2 W3-3 W3-4' }],
-}, async ({ page, request }, info) => {
+}, async ({ page, request, consoleGuard }, info) => {
+  consoleGuard.allow(/status of 404 \(Not Found\)/, 'the last step: an outsider opens someone else\'s proposal and is refused');
   const seeded = await seedBoard(request, `G7-101-${Date.now()}`);
   grant('owner', seeded.projectId);
   const idea = `G7-101 ${Date.now()} 做一個訂便當系統，每天十點前收單`;
@@ -29,7 +30,10 @@ test('G7-101 | 提出新專案、在清單看到、拒絕', {
   await expect(page.getByTestId('proposal-form')).toBeVisible();
   await expect(page.getByTestId('proposal-idea'), 'the form takes the focus').toBeFocused();
   await expect(page.getByTestId('proposal-submit')).toBeDisabled();
-  await expect(page.getByTestId('proposal-target'), 'owner is not repo_admin: no repo target field').toHaveCount(0);
+  // the repo target field is for repo_admin only; whether this stack's owner holds that role depends on earlier suites
+  const me = await (await page.request.get(`${engineUrl()}/api/v1/me`)).json() as { roles: string[] };
+  await expect(page.getByTestId('proposal-target'), 'the repo target field shows for repo_admin and for nobody else')
+    .toHaveCount(me.roles.includes('repo_admin') ? 1 : 0);
   await expect(page.getByTestId('proposal-owner')).toHaveValue('');
   await page.getByTestId('proposal-idea').fill(idea);
   await checkpoint(page, info, '01-form');

@@ -11,7 +11,8 @@ type Proposal = { id: string; status: string; version: number };
 
 test('G7-103 | 過期的版本：告知並重新讀取', {
   annotation: [{ type: 'case_id', description: 'G7-103' }, { type: 'requirement_id', description: 'W3-4' }],
-}, async ({ page, request }) => {
+}, async ({ page, request, consoleGuard }) => {
+  consoleGuard.allow(/status of 409 \(Conflict\)/, 'the proposal was changed elsewhere first: the stale decision is refused on purpose');
   const seeded = await seedBoard(request, `G7-103-${Date.now()}`);
   grant('owner', seeded.projectId);
   const owner = await engineLogin(request, 'owner');
