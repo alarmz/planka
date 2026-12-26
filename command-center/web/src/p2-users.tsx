@@ -18,6 +18,8 @@ const reasons: Record<string, string> = {
 };
 
 export function userMessage(error: ApiError) {
+  if (error.status === 403) return '需要使用者管理員（user_admin）權限。';
+  if (error.status === 404) return '對象已不存在，已要求重新整理清單。';
   if (error.message === 'invalid account fields') return '帳號不可空白、前後不可有空白，最多 128 個字元。';
   if (error.message?.startsWith('password must have')) return '密碼長度須為 12 至 256 個字元。';
   return reasons[error.code] ?? (error.status === 409 ? reasons.version_conflict : '操作失敗，請重新整理後再試。');
@@ -27,8 +29,15 @@ export const globalRoles = {
   fleet_admin: '管理執行代理程式與機隊。',
   repo_admin: '管理程式庫與整合設定。',
   user_admin: '管理帳號、登入設定與授權，不自動取得專案權限。',
-  project_creator: '建立與匯入專案。',
+  project_creator: '建立與匯入專案，並可核准或拒絕所有人的提案。',
 };
+
+export function roleConfirmation(username: string, role: string, add: boolean) {
+  if (role !== 'user_admin') return null;
+  return add
+    ? '確定授予「' + username + '」user_admin 權限？此人將能' + globalRoles.user_admin
+    : '確定移除「' + username + '」的 user_admin 權限？此人將失去管理帳號與授權的權限，所有裝置會立即登出。';
+}
 
 export function accountActions(source: string, self: boolean) {
   return { reset: source === 'local', edit: !self };
@@ -60,8 +69,9 @@ function RoleOptions() {
   return <>{Object.entries(roles).map(([role, label]) => <option key={role} value={role}>{label}（{role}）</option>)}</>;
 }
 
-function Failure({ error }: { error: ApiError }) {
-  return [403, 404].includes(error.status) ? <Denied error={error} /> : <Banner text={userMessage(error)} />;
+function Failure({ error, project, action = false }: { error: ApiError; project: boolean; action?: boolean }) {
+  const denied = project && (error.status === 403 || (!action && error.status === 404));
+  return denied ? <Denied error={error} /> : <Banner text={userMessage(error)} />;
 }
 
 function remove(path: string, body: object) {
@@ -69,7 +79,7 @@ function remove(path: string, body: object) {
 }
 
 // Invalidate the entire snapshot after a write. Never enable a second edit against stale versions.
-function useSnapshot<T>(load: () => Promise<T>, key = '') {
+function useSnapshot<T>(load: () => Promise<T>, key: string, project = false) {
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError>();
@@ -98,9 +108,9 @@ function useSnapshot<T>(load: () => Promise<T>, key = '') {
     } finally { setBusy(false); }
   }
   const status = <>
-    {read.error ? <><Failure error={read.error} /><button data-testid="retry" onClick={read.reload}>重新載入</button></>
+    {read.error ? <><Failure error={read.error} project={project} /><button data-testid="retry" onClick={read.reload}>重新載入</button></>
       : !data ? <p role="status">載入中…</p> : null}
-    {error && !read.error && <Failure error={error} />}
+    {error && !read.error && <Failure error={error} project={project} action />}
     {(busy || notice) && <p className="banner" role="status">{busy ? '處理中…' : notice}</p>}
   </>;
   return { data: read.error ? undefined : data, status, busy, run, refresh, restart };
@@ -137,23 +147,35 @@ function Temporary({ value, name, close }: { value: string; name: string; close:
 
 const accountsPath = (q: string, page: number) => '/users?q=' + encodeURIComponent(q) + '&page=' + page;
 
-export async function ruleNames(rules: Rule[], current: Account[], readPage: (n: number) => Promise<Accounts>) {
+export async function ruleNames(rules: Rule[], current: Account[], readPage: (n: number) => Promise<Accounts>,
+  cache = new Map<string, string>()) {
   const missing = new Set(rules.map(rule => rule.user_id));
   const names = new Map<string, string>();
   function collect(items: Account[]) {
     for (const u of items) if (missing.delete(u.id)) names.set(u.id, u.username);
   }
   collect(current);
+  for (const id of missing) {
+    const cached = cache.get(id);
+    if (cached !== undefined) {
+      names.set(id, cached);
+      missing.delete(id);
+    }
+  }
   let n: number | null = 1;
   while (missing.size && n !== null) {
     const result = await readPage(n);
     collect(result.items);
     n = result.next_page;
   }
+  cache.clear();
+  for (const [id, name] of names) cache.set(id, name);
   return names;
 }
 
 export function UsersPage(_: { go: (p: string) => void }) {
+  const ruleCache = useRef(new Map<string, string>());
+  const [draft, setDraft] = useState({ username: '', display_name: '', email: '' });
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(1);
   const [secret, setSecret] = useState<{ name: string; value: string }>();
@@ -162,7 +184,7 @@ export function UsersPage(_: { go: (p: string) => void }) {
     const me = await api<Me>('/me');
     if (!me.roles.includes('user_admin')) throw new ApiError(403, 'forbidden', '');
     const [accounts, rules] = await Promise.all([api<Accounts>(path), api<List<Rule>>('/default-grants')]);
-    const names = await ruleNames(rules.items, accounts.items, n => api<Accounts>(accountsPath('', n)));
+    const names = await ruleNames(rules.items, accounts.items, n => api<Accounts>(accountsPath('', n)), ruleCache.current);
     return { me, accounts, rules: rules.items, names };
   }, path);
 
@@ -185,6 +207,7 @@ export function UsersPage(_: { go: (p: string) => void }) {
       });
       fields.delete('password');
       await request;
+      setDraft({ username: '', display_name: '', email: '' });
       form.reset();
       // An exact match can be beyond the first page of substring matches.
       let n = 1;
@@ -223,7 +246,8 @@ export function UsersPage(_: { go: (p: string) => void }) {
       }, false);
     }
     function changeRole(role: string, add: boolean) {
-      if (!add && !confirm('確定移除「' + u.username + '」的 ' + role + ' 權限？會立即登出所有裝置。')) return;
+      const prompt = roleConfirmation(u.username, role, add);
+      if (prompt && !confirm(prompt)) return;
       void run(async () => {
         const url = base + '/roles/' + role;
         await (add ? put(url, version) : remove(url, version));
@@ -255,9 +279,12 @@ export function UsersPage(_: { go: (p: string) => void }) {
       <section className="card">
         <h3>新增本機帳號</h3>
         <form className="controls" onSubmit={create}>
-          <label>帳號<input data-testid="new-username" name="username" required /></label>
-          <label>姓名<input data-testid="new-display" name="display_name" required /></label>
-          <label>電子郵件（選填）<input data-testid="new-email" type="email" name="email" /></label>
+          <label>帳號<input data-testid="new-username" name="username" value={draft.username}
+            onChange={e => setDraft({ ...draft, username: e.target.value })} required /></label>
+          <label>姓名<input data-testid="new-display" name="display_name" value={draft.display_name}
+            onChange={e => setDraft({ ...draft, display_name: e.target.value })} required /></label>
+          <label>電子郵件（選填）<input data-testid="new-email" type="email" name="email" value={draft.email}
+            onChange={e => setDraft({ ...draft, email: e.target.value })} /></label>
           <label>初始密碼（12 至 256 字元）<input data-testid="new-password" name="password" type="password" autoComplete="new-password" required /></label>
           <button data-testid="create-user">建立帳號</button>
         </form>
@@ -319,7 +346,7 @@ export function ProjectMembersPage({ projectId, go }: { projectId: string; go: (
   const { data, status, run, busy } = useSnapshot(async () => {
     const [me, list] = await Promise.all([api<Me>('/me'), api<List<Member>>(base)]);
     return { members: list.items, edit: canManage(me.roles, me.id, list.items) };
-  }, projectId);
+  }, projectId, true);
 
   function lookup(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
