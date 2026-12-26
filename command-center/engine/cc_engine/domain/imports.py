@@ -341,17 +341,19 @@ def _step(n: int, status: str, reason: str | None = None, code: str | None = Non
 
 def spec_state(p: dict[str, Any] | None) -> str:
     """Where an AI draft request of step 7 is (package E3's proposal): requested / planning / needs_input / failed / drafted.
-    A request that no longer exists counts as failed, so it can be asked again."""
+    A request that no longer exists, or that someone rejected, counts as failed, so it can be asked again."""
     if p is None:
         return "failed"
     status = p.get("status")
     if status in ("drafted", "created"):
         return "drafted"
-    if status == "failed":
-        return "failed"
     if status == "needs_input":
         return "needs_input"
-    return "planning" if p.get("active") else "requested"
+    if status in ("pending", "planning"):
+        return "planning" if p.get("active") else "requested"
+    # failed, rejected, or a state this step does not know: over. Nobody will pick it up, so it can be asked again
+    # (reporting it as in progress would leave the import unable to finish).
+    return "failed"
 
 
 SPEC_REASON = {

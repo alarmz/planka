@@ -22,6 +22,9 @@ _SECRETS = [
     re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----", re.S),
     re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),
     re.compile(r"(?i)(https?://)[^/\s:@]+:[^/\s@]+@"),
+    # Notion integration tokens (ADR-0025 §2.1): letters and digits only after the prefix, so `secret_rotation_days` is text
+    re.compile(r"\bntn_[A-Za-z0-9]{30,}"),
+    re.compile(r"\bsecret_[A-Za-z0-9]{40,}"),
 ]
 _KEY_VALUE = re.compile(r"""(?ix)
     (["']?[A-Za-z0-9_.\-]*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|credential)s?["']?\s*[=:]\s*)

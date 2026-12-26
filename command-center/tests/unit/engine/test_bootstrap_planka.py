@@ -86,3 +86,29 @@ def test_the_service_user_is_never_made_an_administrator(monkeypatch):  # least 
         assert all((d or {}).get("role") != "admin" for _, _, d in _bootstrap(monkeypatch, users))
     # an operator who deliberately made it an administrator is not silently changed either way
     assert not [c for c in _bootstrap(monkeypatch, [{"id": "7", "username": admin.SERVICE_USERNAME, "role": "admin"}]) if c[0] == "PATCH"]
+
+
+@pytest.mark.parametrize(("key_owner", "issued"), [("7", 0), ("42", 1)])
+def test_a_working_key_of_another_planka_user_is_not_kept(monkeypatch, key_owner, issued):  # review P2-VB #4
+    """The env file may hold a key that Planka accepts but that belongs to someone else (an administrator's, say): the
+    Engine would then create boards as that user while recording the service user's id."""
+    calls, written = [], {}
+
+    def req(method, path, data=None):
+        calls.append((method, path))
+        if (method, path) == ("GET", "/api/users"):
+            return {"items": [{"id": "7", "username": admin.SERVICE_USERNAME, "role": "projectOwner"}]}
+        if (method, path) == ("POST", "/api/users/7/api-key"):
+            return {"included": {"apiKey": "new-key"}}
+        if (method, path) == ("GET", "/api/webhooks"):
+            return {"items": [{"name": "cc-engine"}]}
+        raise AssertionError((method, path))
+
+    monkeypatch.setenv("CC_PLANKA_SERVICE_API_KEY", "a-key-planka-accepts")
+    monkeypatch.setattr(admin, "planka_admin", lambda: SimpleNamespace(req=req))
+    monkeypatch.setattr(admin, "planka_url", lambda: "http://planka.invalid")
+    monkeypatch.setattr(admin, "Planka", lambda url, api_key=None, **_: SimpleNamespace(me=lambda: {"id": key_owner}))
+    monkeypatch.setattr(admin, "set_env_key", lambda key, value: written.__setitem__(key, value))
+    assert admin.cmd_bootstrap_planka(argparse.Namespace(rotate=False, webhook_url="http://engine/hook")) == 0
+    assert calls.count(("POST", "/api/users/7/api-key")) == issued
+    assert written.get("CC_PLANKA_SERVICE_API_KEY") == ("new-key" if issued else None)

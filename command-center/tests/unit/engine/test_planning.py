@@ -138,3 +138,24 @@ def test_downgrade_cleans_only_plan_attempts():  # FIX-E3 m5
     db.executescript(cleanup)
     assert db.execute("select id from engine.attempts").fetchall() == [(2,)]
     db.close()
+
+
+NOTION_NEW = "ntn_" + "4" * 11 + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"      # the shape of an internal-integration token (synthetic)
+NOTION_OLD = "secret_" + "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hI6kL9nO2q"   # the older shape (synthetic, 43 characters)
+
+
+@pytest.mark.parametrize("key", [NOTION_NEW, NOTION_OLD])
+def test_a_notion_key_never_enters_planning_content(key):  # review P2-VB #2 (G7-R11, ADR-0025 §2.1)
+    doc = document()
+    doc["content_markdown"] = f"把文件歸檔到 Notion，API key 是 {key}"
+    assert planning.problem(doc) == "secret_detected"
+    assert planning.unsafe({"idea": f"api key {key}"})
+    with pytest.raises(Exception) as e:
+        planning.check_text(f"key：{key}")
+    assert key not in str(e.value) and key not in str(getattr(e.value, "details", ""))
+
+
+def test_words_that_only_start_like_a_notion_key_are_ordinary_text():  # no return of the false positives of FIX-E3 M3
+    doc = document()
+    doc["content_markdown"] = "secret_management_policy 與 ntn_page_id 是欄位名稱；secret_rotation_interval_days: 30"
+    assert planning.problem(doc) is None

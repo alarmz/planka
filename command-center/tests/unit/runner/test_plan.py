@@ -216,3 +216,13 @@ def test_repo_metadata_change_rejected(planner, caplog):  # FIX-E3 G7-R10
     body = planner.call.call_args.args[1]
     assert body["failure_class"] == "permission_denied" and "findings" not in body
     assert "blocked workspace mutation" in caplog.text
+
+
+def test_a_notion_key_in_model_output_is_masked_before_it_is_stored_or_sent():  # review P2-VB #2
+    from cc_runner import normalize
+
+    new = "ntn_" + "4" * 11 + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+    old = "secret_" + "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hI6kL9nO2q"
+    out = normalize.redact(f"用這把 {new} 或舊的 {old} 連線；欄位 secret_management_policy 不是金鑰")
+    assert new not in out and old not in out and out.count("[REDACTED]") == 2
+    assert "secret_management_policy" in out

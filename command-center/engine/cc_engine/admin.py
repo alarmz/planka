@@ -141,11 +141,16 @@ def cmd_bootstrap_planka(a: argparse.Namespace) -> int:
     stored = os.environ.get("CC_PLANKA_SERVICE_API_KEY")
     if stored and not a.rotate:
         try:  # the env file outlives the volumes (PURGE=1): a key this Planka never issued must be replaced, not kept
-            Planka(planka_url(), api_key=stored).me()
+            holder = Planka(planka_url(), api_key=stored).me()
         except PlankaError as e:
             if e.status not in (401, 403):
                 raise
             stored = None
+        else:
+            # ...and so must a key Planka accepts for somebody else: the Engine would act as that user (an administrator,
+            # say) while every record names the service user.
+            if str(holder.get("id")) != str(svc["id"]):
+                stored = None
     if not stored or a.rotate:
         key = pk.req("POST", f"/api/users/{svc['id']}/api-key")["included"]["apiKey"]
         set_env_key("CC_PLANKA_SERVICE_API_KEY", key)

@@ -953,3 +953,12 @@ def test_import_repo_pushes_only_to_the_sandbox_whatever_git_config_says(tmp_pat
     keys = [v.lower() for k, v in penv.items() if k.startswith("GIT_CONFIG_KEY_")]
     assert "http.https://gitlab.ccs4.test:47343/.extraheader" in keys and "http.extraheader" not in keys, keys
     assert {"http.followRedirects=false", "core.hooksPath=/dev/null", "--no-verify"} <= set(push["argv"])
+
+
+def test_a_rejected_ai_draft_can_be_asked_again_or_written_by_hand():  # review P2-VA #2 / P2-VB #1
+    got = spec_step(proposal("rejected"))
+    assert got["status"] == "todo" and got["spec_state"] == "failed" and "重新" in got["reason"] and "我自己寫" in got["reason"]
+    assert spec_step(proposal("rejected", active=True))["spec_state"] == "failed"   # a late attempt does not revive it
+    # a state this step does not know is treated as over (asking again is possible), never as work in progress for ever
+    assert spec_step(proposal("some_future_state"))["spec_state"] == "failed"
+    assert spec_step(proposal("pending"))["spec_state"] == "requested"            # waiting to be accepted is still open
