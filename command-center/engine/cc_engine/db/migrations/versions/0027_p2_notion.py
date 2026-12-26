@@ -2,8 +2,8 @@
 
 from alembic import op
 
-revision = "0027_p2_notion"
-down_revision = "0026_p2_imports"
+revision = "0027"
+down_revision = "0026"
 
 
 def upgrade() -> None:

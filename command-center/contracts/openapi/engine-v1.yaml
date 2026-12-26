@@ -819,6 +819,141 @@ paths:
                 properties:
                   added: {type: integer}
         4XX: {$ref: '#/components/responses/Error'}
+  # ---- Phase 2 / F6 Notion archive (ADR-0025)
+  /integrations/notion:
+    get:
+      tags: [integrations]
+      operationId: getNotionStatus
+      responses: &status
+        '200': {description: Write-only credential status for repo_admin, content: {application/json: {schema: {$ref: '#/components/schemas/NotionStatus'}}}}
+        '4XX': {$ref: '#/components/responses/Error'}
+        '502': {$ref: '#/components/responses/Error'}
+  /integrations/notion/credential:
+    put:
+      tags: [integrations]
+      operationId: setNotionCredential
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [key, password]
+              properties:
+                key: {type: string, minLength: 8, maxLength: 1024, writeOnly: true}
+                password: {type: string, format: password, writeOnly: true}
+      responses: *status
+    delete:
+      tags: [integrations]
+      operationId: removeNotionCredential
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, required: [password], properties: {password: {type: string, format: password, writeOnly: true}}}
+      responses: *status
+  /integrations/notion/test:
+    post:
+      tags: [integrations]
+      operationId: testNotionCredential
+      responses: *status
+  /projects/{projectId}/notion:
+    get:
+      tags: [integrations]
+      operationId: getNotionSettings
+      parameters: [&project {name: projectId, in: path, required: true, schema: {$ref: '#/components/schemas/Uuid'}}]
+      responses: &settings
+        '200': {description: Project settings, content: {application/json: {schema: {$ref: '#/components/schemas/NotionSettings'}}}}
+        '4XX': {$ref: '#/components/responses/Error'}
+        '502': {$ref: '#/components/responses/Error'}
+    put:
+      tags: [integrations]
+      operationId: setNotionSettings
+      parameters: [*project]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version, enabled, destination, kind, auto]
+              additionalProperties: false
+              properties:
+                expected_version: {type: integer, minimum: 0}
+                enabled: {type: boolean}
+                destination: {$ref: '#/components/schemas/Uuid'}
+                kind: {enum: [page, database]}
+                auto: &auto {type: array, items: {enum: [spec, task, run]}}
+      responses: *settings
+  /projects/{projectId}/notion/destinations:
+    get:
+      tags: [integrations]
+      operationId: searchNotionDestinations
+      parameters: [*project]
+      responses:
+        '200':
+          description: Shared pages and databases
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  hint: {type: string}
+                  items:
+                    type: array
+                    items: {type: object, properties: {id: {type: string, format: uuid}, kind: {enum: [page, database]}, title: {type: string}}}
+        '4XX': {$ref: '#/components/responses/Error'}
+        '502': {$ref: '#/components/responses/Error'}
+  /projects/{projectId}/notion/adrs:
+    get:
+      tags: [integrations]
+      operationId: listNotionAdrs
+      parameters: [*project]
+      responses:
+        '200': {description: Admin-selectable ADR filenames, content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {type: string}}}}}}}
+        '4XX': {$ref: '#/components/responses/Error'}
+  /projects/{projectId}/notion/{kind}/{docId}:
+    get:
+      tags: [integrations]
+      operationId: getNotionArchive
+      parameters: &doc
+        - *project
+        - &kind {name: kind, in: path, required: true, schema: {enum: [spec, task, run, adr]}}
+        - &docId {name: docId, in: path, required: true, schema: {type: string}, description: Revision/task/run UUID or ADR filename}
+      responses: &archive
+        '200': {description: Archive delivery status, content: {application/json: {schema: {$ref: '#/components/schemas/NotionArchive'}}}}
+        '4XX': {$ref: '#/components/responses/Error'}
+  /projects/{projectId}/notion/{kind}/{docId}/preview:
+    post:
+      tags: [integrations]
+      operationId: previewNotionArchive
+      parameters: *doc
+      responses:
+        '200':
+          description: Exact destination, properties and ordered groups of children
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [digest, parent, properties, batches]
+                properties:
+                  digest: {$ref: '#/components/schemas/Digest'}
+                  parent: {type: object}
+                  properties: {type: object}
+                  batches: {type: array, items: {type: array, maxItems: 100, items: {type: object}}}
+        '4XX': {$ref: '#/components/responses/Error'}
+  /projects/{projectId}/notion/{kind}/{docId}/archive:
+    post:
+      tags: [integrations]
+      operationId: enqueueNotionArchive
+      description: First delivery of each kind requires owner preview and matching confirm digest. Retry a failed delivery with a fresh idempotency key.
+      parameters: [*project, *kind, *docId, {$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, properties: {confirm: {$ref: '#/components/schemas/Digest'}}}
+      responses: *archive
   /health/live:
     get: { tags: [health], operationId: live, security: [], responses: { '200': { description: process alive } } }
   /health/ready:
@@ -994,3 +1129,33 @@ components:
     SyncStatus: { type: object, required: [state, last_reconciled_at], properties: { state: { enum: [live, stale, offline] }, last_reconciled_at: { type: ['string', 'null'], format: date-time }, lag_seconds: { type: ['number', 'null'] } } }
     TestRunRequest: { type: object, required: [case_ids, commit_sha, env], additionalProperties: false, description: "whitelisted case IDs only; no shell", properties: { case_ids: { type: array, items: { type: string, pattern: '^[A-Z][0-9]-[0-9]{3}$' }, minItems: 1 }, commit_sha: { $ref: '#/components/schemas/Sha' }, env: { enum: [fake, sandbox, live] } } }
     TestRun: { type: object, required: [run_id, status, commit_sha], properties: { run_id: { $ref: '#/components/schemas/Uuid' }, case_ids: { type: array, items: { type: string } }, status: { $ref: '../schemas/common.schema.json#/$defs/testStatus' }, commit_sha: { $ref: '#/components/schemas/Sha' }, candidate_sha: { type: ['string', 'null'] }, retry_index: { type: integer } } }
+    NotionStatus:
+      type: object
+      required: [status, source, fake, last4, configured_by, configured_at]
+      properties:
+        status: {enum: [unset, configured, invalid]}
+        source: {enum: [none, file, database]}
+        fake: {type: boolean}
+        last4: {type: [string, 'null'], maxLength: 4}
+        configured_by: {type: [string, 'null']}
+        configured_at: {type: [string, 'null'], format: date-time}
+    NotionSettings:
+      type: object
+      required: [version, enabled, destination, kind, auto, confirmed]
+      properties:
+        version: {type: integer}
+        enabled: {type: boolean}
+        destination: {type: [string, 'null'], format: uuid}
+        kind: {enum: [page, database, null]}
+        auto: *auto
+        confirmed: {type: array, items: {enum: [spec, task, run, adr]}}
+    NotionArchive:
+      type: object
+      required: [state]
+      properties:
+        state: {enum: [null, pending, done, failed]}
+        attempts: {type: integer}
+        last_error: {type: [string, 'null']}
+        doc_digest: {$ref: '#/components/schemas/Digest'}
+        url: {type: [string, 'null'], format: uri}
+        archived_at: {type: [string, 'null'], format: date-time}
