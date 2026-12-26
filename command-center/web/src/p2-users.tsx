@@ -69,7 +69,15 @@ function RoleOptions() {
   return <>{Object.entries(roles).map(([role, label]) => <option key={role} value={role}>{label}（{role}）</option>)}</>;
 }
 
+/** ADR-0026 U7-002: the member list stays with the project owner and the user administrator. A member who opens the page
+ *  is told so (a plain "not found" read as a broken link). */
+export function projectDenied(error: Pick<ApiError, 'status'>): string | null {
+  return error.status === 403 ? '只有這個專案的擁有者或使用者管理員可以查看與管理成員。' : null;
+}
+
 function Failure({ error, project, action = false }: { error: ApiError; project: boolean; action?: boolean }) {
+  const reason = project && !action ? projectDenied(error) : null;
+  if (reason) return <div className="banner error" role="alert" data-testid="members-denied">{reason}</div>;
   const denied = project && (error.status === 403 || (!action && error.status === 404));
   return denied ? <Denied error={error} /> : <Banner text={userMessage(error)} />;
 }

@@ -79,3 +79,10 @@ test('FIX-W7 minor-5 跨快照只補查缺少的規則帳號，末頁停止', as
   expect(latest.has('missing')).toBe(false);
   expect(calls).toEqual([1, 1]);
 });
+
+test('FIX-W7 major-1 (b) 成員頁：不是擁有者或使用者管理員的人看到原因，不是「找不到」', () => {
+  // ADR-0026 U7-002: the member list stays with the project owner and the user administrator; the page says so.
+  expect(users.projectDenied(new ApiError(403, 'forbidden', 'owner role required'))).toBe('只有這個專案的擁有者或使用者管理員可以查看與管理成員。');
+  expect(users.projectDenied(new ApiError(404, 'not_found', ''))).toBeNull();
+  expect(users.projectDenied(new ApiError(500, 'internal', ''))).toBeNull();
+});

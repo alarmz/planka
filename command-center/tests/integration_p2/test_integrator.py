@@ -56,20 +56,17 @@ def test_a_member_still_gets_a_version_that_moves_with_their_own_projects(st: St
     assert op.get(API + "/projects").body["snapshot_version"] > before
 
 
-def test_a_project_member_reads_the_member_list_and_nothing_more(st: Stack, newcomer):  # P2-RW7 major-1 (ADR-0026 §2.2)
+def test_the_member_list_stays_with_the_owner_and_the_user_admin(st: Stack, newcomer):  # ADR-0026 U7-002 (P2-RW7 major-1, option b)
     c, name, uid = newcomer
     pid = st.seed_board(f"p2i-{uuid4().hex[:6]}")["project_id"]
     url = f"{API}/projects/{pid}/members"
-    assert c.get(url).status in (403, 404)                                   # not a member: nothing
     admin("grant", "--username", name, "--project-id", pid, "--role", "viewer")
-    got = c.get(url)
-    assert got.status == 200 and name in [m["username"] for m in got.body["items"]]
-    assert all(set(m) == {"user_id", "username", "display_name", "version", "role"} for m in got.body["items"])
-    operator = st.env["CC_OPERATOR_USERNAME"]
-    assert c.get(f"{url}?username={operator}").status == 403                 # looking a person up stays with owner / user_admin
-    assert c.get(f"{url}/{uid}").status == 403
+    for method, path in (("GET", url), ("GET", f"{url}?username={name}"), ("GET", f"{url}/{uid}")):
+        r = c.req(method, path)
+        assert (r.status, r.body["code"]) == (403, "forbidden"), (method, path, r.body)     # the page tells a member why
     assert c.req("PUT", f"{url}/{uid}", {"expected_version": 1, "role": "owner"}).status == 403
-    assert c.req("DELETE", f"{url}/{uid}", {"expected_version": 1}).status == 403
+    admin("grant", "--username", name, "--project-id", pid, "--role", "owner")
+    assert name in [m["username"] for m in c.get(url).body["items"]]
 
 
 def test_a_proposer_names_the_owner_by_account_name(st: Stack, newcomer):  # P2-RW3 #8 (ADR-0022 §5.3)
