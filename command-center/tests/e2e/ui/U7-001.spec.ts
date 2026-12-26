@@ -171,7 +171,7 @@ test('U7-004 | 新專案預設授權、回填與移除規則', cases('U7-004'), 
   await checkMember(old.projectId);
 });
 
-// FIX-W7 major-1 Given viewer 與 owner，When viewer 開成員頁，Then 看得到兩人但無寫入控制。
+// FIX-W7 major-1 (b) Given viewer 與 owner，When viewer 開成員頁，Then 看到原因說明，沒有清單與寫入控制（ADR-0026 U7-002）。
 test('U7-002 | 專案成員不是擁有者：成員頁說明原因，沒有清單與操作', cases('U7-002'), async ({ page, request, consoleGuard }) => {
   consoleGuard.allow(/Failed to load resource: .*status of 403\b/, 'U7-002 成員清單只給擁有者與使用者管理員（ADR-0026）');
   const { projectId } = await seedBoard(request, 'U7-viewer-' + Date.now());
@@ -182,9 +182,4 @@ test('U7-002 | 專案成員不是擁有者：成員頁說明原因，沒有清�
   await expect(page.getByTestId('members-denied')).toHaveText('只有這個專案的擁有者或使用者管理員可以查看與管理成員。');
   await expect(page.getByTestId('member-row')).toHaveCount(0);
   await expect(page.locator('fieldset input, fieldset select, fieldset button')).toHaveCount(0);
-});
-    await expect(row).toHaveAttribute('data-state', role);
-    await expect(row.getByText(role === 'viewer' ? '檢視者' : '擁有者', { exact: true })).toBeVisible();
-  }
-  await expect(members.locator('fieldset input, fieldset select, fieldset button')).toHaveCount(0);
 });
