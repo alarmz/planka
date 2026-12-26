@@ -954,6 +954,135 @@ paths:
           application/json:
             schema: {type: object, additionalProperties: false, properties: {confirm: {$ref: '#/components/schemas/Digest'}}}
       responses: *archive
+  # ---- Phase 2 / F3 planning agents (ADR-0022)
+  /proposals:
+    get:
+      tags: [specs]
+      operationId: listProjectProposals
+      responses:
+        '200':
+          description: "Visible proposals and draft requests, newest first"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/ProjectProposal'}}
+    post:
+      tags: [specs]
+      operationId: submitProjectProposal
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [idea]
+              properties:
+                idea: {type: string, minLength: 1, maxLength: 20000}
+                owner_id: {$ref: '#/components/schemas/Uuid'}
+                repo_target_id: {$ref: '#/components/schemas/Uuid'}
+                attachment_ids: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/Uuid'}}
+                send_attachments: {type: boolean, default: false}
+      responses:
+        '201': {$ref: '#/components/responses/PlanningResult'}
+        '403': {description: Project creator or owner required}
+        '409': {description: "Consent, repository check or idempotency conflict"}
+        '422': {description: Sensitive input}
+  /projects/{projectId}/spec-drafts:
+    post:
+      tags: [specs]
+      operationId: requestSpecDraft
+      parameters: [{$ref: '#/components/parameters/ProjectId'}, {$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [note]
+              properties:
+                note: {type: string, minLength: 1, maxLength: 20000}
+                spec_id: {$ref: '#/components/schemas/Uuid'}
+      responses:
+        '201': {$ref: '#/components/responses/PlanningResult'}
+        '403': {description: Operator or owner required}
+        '404': {description: Project or specification not visible}
+  /proposals/{proposalId}:
+    get:
+      tags: [specs]
+      operationId: getProjectProposal
+      parameters: [{$ref: '#/components/parameters/ProposalId'}]
+      responses:
+        '200': {$ref: '#/components/responses/PlanningResult'}
+        '404': {description: Proposal not visible}
+  /proposals/{proposalId}/{action}:
+    post:
+      tags: [specs]
+      operationId: decideProjectProposal
+      parameters:
+        - {$ref: '#/components/parameters/ProposalId'}
+        - {name: action, in: path, required: true, schema: {enum: [accept, create, return, answer]}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_version]
+              properties:
+                expected_version: {type: integer}
+                feedback: {type: string, minLength: 1, maxLength: 20000, description: Required only for return}
+                selected: {type: array, items: {type: string}, description: Answer only}
+                text: {type: string, maxLength: 2000, description: Answer only}
+      responses:
+        '200': {$ref: '#/components/responses/PlanningResult'}
+        '403': {description: Insufficient role}
+        '409': {description: Stale version or wrong state}
+        '502': {description: Planka board creation failed}
+  /attempts/{attemptId}/proposals:
+    post:
+      tags: [runner]
+      operationId: suggestProject
+      security: [{runnerIdentity: []}]
+      parameters: [{$ref: '#/components/parameters/AttemptId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [event, fencing_token]
+              properties:
+                fencing_token: {type: string}
+                event:
+                  type: object
+                  additionalProperties: false
+                  required: [attempt_id, epoch, seq, kind, at, data]
+                  properties:
+                    attempt_id: {$ref: '#/components/schemas/Uuid'}
+                    epoch: {type: integer}
+                    seq: {type: integer}
+                    kind: {const: proposal}
+                    at: {type: string, format: date-time}
+                    data:
+                      type: object
+                      required: [idea]
+                      additionalProperties: false
+                      properties: {idea: {type: string, minLength: 1, maxLength: 20000}}
+      responses:
+        '202':
+          description: Fenced proposal event accepted or replayed
+          content:
+            application/json:
+              schema: {type: object, properties: {accepted: {type: integer}, control: {type: [object, 'null']}}}
+        '409': {description: "Lease, sequence, owner or pending proposal limit conflict"}
   /health/live:
     get: { tags: [health], operationId: live, security: [], responses: { '200': { description: process alive } } }
   /health/ready:
@@ -976,8 +1105,10 @@ components:
     Cursor: { name: cursor, in: query, schema: { type: string, maxLength: 512 } }
     Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
     IdempotencyKey: { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 8, maxLength: 128 } }
+    ProposalId: { name: proposalId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
   responses:
     Error: { description: error, content: { application/json: { schema: { $ref: '../schemas/error.schema.json' } } } }
+    PlanningResult: { description: "the current proposal or draft request", content: { application/json: { schema: { $ref: '#/components/schemas/ProjectProposal' } } } }
   schemas:
     Uuid: { type: string, format: uuid }
     Sha: { type: string, pattern: '^[0-9a-f]{40}$' }
@@ -1159,3 +1290,68 @@ components:
         doc_digest: {$ref: '#/components/schemas/Digest'}
         url: {type: [string, 'null'], format: uri}
         archived_at: {type: [string, 'null'], format: date-time}
+    PlanningDocument:
+      type: object
+      required: [name, content_markdown, proposal]
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 1, maxLength: 128}
+        content_markdown: {type: string, minLength: 1, maxLength: 200000}
+        proposal: {$ref: '#/components/schemas/Proposal'}
+    ProjectProposal:
+      type: object
+      required: [id, status, owner_id, idea, version, created_at]
+      properties:
+        id: {$ref: '#/components/schemas/Uuid'}
+        status: {enum: [pending, planning, needs_input, awaiting_owner, created, drafted, failed]}
+        proposer_id: {type: [string, 'null'], format: uuid}
+        owner_id: {$ref: '#/components/schemas/Uuid'}
+        origin_agent_id: {type: [string, 'null'], format: uuid}
+        author_agent_id: {type: [string, 'null'], format: uuid}
+        project_id: {type: [string, 'null'], format: uuid}
+        spec_id: {type: [string, 'null'], format: uuid}
+        revision_id: {type: [string, 'null'], format: uuid}
+        repo_target_id: {type: [string, 'null'], format: uuid}
+        attachment_ids: {type: array, items: {$ref: '#/components/schemas/Uuid'}}
+        idea: {type: string}
+        document: {oneOf: [{$ref: '#/components/schemas/PlanningDocument'}, {type: 'null'}]}
+        feedback: {type: [string, 'null']}
+        question: {type: [object, 'null']}
+        answers: {type: array, items: {type: object}}
+        reason: {type: [string, 'null']}
+        failures: {type: integer}
+        version: {type: integer}
+        created_at: {type: string, format: date-time}
+    # Integrator: add as an alternative to Claim.envelope and the instructions response respectively.
+    PlanningEnvelope:
+      type: object
+      required: [stage_kind, proposal_id, capabilities, allowed_repo, base_sha, workspace, deadlines, budget]
+      properties:
+        stage_kind: {const: plan}
+        proposal_id: {$ref: '#/components/schemas/Uuid'}
+        capabilities: {const: [plan]}
+        allowed_repo: {type: string}
+        base_sha: {type: [string, 'null']}
+        workspace: {const: read-only}
+        deadlines:
+          type: object
+          properties:
+            ack_s: {type: integer}
+            heartbeat_s: {type: integer}
+            lease_s: {type: integer}
+            inactivity_s: {type: integer}
+            total_s: {type: integer}
+        budget: {type: object, properties: {max_attempts: {const: 3}}}
+    PlanningInstructions:
+      type: object
+      required: [stage_kind, idea, feedback, previous, reason, messages, spec, answers, attachments]
+      properties:
+        stage_kind: {const: plan}
+        idea: {type: string}
+        feedback: {type: [string, 'null']}
+        previous: {oneOf: [{$ref: '#/components/schemas/PlanningDocument'}, {type: 'null'}]}
+        reason: {type: [string, 'null']}
+        messages: {type: array, items: {type: string}}
+        spec: {type: [object, 'null']}
+        answers: {type: array, items: {type: object}}
+        attachments: {type: array, items: {type: object, properties: {filename: {type: string}, text: {type: string}}}}

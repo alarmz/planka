@@ -1,8 +1,8 @@
 """ADR-0022. A planning attempt precedes any task, sometimes even its project."""
 from alembic import op
 
-revision = "0025_p2_planning"
-down_revision = "0024_p2_users"
+revision = "0025"
+down_revision = "0024"
 
 
 def upgrade() -> None:
