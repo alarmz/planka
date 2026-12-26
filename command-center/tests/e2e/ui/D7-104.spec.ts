@@ -19,7 +19,9 @@ const steps = (tls: [string, string], bind: [string, string], search: [string, s
 test('D7-104 | 設定頁的狀態：密碼檔不對、步驟失敗原因、AD 未啟用、讀取失敗', {
   annotation: [{ type: 'case_id', description: 'D7-104' }, { type: 'requirement_id', description: 'W4-5' }, { type: 'requirement_id', description: 'W4-6' },
     { type: 'requirement_id', description: 'W4-7' }],
-}, async ({ page }, info) => {
+}, async ({ page, consoleGuard }, info) => {
+  consoleGuard.allow(/status of 500 \(Internal Server Error\)/, 'the staged read failure of the settings');
+  consoleGuard.allow(/status of 403 \(Forbidden\)/, 'the operator identity is no user administrator: a read that is not staged is refused');
   await webLogin(page, 'operator');
 
   // 1. 啟用、密碼檔權限不對、憑證取不到

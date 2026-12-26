@@ -41,6 +41,7 @@ test('I7-103 | 進不了精靈、第 6 步要 fleet 管理員、fleet 管理員�
   const restore = [
     await setRole(request, 'outsider', 'project_creator', true), await setRole(request, 'outsider', 'fleet_admin', false),
     await setRole(request, 'owner', 'project_creator', false), await setRole(request, 'owner', 'repo_admin', false),
+    await setRole(request, 'owner', 'fleet_admin', false),   // a fleet administrator would see step 6 of any import
     await setRole(request, 'operator', 'fleet_admin', true),
   ];
   try {

@@ -18,7 +18,8 @@ async function submitLogin(page: Page, username: string, password: string) {
 
 test('D7-101 | 登入失敗的訊息相同；next 只接受站內路徑', {
   annotation: [{ type: 'case_id', description: 'D7-101' }, { type: 'requirement_id', description: 'W4-1' }, { type: 'requirement_id', description: 'W4-2' }],
-}, async ({ page }, info) => {
+}, async ({ page, consoleGuard }, info) => {
+  consoleGuard.allow(/status of 401 \(Unauthorized\)/, 'the wrong passwords this test types');
   const env = s1Env();
   const wrong = randomBytes(18).toString('base64url');
   // 每次用不同的名稱，不會把共用帳號的登入次數用完 (the limiter counts per account name)
@@ -62,7 +63,9 @@ test('D7-101 | 登入失敗的訊息相同；next 只接受站內路徑', {
 
 test('D7-101b | 連不上伺服器與次數過多各有自己的訊息', {
   annotation: [{ type: 'case_id', description: 'D7-101b' }, { type: 'requirement_id', description: 'W4-1' }],
-}, async ({ page }) => {
+}, async ({ page, consoleGuard }) => {
+  consoleGuard.allow(/status of (401|429|503) /, 'the answers this test stages for the login request');
+  consoleGuard.allow(/net::ERR_CONNECTION_REFUSED/, 'the staged unreachable server');
   // 這兩種狀況不在真的 stack 上製造（會影響其他案例的登入次數），改由瀏覽器端攔截 POST /auth/login 的回應
   const wrong = randomBytes(18).toString('base64url');
   const name = `d7-101-${randomBytes(4).toString('hex')}`;

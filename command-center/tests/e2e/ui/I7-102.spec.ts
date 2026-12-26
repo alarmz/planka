@@ -33,8 +33,9 @@ async function uncheckedTarget(admin: EngineApi): Promise<void> {
 
 test('I7-102 | 未通過測試連線的 target 不能選；評估逐項顯示結果與後果', {
   annotation: [{ type: 'case_id', description: 'I7-102' }, { type: 'requirement_id', description: 'ADR-0024 I7-003' }],
-}, async ({ page, request }, info) => {
+}, async ({ page, request, consoleGuard }, info) => {
   test.setTimeout(180_000);
+  consoleGuard.allow(/status of 401 \(Unauthorized\)/, 'taking the borrowed role back ends that account\'s session while its page is still polling');
   makeRepoAdmin();
   const admin = await engineLogin(request, 'viewer');
   await app2Target(admin);

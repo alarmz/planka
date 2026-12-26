@@ -60,7 +60,9 @@ async function expectCleared(page: Page) {
 
 test('D7-102 | 一次性密碼登入只看得到改密碼表單；改完回到原本要去的頁面', {
   annotation: [{ type: 'case_id', description: 'D7-102' }, { type: 'requirement_id', description: 'W4-3' }],
-}, async ({ page, request, playwright }, info) => {
+}, async ({ page, request, playwright, consoleGuard }, info) => {
+  consoleGuard.allow(/status of 403 \(Forbidden\)/, 'until the password is changed the Engine refuses everything else; the shell\'s own polls get that answer');
+  consoleGuard.allow(/status of (400|401|409) /, 'the refused password changes this test stages (wrong current password, stale version)');
   const adminCtx = await playwright.request.newContext();
   const admin = await asUserAdmin(adminCtx);
   const created: string[] = [];
