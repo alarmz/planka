@@ -1,5 +1,7 @@
 """F5 import wizard (ADR-0024 §2.1): one row per import; the state of each step is read from what exists, `steps` keeps only
-what people decided (grants, agents, first spec) and `assessment` the last step-2 result. Nothing secret is stored here."""
+what people decided (grants, agents, first spec) and `assessment` the last step-2 result. Nothing secret is stored here, and
+no text read from the repository: a test command is stored as a fixed tool name (RE5-1). The read-only role still sees no
+assessment and no steps: only the columns that say which import is which (deploy/s1 grants it every new table by default)."""
 from alembic import op
 
 revision = "0026"
@@ -19,6 +21,9 @@ def upgrade() -> None:
       updated_at timestamptz not null default now()
     );
     create index project_imports_created_by on engine.project_imports (created_by, created_at desc);
+    create index project_imports_page on engine.project_imports (created_at desc, id desc);
+    revoke all on engine.project_imports from cc_engine_ro;
+    grant select (id, created_by, repo_target_id, project_id, created_at, updated_at) on engine.project_imports to cc_engine_ro;
     """)
 
 
