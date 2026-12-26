@@ -1,0 +1,102 @@
+/* PM-2 任務頁 and the shared PM controls (controls.tsx). Colours come from the variables of styles.css only.
+   This file is loaded before styles.css, so every rule here is a class rule (wins over the element rules there). */
+
+/* ---- shared controls ---- */
+.pm-field { flex-direction: row; align-items: center; gap: 6px; font-weight: 400; color: var(--muted); white-space: nowrap; }
+.pm-field select { color: var(--ink); padding: 6px 8px; background: var(--card); }
+
+.pm-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; padding: 2px 4px 2px 10px; border: 1px solid var(--line);
+  border-radius: 999px; background: var(--card); font-size: 13px; }
+.pm-chip-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px; }
+.pm-chip-x { background: none; color: var(--muted); padding: 2px 7px; border-radius: 999px; font-size: 12px; line-height: 1.4; }
+.pm-chip-x:hover { color: var(--ink); background: var(--bg); }
+
+.pm-seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--card); }
+.pm-seg button { background: none; color: var(--ink); border-radius: 0; padding: 6px 12px; }
+.pm-seg button + button { border-left: 1px solid var(--line); }
+.pm-seg button.on { background: color-mix(in srgb, var(--accent) 12%, var(--card)); color: var(--accent); font-weight: 600; }
+.pm-seg button:disabled { color: var(--muted); cursor: not-allowed; }
+
+.pm-menu { position: relative; display: inline-block; }
+.pm-menu > button { padding: 6px 12px; white-space: nowrap; }
+.pm-menu-panel { position: absolute; top: calc(100% + 4px); z-index: 20; min-width: 230px; max-width: 340px; max-height: 340px; overflow: auto;
+  padding: 6px; background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 16%, transparent); }
+.pm-menu-start { left: 0; } .pm-menu-end { right: 0; }
+.pm-menu-list, .pm-checks { list-style: none; margin: 0; padding: 0; }
+.pm-menu-item { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 16px; background: none; color: var(--ink);
+  padding: 7px 10px; border-radius: 6px; text-align: left; }
+.pm-menu-item:hover, .pm-check:hover { background: var(--bg); }
+.pm-menu-head { display: flex; align-items: center; gap: 10px; padding: 4px 10px 8px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
+.pm-menu-note { padding: 8px 10px; }
+.pm-menu-error { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0; font-size: 13px; color: var(--bad); }
+.pm-check { flex-direction: row; align-items: center; gap: 8px; font-weight: 400; font-size: 14px; padding: 6px 10px; border-radius: 6px; cursor: pointer; }
+.pm-check input { margin: 0; padding: 0; flex: none; }
+.pm-check span { overflow-wrap: anywhere; }
+
+.pm-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+
+.pm-menu button:focus-visible, .pm-menu input:focus-visible, .pm-chip-x:focus-visible, .pm-seg button:focus-visible,
+.pm-field select:focus-visible, .pm-error button:focus-visible, .pm-page button:focus-visible, .pm-page input:focus-visible,
+.pm-page a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* text for a screen reader only (the reason a control is switched off, the header of the 預覽 column) */
+.pm-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.pm-field.pm-off, .pm-field.pm-off select { cursor: not-allowed; }
+.pm-field.pm-off select { color: var(--muted); background: var(--bg); }
+.pm-menu > button:disabled { cursor: not-allowed; }
+
+/* ---- 任務頁 ---- */
+/* left: the saved views (views.tsx); middle: the page; right: the preview of one task (peek.tsx), when one is open */
+.tasks-layout { display: flex; align-items: flex-start; gap: 16px; }
+.tasks-main { flex: 1 1 0; min-width: 0; }
+.pm-table th.pm-peek-col, .pm-table td.pm-peek-cell { width: 1%; padding-left: 0; text-align: right; }
+.pm-row .pm-peek { font-size: 13px; opacity: 0; }
+.pm-row:hover .pm-peek, .pm-row:focus-within .pm-peek, .pm-row .pm-peek:focus-visible { opacity: 1; }
+@media (hover: none) { .pm-row .pm-peek { opacity: 1; } }
+.pm-empty .pm-empty-note { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 8px; margin: 0 0 12px; }
+.pm-keys.pm-board-keys { margin: 8px 2px 0; color: var(--muted); text-align: right; }
+.pm-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 8px 0 10px; }
+.pm-search { flex: 1 1 220px; min-width: 160px; max-width: 360px; padding: 6px 10px; }
+.pm-spacer { flex: 1 1 0; }
+.pm-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 10px; }
+.pm-result { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
+
+/* many optional columns scroll inside the card, never the page; no scroll anchoring: a refresh that reorders the rows must not
+   drag the page along with a moved row. position: relative makes the card the containing block of what is absolutely positioned
+   inside it (.pm-sr in the 預覽 column header): otherwise that text is laid out against the page, is not clipped by this
+   overflow, and at the far end of a table wider than the card it makes the whole page scroll sideways (FIX-X1) */
+.pm-list { position: relative; overflow-x: auto; overflow-anchor: none; }
+.pm-busy { opacity: .6; transition: opacity .2s .15s; }
+.pm-table { width: 100%; border-collapse: separate; border-spacing: 0; }
+.pm-table th, .pm-table td { text-align: left; padding: 7px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: middle; }
+.pm-table thead th { font-size: 12px; font-weight: 600; color: var(--muted); background: var(--bg); }
+.pm-table th.pm-title-col { min-width: 220px; }
+.pm-table td.pm-title-cell { width: 100%; max-width: 0; } /* takes what is left; the link inside is cut with … */
+.pm-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pm-title a { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-weight: 500; }
+.pm-title .pill { flex: none; }
+.pm-clip { display: block; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.pm-table td.pm-wrap { white-space: normal; min-width: 160px; }
+.pm-row:hover td { background: var(--bg); }
+.pm-row:focus { outline: none; }
+.pm-row:focus-visible td { background: color-mix(in srgb, var(--accent) 8%, var(--card)); }
+.pm-row:focus-visible td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.pm-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pm-table tr.pm-group th { padding: 0; background: var(--bg); }
+.pm-group-btn { width: 100%; display: flex; align-items: center; gap: 8px; background: none; color: var(--ink); border-radius: 0;
+  padding: 8px 12px; text-align: left; font-weight: 600; }
+.pm-group-btn:focus-visible { outline-offset: -2px; }
+.pm-group-count { color: var(--muted); font-weight: 400; }
+.pm-group-btn .small { font-weight: 400; }
+.pm-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 10px 12px; color: var(--muted); font-size: 13px; }
+.pm-foot button { padding: 6px 12px; }
+.pm-foot .pm-keys { margin-left: auto; }
+.pm-empty { padding: 32px 16px; text-align: center; }
+.pm-empty p { margin: 0 0 12px; }
+
+/* 總覽：每個專案的狀態數字是進任務頁的連結；沒有自己顏色的狀態維持原本的文字色 */
+td a:where(.pm-count-link) { color: var(--ink); }
+
+/* the task page holds the view list, the list or board and the preview side by side: it may use a wider page than the rest */
+main:has(.tasks-layout) { max-width: 1680px; }

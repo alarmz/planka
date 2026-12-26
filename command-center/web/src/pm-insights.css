@@ -1,0 +1,55 @@
+/* PM-6 Insights. Colours only from styles.css variables; bars are plain CSS widths (no chart library). */
+.ins-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+.ins-filters { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.ins-days { display: inline-flex; gap: 0; }
+.ins-days button { border-radius: 0; padding: 6px 12px; }
+.ins-days button:first-child { border-radius: 6px 0 0 6px; }
+.ins-days button:last-child { border-radius: 0 6px 6px 0; }
+.ins-days button + button { margin-left: -1px; }
+.ins-days button.on { border: 1px solid var(--accent); }
+.ins button:focus-visible, .ins a:focus-visible, .ins input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.ins-body { display: flex; flex-direction: column; gap: 8px; }
+.ins-empty { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; }
+.ins-empty button.link { margin: 0 4px; }
+.ins-error button { margin-left: 8px; }
+
+.ins-stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.ins-stat, .ins-wait { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; min-width: 0; height: 100%; }
+.ins-stat-label { font-size: 13px; color: var(--muted); font-weight: 600; }
+.ins-stat-value, .ins-wait-value { font-size: 26px; line-height: 1.2; color: var(--ink); font-variant-numeric: tabular-nums; }
+.ins-wait-value { font-size: 20px; }
+.ins-stat-link { display: block; color: inherit; border-radius: 8px; }
+.ins-stat-link:hover { text-decoration: none; }
+.ins-stat-link:hover .ins-stat, .ins-stat-link:focus-visible .ins-stat { border-color: var(--accent); }
+.ins-stat-link .ins-stat-label { color: var(--accent); }
+.ins-skeleton { min-height: 96px; background: var(--bg); }
+
+.ins-section { margin-top: 12px; }
+.ins-section.card { padding: 4px 16px 14px; }
+.ins-section h3 { margin: 14px 0 4px; }
+.ins-bars { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.ins-bar-row { display: grid; grid-template-columns: 96px minmax(0, 1fr) minmax(180px, auto); gap: 12px; align-items: center; }
+.ins-bar-label { font-weight: 600; }
+.ins-bar-track { display: block; height: 14px; border-radius: 7px; background: var(--line); overflow: hidden; }
+.ins-bar { display: block; height: 100%; border-radius: 7px; background: var(--accent); }
+.ins-bar-row.longest .ins-bar { background: var(--warn); }
+.ins-bar-row.longest .ins-bar-label { color: var(--warn); }
+.ins-bar-text { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.ins-longest { padding: 1px 8px; border: 1px solid var(--warn); border-radius: 999px; color: var(--warn); font-weight: 600; font-size: 12px; }
+
+.ins-waits { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
+.ins-table-wrap { overflow-x: auto; margin-top: 8px; }
+
+.ins-menu { position: relative; }
+.ins-menu-panel { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; min-width: 240px; max-height: 320px; overflow-y: auto; padding: 8px;
+  display: flex; flex-direction: column; gap: 2px; border-color: var(--muted); }
+.ins-menu-item { flex-direction: row; align-items: center; gap: 8px; font-weight: 400; padding: 4px 6px; border-radius: 4px; cursor: pointer; }
+.ins-menu-item:hover { background: var(--bg); }
+.ins-menu-clear { align-self: flex-start; margin-top: 6px; }
+.ins-menu-panel:focus { outline: none; } /* focused only to hold focus while the options reload */
+.ins-menu-error { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 4px 6px; color: var(--bad); }
+
+@media (max-width: 1100px) {
+  .ins-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}

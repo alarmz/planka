@@ -12,7 +12,7 @@ from typing import Any
 from psycopg.types.json import Jsonb
 
 from cc_engine.db.conn import Conn, must
-from cc_engine.domain import fleet, gitflow, gitlab_flow, pipeline, questions, service
+from cc_engine.domain import fleet, gitflow, gitlab_flow, guidance, pipeline, questions, service
 from cc_engine.domain.errors import ApiError, conflict, not_found
 from cc_engine.scheduler import claim
 
@@ -107,7 +107,9 @@ def instructions(conn: Conn, agent: dict[str, Any], attempt_id: Any, body: dict[
             rework = {"stage_kind": last["stage_kind"], "verdict": last["verdict"], "findings": last["findings"] or []}
     ci = gitlab_flow.ci_failure(conn, t["id"]) if att["stage_kind"] == "dev" else None
     _extend(conn, f["lease"]["id"])
-    return {"ci_failure": ci, "task_id": str(t["id"]), "title": t["title"], "project": project["name"], "stage_kind": att["stage_kind"],
+    revision = att["guidance_revision"]
+    snapshot = guidance.at(conn, t["project_id"], revision) if revision is not None else None
+    return {"guidance": snapshot, "ci_failure": ci, "task_id": str(t["id"]), "title": t["title"], "project": project["name"], "stage_kind": att["stage_kind"],
             "capability": t["capability"], "requirement_ids": list(t["requirement_ids"] or []), "spec": spec, "rework": rework,
             "clarifications": questions.clarifications(conn, t)}  # every stage: an answer is part of the requirement
 

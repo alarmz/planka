@@ -45,6 +45,7 @@ def _s(v: Any) -> str | None:
 def task_json(t: dict[str, Any]) -> dict[str, Any]:
     return {"id": str(t["id"]), "project_id": str(t["project_id"]), "planka_card_id": t["planka_card_id"],
             "spec_revision_id": _s(t.get("spec_revision_id")), "proposal_key": t.get("proposal_key"),
+            "milestone_id": _s(t.get("milestone_id")),
             "parent_task_id": _s(t.get("parent_task_id")), "card_state": t.get("card_state", "ok"),
             "merge_approval_id": _s(t.get("merge_approval_id")), "merge_result": t.get("merge_result"),
             "candidate_sha": t.get("candidate_sha"), "target_sha": t.get("target_sha"), "candidate_tree": t.get("candidate_tree"),

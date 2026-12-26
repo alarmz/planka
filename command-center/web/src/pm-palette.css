@@ -1,0 +1,91 @@
+/* PM-8 指令選單、快捷鍵說明、Space 預覽 (ADR-0028 §9). Colours come from the variables of styles.css only. */
+html.cc-modal-open { overflow: hidden; }
+
+.palette kbd, .palette-btn kbd, .peek kbd { display: inline-block; min-width: 20px; padding: 0 5px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px;
+  background: var(--bg); color: var(--muted); font: 600 11px/18px ui-monospace, "SFMono-Regular", Menlo, monospace; text-align: center; }
+
+/* ---------------------------------------------------------------- the command menu (native <dialog>) */
+dialog.palette { width: min(640px, calc(100vw - 32px)); max-height: min(560px, calc(100vh - 96px)); margin: 12vh auto auto; padding: 0;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink);
+  box-shadow: 0 16px 48px color-mix(in srgb, var(--ink) 24%, transparent); overflow: hidden; }
+dialog.palette[open] { display: flex; flex-direction: column; }
+dialog.palette::backdrop { background: color-mix(in srgb, var(--ink) 32%, transparent); }
+
+.palette-search { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.palette-icon { color: var(--muted); font-size: 18px; }
+.palette-search input { flex: 1; min-width: 0; border: 0; padding: 4px 0; font-size: 16px; background: transparent; }
+.palette-search input:focus { outline: none; }
+.palette-search input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+.palette-results { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0; }
+.palette-results:empty { display: none; }
+.palette-section-title { padding: 8px 16px 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.palette-item { display: flex; align-items: center; gap: 10px; min-width: 0; margin: 0 6px; padding: 8px 10px; border-radius: 6px; cursor: pointer; }
+.palette-item.sub { padding-left: 28px; }
+.palette-item.on { background: color-mix(in srgb, var(--accent) 10%, var(--card)); box-shadow: inset 3px 0 0 var(--accent); }
+.palette-item .pill { flex: none; }
+.palette-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-hint { margin-left: auto; flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.palette-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; padding: 8px 16px; border-top: 1px solid var(--line); font-size: 13px; }
+.palette-failed { color: var(--bad); }
+.palette-failed button { margin-left: 6px; }
+.palette-keys { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
+.palette button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* the shortcut sheet shares the dialog look */
+dialog.palette-help { width: min(560px, calc(100vw - 32px)); padding: 16px 20px; overflow-y: auto; }
+dialog.palette-help[open] { display: block; }
+.palette-sheet-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.palette-sheet-head h2 { margin: 0; font-size: 17px; }
+.palette-sheet { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
+.palette-sheet td { padding: 7px 8px 7px 0; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.palette-sheet tr:last-child td { border-bottom: 0; }
+
+/* the top-bar button */
+.palette-btn { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border: 1px solid var(--line); background: var(--bg);
+  color: var(--muted); font-size: 13px; }
+.palette-btn:hover { border-color: var(--accent); color: var(--ink); }
+.palette-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.palette-btn kbd { margin-left: 4px; background: var(--card); }
+
+/* ---------------------------------------------------------------- Space preview */
+.peek { width: 420px; max-width: 100vw; flex: 0 0 420px; align-self: flex-start; position: sticky; top: 0; max-height: 100vh; overflow-y: auto;
+  background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+.peek:focus { outline: none; }
+/* slides in from the right when it opens (PM-8 B); not for people who asked for less motion. Changing the task (J/K) keeps the
+   same panel, so it does not slide again. */
+@media (prefers-reduced-motion: no-preference) {
+  .peek { animation: peek-in 160ms ease-out; }
+  @keyframes peek-in { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+}
+.peek-fail { color: var(--bad); font-size: 13px; }
+.peek-fail button { margin-left: 6px; }
+/* narrower than 1280px: float over the list instead of squeezing it (PM-8 B) */
+@media (max-width: 1279px) {
+  .peek { position: fixed; top: 0; right: 0; bottom: 0; z-index: 30; max-height: none; border-radius: 0; border-width: 0 0 0 1px;
+    box-shadow: -8px 0 32px color-mix(in srgb, var(--ink) 18%, transparent); }
+}
+.peek-bar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 12px; padding: 8px 10px 8px 16px; background: var(--card);
+  border-bottom: 1px solid var(--line); }
+.peek-keys { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; }
+.peek-x { padding: 2px 8px; background: none; color: var(--muted); font-size: 14px; }
+.peek-x:hover { background: var(--bg); color: var(--ink); }
+.peek-body { padding: 14px 16px 16px; }
+.peek-title { margin: 0 0 12px; font-size: 16px; line-height: 1.4; overflow-wrap: anywhere; }
+.peek-kv { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 8px 12px; margin: 0 0 4px; }
+.peek-kv dt { color: var(--muted); font-size: 12px; padding-top: 2px; }
+.peek-kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.peek-section h4 { margin: 18px 0 8px; font-size: 13px; }
+.peek-questions { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.peek-questions li { padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: 6px; background: var(--bg); }
+.peek-q { margin: 0 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical;
+  overflow: hidden; }
+.peek-attempts { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13px; }
+.peek-attempts th { text-align: left; color: var(--muted); font-size: 12px; font-weight: 600; padding: 4px 6px 4px 0; }
+.peek-attempts td { padding: 5px 6px 5px 0; border-top: 1px solid var(--line); }
+.peek-attempts th:first-child { width: 32px; } .peek-attempts th:last-child { width: 88px; }
+.peek-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.peek-foot { margin-top: 18px; }
+.peek a:focus-visible, .peek button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.peek-skel { height: 14px; margin: 0 0 12px; border-radius: 4px; background: var(--bg); }
+.peek-skel.w40 { width: 40%; } .peek-skel.w60 { width: 60%; height: 20px; } .peek-skel.w70 { width: 70%; } .peek-skel.w80 { width: 80%; }
+.peek .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

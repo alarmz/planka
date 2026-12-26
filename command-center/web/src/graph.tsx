@@ -42,7 +42,7 @@ export function GraphPage({ projectId, go }: { projectId: string; go: (p: string
     || String(title.get(a.id)).localeCompare(String(title.get(b.id)), 'zh-Hant'));
   return (
     <section>
-      <Crumb projectId={projectId} go={go} trail={[{ label: '依賴圖' }]} />
+      <Crumb projectId={projectId} go={go} trail={[{ label: '依賴圖' }]} tab="graph" />
       <h2>依賴圖</h2>
       <p className="muted small" data-testid="critical-path" data-task-ids={data.critical_path.join(',')}>
         關鍵路徑：{data.critical_path.length ? data.critical_path.map((id) => title.get(id)).join(' → ') : '（無未完成的鏈）'}

@@ -12,7 +12,7 @@ import secrets
 from typing import Any
 
 from cc_engine.db.conn import Conn, must
-from cc_engine.domain import fleet, service
+from cc_engine.domain import fleet, guidance, service
 from cc_engine.scheduler.policy import AGING_S
 
 AGENT_FRESH_S = fleet.AGENT_FRESH_S
@@ -91,8 +91,11 @@ def lease(conn: Conn, agent: dict[str, Any], t: dict[str, Any], actor: str, cid:
     seq = conn.execute("select coalesce(max(seq), 0) + 1 n from engine.attempts where task_id = %s", [t["id"]]).fetchone()
     epoch = conn.execute("select nextval('engine.lease_epoch_seq') e").fetchone()
     seq, epoch = must(seq), must(epoch)
-    att = conn.execute("""insert into engine.attempts (task_id, stage_kind, seq, agent_id, lease_epoch, state)
-                          values (%s, %s, %s, %s, %s, 'leased') returning *""", [t["id"], stage, seq["n"], agent["id"], epoch["e"]]).fetchone()
+    # ADR-0028 §10: the guidance revision is fixed here, the one place a lease is created (runner claim and scheduler pass alike)
+    revision = guidance.snapshot_revision(guidance.current(conn, t["project_id"]))
+    att = conn.execute("""insert into engine.attempts (task_id, stage_kind, seq, agent_id, lease_epoch, state, guidance_revision)
+                          values (%s, %s, %s, %s, %s, 'leased', %s) returning *""",
+                       [t["id"], stage, seq["n"], agent["id"], epoch["e"], revision]).fetchone()
     att = must(att)
     token = secrets.token_urlsafe(32)
     ls = conn.execute("""insert into engine.leases (agent_id, attempt_id, epoch, fencing_token_hash, expires_at)

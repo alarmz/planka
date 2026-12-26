@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from cc_engine.db.conn import Conn
-from cc_engine.domain import events, fleet, service
+from cc_engine.domain import events, fleet, milestones, service
 
 STATES = ("DRAFT", "WAIT_APPROVAL", "BLOCKED", "READY", "LEASED", "RUNNING", "REVIEW_QUEUED", "REVIEWING", "VALIDATION_QUEUED", "VALIDATING",
           "MERGE_PENDING", "DONE", "HOLD", "CANCEL_REQUESTED", "CANCELED", "RECOVERY_PENDING", "NEEDS_ATTENTION", "FAILED")
@@ -39,10 +39,12 @@ def dashboard(conn: Conn, user: dict[str, Any], f: dict[str, Any]) -> dict[str, 
         {"u": user["id"], "project": f.get("project_id"), "state": f.get("state"), "priority": f.get("priority"), "agent": f.get("agent_id"),
          "owner": f.get("owner")}).fetchall()
     projects = []
+    summaries = milestones.summaries(conn, [str(r["id"]) for r in rows])
     for r in rows:
         done, scope = int(r["done"]), int(r["scope"])
         counts = dict(r["counts"] or {})
         projects.append({"id": str(r["id"]), "name": r["name"], "role": r["role"], "counts": counts,
+                         **milestones.dashboard_fields(summaries[str(r["id"])]),
                          "progress": (done / scope) if scope else None, "progress_numerator": done, "progress_denominator": scope,
                          "blocked": int(counts.get("BLOCKED", 0)), "needs_attention": int(counts.get("NEEDS_ATTENTION", 0)),
                          "last_updated": service.iso(r["last_updated"])})

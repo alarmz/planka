@@ -38,7 +38,7 @@ export function SpecsPage({ projectId, go }: { projectId: string; go: (p: string
   if (list.error && !list.data) return <Denied error={list.error} />;
   return (
     <section>
-      <Crumb projectId={projectId} go={go} trail={[{ label: '規格' }]} />
+      <Crumb projectId={projectId} go={go} trail={[{ label: '規格' }]} tab="specs" />
       <h2>規格</h2>
       {err && <Banner text={err} />}
       <form className="card controls pad" onSubmit={create}>

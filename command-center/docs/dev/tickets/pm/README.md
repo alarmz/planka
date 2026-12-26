@@ -1,6 +1,6 @@
 # PM 系列工作單：專案管理的顯示與操作（參考 Linear）
 
-狀態：**草稿（已經過一輪獨立審查並修正），等 owner 核准**。核准前不開工。
+狀態：**開發完成，等待合併**（owner 2026-12-24 指示開工；ADR-0028）。兩波工作包、交叉審查與修正的紀錄在 `docs/dev/PM-CONTRACT.md`、`docs/dev/reviews/PM-R*.md`、`FIX-*.md`。
 
 ## 使用者原話（2026-12-23）
 > 請幫我根據目前的專案詳細規劃實做細節撰寫ticket 讓每個工作都能夠被測試被驗收 使用者界面要漂亮要符合UX 要府何人類使用 撰寫好之後在幫我review 但是不要overdesign 專注於專案管理 和好用
@@ -33,7 +33,7 @@ PM-5、PM-9 與任務頁互不相依，可以平行。PM-8 放最後，因為它
 ## 所有工作單共用的規則
 
 ### 流程
-- 開工前先寫一份 **ADR-0028**（涵蓋本系列的資料表與 API 新增），owner 核准後才寫程式。
+- 設計記錄在 **ADR-0028**（`docs/adr/ADR-0028-pm-views.md`）；誰改哪些檔、彼此怎麼接在 `docs/dev/PM-CONTRACT.md`。
 - TDD：每個驗收條件先有會失敗的測試，再實作。不刪測試、不弱化 assert、不 skip／xfail。
 - 凍結的 contracts／catalog（72 案）不動。本系列的案例是**延伸案例（dev regression）**，案號用 `PM<單號>-<序號>`，不進凍結 catalog。
 - `contracts/openapi/engine-v1.yaml` 只做向後相容的新增。
@@ -55,11 +55,11 @@ PM-5、PM-9 與任務頁互不相依，可以平行。PM-8 放最後，因為它
 8. **測試掛點**：互動元件與資料列加 `data-testid`，原始列舉值放 `data-state`（現有慣例）。
 
 ### 專案底下的導覽
-專案目前只有列內的幾個連結。PM-7、PM-9 各加一頁後會太擠，所以先做的那一張單要把它改成**專案頁籤列**：麵包屑下方一排「依賴圖｜規格｜里程碑｜Agent 指引｜Repository」，目前的頁有底線；專案清單與總覽上的列內連結只留「依賴圖・規格」兩個，其餘從頁籤進入。
+專案自己的頁面共用一排**頁籤**：麵包屑下方「依賴圖｜規格｜里程碑｜Agent 指引｜Repository」，目前的頁有底線（整合者已在 `Crumb` 的 `tab` 參數做好）。專案清單與總覽列上既有的連結保留不動（既有的畫面回歸依賴它們）。
 
 ### 測試與驗收
 - **時間相關的測試**：測試時鐘只影響 `engine.now()`（attempt 的起訖、提問時間）。`outbox`、`tasks`、`approvals` 的時間是資料庫的牆上時間，推進測試時鐘不會變。所以 PM-6、PM-7 的時間計算一律以這些欄位為準，測試用 fixture **直接寫入指定時間的資料列**，不依賴測試時鐘。
-- 單元：`tests/unit/engine/`、`tests/unit/web/`（若該單有純函式）。
+- 單元：`tests/unit/engine/`、`tests/unit/runner/`；web 的純函式在 `tests/web-unit/`（Playwright 執行器，不開瀏覽器）。
 - 整合（真的 Engine＋Postgres）：`tests/integration_pm/`。
 - 畫面：Playwright，`tests/e2e/ui/PM<單號>-*.spec.ts`，每個檔案開頭寫 Given／When／Then。
 - 每張單完成的定義：該單所有驗收條件都有對應的自動測試且通過；`ruff`、`mypy`、`tsc` 通過；使用說明書 `docs/USER-GUIDE.md` 補上該功能的一節與截圖。

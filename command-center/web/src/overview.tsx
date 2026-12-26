@@ -1,8 +1,20 @@
 // Global View (SPEC §3.3, ADR-0012 §6, §7): RBAC-scoped snapshot + live event stream with cursor replay.
 // The snapshot is the truth for counts; events only say "something changed after seq N" and are shown in the log once.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, ApiError, post, type Attention, type Dashboard, type StreamEvent } from './api';
+import { api, ApiError, post, type Attention, type Dashboard as BaseDashboard, type StreamEvent } from './api';
 import { AGENT_LABEL, Banner, fmt, Link, STATE_LABEL, STATES } from './common';
+import { HealthBadge, NextMilestone, type NextMilestoneInfo } from './milestones';
+
+const healthOrder = { off_track: 0, at_risk: 1, on_track: 2, inactive: 3 };
+type ProjectSummary = BaseDashboard['projects'][number] & {
+  health: keyof typeof healthOrder; health_reasons: string[]; next_milestone: NextMilestoneInfo | null;
+};
+type Dashboard = Omit<BaseDashboard, 'projects'> & { projects: ProjectSummary[] };
+
+function byHealth(a: ProjectSummary, b: ProjectSummary) {
+  return healthOrder[a.health] - healthOrder[b.health]
+    || (b.last_updated ? Date.parse(b.last_updated) : -Infinity) - (a.last_updated ? Date.parse(a.last_updated) : -Infinity);
+}
 
 type StreamState = 'connecting' | 'live' | 'reconnecting' | 'resync';
 type Filters = { project_id: string; state: string; priority: string; agent_id: string; owner: string };
@@ -164,22 +176,32 @@ export function Overview({ go }: { go: (p: string) => void }) {
         <label>Owner<input data-testid="filter-owner" value={filters.owner} placeholder="帳號" onChange={set('owner')} /></label>
       </div>
       {!snap ? <p className="muted">載入中…</p> : (
-        <table className="card table">
-          <thead><tr><th>專案</th><th>進度</th><th>各狀態任務數</th><th>最後更新</th><th /></tr></thead>
+        <table className="card table" style={{ overflow: 'visible' }}>
+          <thead><tr>
+            <th style={{ borderTopLeftRadius: 7 }}>專案</th><th>下一個里程碑</th><th>進度</th>
+            <th>各狀態任務數</th><th>最後更新</th><th style={{ borderTopRightRadius: 7 }} />
+          </tr></thead>
           <tbody>
-            {snap.projects.map((p) => {
+            {[...snap.projects].sort(byHealth).map((p) => {
               const ratio = p.progress_denominator ? p.progress_numerator / p.progress_denominator : null;
               return (
                 <tr key={p.id} data-testid="dashboard-project" data-project-id={p.id} data-progress={ratio === null ? 'NA' : String(ratio)}
                   data-done={p.progress_numerator} data-scope={p.progress_denominator}>
-                  <td><strong>{p.name}</strong><div className="muted small">{p.role}</div></td>
+                  <td className="wrap" style={{ overflowWrap: 'anywhere' }}>
+                    <HealthBadge health={p.health} reasons={p.health_reasons} /> <strong>{p.name}</strong><div className="muted small">{p.role}</div></td>
+                  <td className="wrap" style={{ overflowWrap: 'anywhere', maxWidth: '14rem' }}><NextMilestone m={p.next_milestone} /></td>
                   <td>{ratio === null ? <span title="沒有已核准的任務範圍">N/A</span>
                     : <span title={`${p.progress_numerator} / ${p.progress_denominator}`}>{Math.round(ratio * 100)}%（{p.progress_numerator}/{p.progress_denominator}）</span>}</td>
                   <td className="counts">
-                    {STATES.map((s) => (
-                      <span key={s} data-testid="state-count" data-project-id={p.id} data-state={s} data-count={p.counts[s] ?? 0}
-                        className={`pill st-${s} ${(p.counts[s] ?? 0) === 0 ? 'zero' : ''}`}>{STATE_LABEL[s]} {p.counts[s] ?? 0}</span>
-                    ))}
+                    {STATES.map((s) => {
+                      const n = p.counts[s] ?? 0;
+                      const to = `/tasks?project_id=${p.id}&state=${s}`; // PM-2: the number opens the task page with that filter
+                      return n === 0
+                        ? <span key={s} data-testid="state-count" data-project-id={p.id} data-state={s} data-count={0} className={`pill st-${s} zero`}>{STATE_LABEL[s]} 0</span>
+                        : <a key={s} href={to} data-testid="state-count" data-project-id={p.id} data-state={s} data-count={n}
+                            className={`pill st-${s} pm-count-link`} title={`查看「${STATE_LABEL[s]}」的任務`}
+                            onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); go(to); }}>{STATE_LABEL[s]} {n}</a>;
+                    })}
                   </td>
                   <td>{fmt(p.last_updated)}</td>
                   <td>
@@ -190,7 +212,9 @@ export function Overview({ go }: { go: (p: string) => void }) {
                 </tr>
               );
             })}
-            {snap.projects.length === 0 && <tr><td colSpan={5} className="muted">沒有符合的專案</td></tr>}
+            {snap.projects.length === 0 && <tr><td colSpan={6} className="muted">
+              {query(filters) ? '沒有符合的專案。請調整篩選條件。' : '你目前沒有任何專案的權限。'}
+            </td></tr>}
           </tbody>
         </table>
       )}

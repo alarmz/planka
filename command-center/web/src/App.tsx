@@ -1,6 +1,6 @@
 // Command Center web shell (W5/W7, ADR-0010 §7): login, project list, task detail, test-run page.
 // data-testid / data-state attributes carry raw enums for tests; visible text is zh-TW.
-import { Fragment, useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, ApiError, post, put, type Agent, type Approval, type Attempt, type Attention, type Dashboard, type EligibleAgents, type Project,
   type Question, type Sync, type Task, type TestRun } from './api';
 import { AGENT_LABEL, canWrite, Crumb, Denied, fmt, Link, PollWarnings, STATE_LABEL, usePoll } from './common';
@@ -11,6 +11,13 @@ import { SpecsPage, SpecStudio } from './specs';
 import { ProjectRepositoryPage, RepoSettingsPage } from './repos';
 import { QuestionHistory, QuestionPanel } from './questions';
 import { CasePage, RunEvidence, TestCenter } from './tests';
+import { GuidancePage } from './guidance';
+import { InboxBadge, InboxPage } from './inbox';
+import { InsightsPage } from './insights';
+import { MilestoneSelect, MilestonesPage } from './milestones';
+import { Palette, PaletteButton } from './palette';
+import { NAV_EVENT } from './route';
+import { TasksPage } from './tasks';
 const ATTEMPT_LABEL: Record<Attempt['state'], string> = {
   queued: '排隊中', leased: '已指派', running: '執行中', succeeded: '成功', failed: '失敗', canceled: '已取消', recovery_pending: '復原中',
   needs_input: '等待回答',
@@ -32,9 +39,11 @@ function usePath(): [string, (p: string) => void] {
   useEffect(() => {
     const on = () => setPath(window.location.pathname);
     window.addEventListener('popstate', on);
-    return () => window.removeEventListener('popstate', on);
+    window.addEventListener(NAV_EVENT, on);
+    return () => { window.removeEventListener('popstate', on); window.removeEventListener(NAV_EVENT, on); };
   }, []);
-  const go = useCallback((p: string) => { window.history.pushState(null, '', p); setPath(p); }, []);
+  // `p` may carry a query string (ADR-0028 §3): the route is the pathname only; pages read the query with useSearch()
+  const go = useCallback((p: string) => { window.history.pushState(null, '', p); window.dispatchEvent(new Event(NAV_EVENT)); }, []);
   return [path, go];
 }
 
@@ -71,17 +80,21 @@ function Shell({ children, go }: { children: ReactNode; go: (p: string) => void 
       <header className="top">
         <a className="brand" href="/" onClick={(e) => { e.preventDefault(); go('/'); }}>Command Center</a>
         <nav className="nav">
+          <a href="/inbox" data-testid="nav-inbox" onClick={(e) => { e.preventDefault(); go('/inbox'); }}>收件匣<InboxBadge /></a>
           <a href="/" onClick={(e) => { e.preventDefault(); go('/'); }}>總覽</a>
           <a href="/projects" onClick={(e) => { e.preventDefault(); go('/projects'); }}>專案</a>
+          <a href="/tasks" data-testid="nav-tasks" onClick={(e) => { e.preventDefault(); go('/tasks'); }}>任務</a>
           <a href="/agents" onClick={(e) => { e.preventDefault(); go('/agents'); }}>Agent 群組</a>
+          <a href="/insights" data-testid="nav-insights" onClick={(e) => { e.preventDefault(); go('/insights'); }}>Insights</a>
           <a href="/tests" data-testid="nav-tests" onClick={(e) => { e.preventDefault(); go('/tests'); }}>測試中心</a>
           {me.data?.roles.includes('repo_admin') && (
             <a href="/settings/repos" data-testid="nav-repos" onClick={(e) => { e.preventDefault(); go('/settings/repos'); }}>Repo 設定</a>
           )}
         </nav>
-        <div className="top-right"><SyncStatus /><button className="link" onClick={logout}>登出</button></div>
+        <div className="top-right"><PaletteButton /><SyncStatus /><button className="link" onClick={logout}>登出</button></div>
       </header>
       <main><PollWarnings>{children}</PollWarnings></main>
+      <Palette go={go} />
     </div>
   );
 }
@@ -178,15 +191,35 @@ const BLOCK_LABEL = (r: string, title: (id: string) => string) => (r.startsWith(
   : r.startsWith('prerequisite_canceled:') ? `前置任務「${title(r.slice(22))}」已取消，需重新規劃` : r);
 
 function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
-  const task = usePoll(() => api<Task>(`/tasks/${taskId}`), 2000, [taskId]);
+  const task = usePoll(() => api<Task & { milestone_id: string | null }>(`/tasks/${taskId}`), 2000, [taskId]);
   const pid = task.data?.project_id;
   const roleQ = usePoll(() => (pid ? api<Dashboard>(`/dashboard?project_id=${pid}`) : Promise.resolve(null)), 0, [pid]);
   const role = roleQ.data?.projects.find((p) => p.id === pid)?.role ?? null;
   const denied = !!task.error && (task.error.status === 403 || task.error.status === 404);
   const questions = usePoll(() => (denied ? Promise.resolve({ items: [] as Question[] })
     : api<{ items: Question[] }>(`/tasks/${taskId}/questions`)), 2000, [taskId, denied, task.data?.open_question_id]);
+  // TaskPage is keyed by taskId. Polls and ref reattachments must not steal the reader's scroll position.
+  const revealed = useRef(false);
+  const revealQuestion = useCallback((panel: HTMLDivElement | null) => {
+    if (panel && !revealed.current && window.location.hash === '#questions') {
+      revealed.current = true;
+      panel.scrollIntoView({ block: 'center' });
+    }
+  }, []);
+  useEffect(() => {
+    if (task.data && questions.data) revealed.current = true;
+  }, [task.data, questions.data]);
+  useEffect(() => {
+    if (window.location.hash !== '#questions') return;
+    const cancel = () => { revealed.current = true; };
+    const events = ['wheel', 'keydown', 'pointerdown'];
+    events.forEach((event) => window.addEventListener(event, cancel, { passive: true }));
+    return () => events.forEach((event) => window.removeEventListener(event, cancel));
+  }, []);
   const [answerError, setAnswerError] = useState<{ id: string; message: string } | null>(null);
-  const attempts = usePoll(() => (denied ? Promise.resolve({ items: [] as Attempt[] }) : api<{ items: Attempt[] }>(`/tasks/${taskId}/attempts`)), 2000, [taskId, denied]);
+  type AttemptList = { items: (Attempt & { guidance_revision?: number | null })[] };
+  const attempts = usePoll(() => (denied ? Promise.resolve<AttemptList>({ items: [] })
+    : api<AttemptList>(`/tasks/${taskId}/attempts`)), 2000, [taskId, denied]);
   const runs = usePoll(() => (denied ? Promise.resolve({ items: [] as TestRun[] }) : api<{ items: TestRun[] }>(`/tasks/${taskId}/test-runs`)), 5000, [taskId, denied]);
   const blocked = (task.data?.block_reasons.length ?? 0) > 0;
   const siblings = usePoll(() => (pid && blocked ? api<{ items: Task[] }>(`/projects/${pid}/tasks`) : Promise.resolve({ items: [] as Task[] })), 0, [pid, blocked]);
@@ -214,6 +247,9 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
           <div><span className="muted">版本</span><span data-testid="task-version">{t.version}</span></div>
           <div><span className="muted">租約</span><span data-testid="lease-state" data-state={active ? 'active' : 'none'}>
             {active ? `有效（epoch ${active.lease_epoch}）` : '無'}</span></div>
+          <div><span className="muted">里程碑</span>
+            <MilestoneSelect key={t.milestone_id} taskId={taskId} projectId={t.project_id} value={t.milestone_id} canEdit={canWrite(role)} onChange={task.reload} />
+          </div>
           <div><span className="muted">Planka 卡片</span><span data-testid="card-state" data-state={t.card_state}>
             {t.card_state === 'deleted' ? '已在 Planka 被刪除（等待 owner 決定：還原卡片或取消任務）' : (t.planka_card_id ?? '投影中…')}</span></div>
           {t.spec_revision_id && <div><span className="muted">規格版本</span><code data-testid="spec-revision" data-revision-id={t.spec_revision_id}>
@@ -236,9 +272,9 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
             <span data-testid="retry-at" data-at={t.not_before}>{fmt(t.not_before)}</span></div>}
         </div>
       </div>
-      {openQuestion ? <QuestionPanel key={openQuestion.id} question={openQuestion} reload={reloadQuestions}
+      {openQuestion ? <div ref={revealQuestion}><QuestionPanel key={openQuestion.id} question={openQuestion} reload={reloadQuestions}
         error={answerError?.id === openQuestion.id ? answerError.message : undefined}
-        setError={(message) => setAnswerError(message ? { id: openQuestion.id, message } : null)} />
+        setError={(message) => setAnswerError(message ? { id: openQuestion.id, message } : null)} /></div>
         : answerError && <div className="banner error" data-testid="question-error" role="alert">{answerError.message}</div>}
       {t.open_question_id && !openQuestion && questions.error && <Denied error={questions.error} />}
       {canWrite(role) && <TaskControls t={t} role={role} reload={task.reload} />}
@@ -249,7 +285,9 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
         <tbody>
           {rows.map((a) => (
             <tr key={a.id} data-testid="attempt-row" data-state={a.state} data-failure-class={a.failure_class ?? ''}>
-              <td>{a.seq}</td><td>{a.stage_kind}</td>
+              <td>{a.seq}</td><td>{a.stage_kind}
+                {a.guidance_revision != null && <div className="muted small" data-testid="attempt-guidance">指引 第 {a.guidance_revision} 版</div>}
+              </td>
               <td><span className={`pill at-${a.state}`}>{ATTEMPT_LABEL[a.state] ?? a.state}</span></td>
               <td>{a.agent_id ? <>{agentOf(a.agent_id) ?? ''} <code className="muted">{a.agent_id.slice(0, 8)}</code></> : '—'}</td><td>{a.lease_epoch ?? '—'}</td>
               <td>{a.exit_code ?? '—'}</td><td>{a.failure_class ?? '—'}</td><td>{fmt(a.started_at)}</td><td>{fmt(a.finished_at)}</td>
@@ -470,6 +508,8 @@ export default function App() {
   const spec = path.match(/^\/specs\/([0-9a-f-]{36})\/?$/);
   const tcase = path.match(/^\/tests\/cases\/([A-Z][0-9]-[0-9]{3})\/?$/);
   const repo = path.match(/^\/projects\/([0-9a-f-]{36})\/repository\/?$/);
+  const milestones = path.match(/^\/projects\/([0-9a-f-]{36})\/milestones\/?$/);
+  const guidance = path.match(/^\/projects\/([0-9a-f-]{36})\/guidance\/?$/);
   let page: ReactNode;
   if (task) page = <TaskPage key={task[2]} taskId={task[2]} go={go} />;
   else if (run) page = <RunPage key={run[1]} runId={run[1]} go={go} />;
@@ -477,6 +517,11 @@ export default function App() {
   else if (specList) page = <SpecsPage key={specList[1]} projectId={specList[1]} go={go} />;
   else if (spec) page = <SpecStudio key={spec[1]} specId={spec[1]} go={go} />;
   else if (repo) page = <ProjectRepositoryPage key={repo[1]} projectId={repo[1]} go={go} />;
+  else if (milestones) page = <MilestonesPage key={milestones[1]} projectId={milestones[1]} go={go} />;
+  else if (guidance) page = <GuidancePage key={guidance[1]} projectId={guidance[1]} go={go} />;
+  else if (path === '/tasks') page = <TasksPage go={go} />;
+  else if (path === '/inbox') page = <InboxPage go={go} />;
+  else if (path === '/insights') page = <InsightsPage go={go} />;
   else if (path === '/settings/repos') page = <RepoSettingsPage />;
   else if (path === '/') page = <Overview go={go} />;
   else if (path === '/projects') page = <Projects go={go} />;

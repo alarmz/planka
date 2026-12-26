@@ -31,6 +31,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from cc_engine import auth, workers
 from cc_engine.adapters.planka.client import Planka
 from cc_engine.adapters.planka.sync import PlankaSync
+from cc_engine.api import pm
 from cc_engine.config import Settings, from_env
 from cc_engine.db.conn import Conn, must, tx
 from cc_engine.domain import (
@@ -177,7 +178,8 @@ def _agent(conn: Conn, authorization: str | None, wind_down: bool = True) -> JSO
 
 
 def attempt_json(a: JSON_T) -> JSON_T:
-    return {"id": str(a["id"]), "task_id": str(a["task_id"]), "stage_kind": a["stage_kind"], "seq": a["seq"],
+    return {"guidance_revision": a["guidance_revision"],
+            "id": str(a["id"]), "task_id": str(a["task_id"]), "stage_kind": a["stage_kind"], "seq": a["seq"],
             "agent_id": str(a["agent_id"]) if a["agent_id"] else None, "lease_epoch": a["lease_epoch"], "state": a["state"],
             "lease_active": bool(a.get("lease_active")), "exit_code": a["exit_code"], "failure_class": a["failure_class"],
             "started_at": service.iso(a["started_at"]), "finished_at": service.iso(a["finished_at"])}
@@ -296,7 +298,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # ------------------------------------------------------------ projects / tasks
     @app.get(f"{api}/projects")
-    def projects(request: Request) -> JSON_T:
+    def projects(request: Request, cursor: str | None = None) -> JSON_T:
+        # paged by offset (PM-R5 #8): the 201st project a person may see must still be reachable
+        if cursor is not None and not re.fullmatch(r"p[0-9]{1,9}", cursor):
+            raise _bad("cursor is not valid")
+        offset = int(cursor[1:]) if cursor else 0
         with tx(cfg.db_dsn) as conn:
             u = _user(conn, request)
             rows = conn.execute("""select p.id, p.name, p.created_at,
@@ -304,11 +310,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                        where t.project_id = p.id group by state) s) counts,
                                      (select max(updated_at) from engine.tasks t where t.project_id = p.id) last_updated
                                    from engine.projects p join engine.project_grants g on g.project_id = p.id and g.user_id = %s
-                                   order by p.created_at desc limit 200""", [u["id"]]).fetchall()
+                                   order by p.created_at desc, p.id limit 201 offset %s""", [u["id"], offset]).fetchall()
+            more, rows = len(rows) > 200, rows[:200]
             snap = conn.execute("select coalesce(max(aggregate_version), 0) v, count(*) n from engine.outbox").fetchone()
         items = [{"id": str(r["id"]), "name": r["name"], "progress": None, "counts": r["counts"] or {},
                   "last_updated": service.iso(r["last_updated"] or r["created_at"])} for r in rows]
-        return {"items": items, "next_cursor": None, "snapshot_version": int(snap["n"]) if snap else 0}
+        return {"items": items, "next_cursor": f"p{offset + 200}" if more else None, "snapshot_version": int(snap["n"]) if snap else 0}
 
     @app.get(f"{api}/projects/{{project_id}}/tasks")
     def list_tasks(project_id: str, request: Request) -> JSON_T:
@@ -1170,6 +1177,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def run_evidence(run_id: str, request: Request) -> JSON_T:
         with tx(cfg.db_dsn) as conn:
             return dict(_run_for(conn, _user(conn, request), run_id)["manifest"])
+
+    pm.register(app, cfg, api)  # ADR-0028: the PM work orders' routes, one module each
 
     # ------------------------------------------------------------ web (same origin)
     if (WEB_DIR / "index.html").exists():

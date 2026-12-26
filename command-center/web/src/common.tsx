@@ -83,13 +83,31 @@ export function Denied({ error }: { error: ApiError }) {
 export const canWrite = (role: string | null | undefined) => role === 'operator' || role === 'owner';
 
 /** 專案 › <project name> › …trail: every project sub-page says which project it belongs to and links back. */
-export function Crumb({ projectId, go, trail = [] }: { projectId: string; go: (p: string) => void; trail?: { label: ReactNode; to?: string }[] }) {
+export const PROJECT_TABS: { key: string; label: string; path: string }[] = [
+  { key: 'graph', label: '依賴圖', path: 'graph' }, { key: 'specs', label: '規格', path: 'specs' },
+  { key: 'milestones', label: '里程碑', path: 'milestones' }, { key: 'guidance', label: 'Agent 指引', path: 'guidance' },
+  { key: 'repository', label: 'Repository', path: 'repository' },
+];
+
+/** `tab`: the page is one of the project's own pages, so the project tab row is shown under the breadcrumb (ADR-0028 §3). */
+export function Crumb({ projectId, go, trail = [], tab }: { projectId: string; go: (p: string) => void; trail?: { label: ReactNode; to?: string }[];
+  tab?: string }) {
   const projects = usePoll(() => api<{ items: Project[] }>('/projects'), 0, []);
   const name = projects.data?.items.find((p) => p.id === projectId)?.name ?? '…';
   return (
-    <nav className="crumb muted small" data-testid="crumb" data-project-id={projectId}>
-      <Link to="/projects" go={go}>專案</Link><span className="sep">›</span><strong className="crumb-project">{name}</strong>
-      {trail.map((t, i) => <Fragment key={i}><span className="sep">›</span>{t.to ? <Link to={t.to} go={go}>{t.label}</Link> : <span>{t.label}</span>}</Fragment>)}
-    </nav>
+    <>
+      <nav className="crumb muted small" data-testid="crumb" data-project-id={projectId}>
+        <Link to="/projects" go={go}>專案</Link><span className="sep">›</span><strong className="crumb-project">{name}</strong>
+        {trail.map((t, i) => <Fragment key={i}><span className="sep">›</span>{t.to ? <Link to={t.to} go={go}>{t.label}</Link> : <span>{t.label}</span>}</Fragment>)}
+      </nav>
+      {tab && (
+        <nav className="tabs" data-testid="project-tabs" aria-label="專案頁面">
+          {PROJECT_TABS.map((t) => (
+            <a key={t.key} href={`/projects/${projectId}/${t.path}`} className={t.key === tab ? 'tab on' : 'tab'} data-testid={`project-tab-${t.key}`}
+              aria-current={t.key === tab ? 'page' : undefined} onClick={(e) => { e.preventDefault(); go(`/projects/${projectId}/${t.path}`); }}>{t.label}</a>
+          ))}
+        </nav>
+      )}
+    </>
   );
 }
