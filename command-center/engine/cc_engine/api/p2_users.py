@@ -1,6 +1,5 @@
 """ADR-0026. Membership writes share the target account's version."""
 
-import hashlib
 from typing import Any
 
 from fastapi import Body, FastAPI, Request
@@ -29,6 +28,7 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
         key = base._key(request.headers.get("idempotency-key"))
         scope = f"{request.method}:{request.url.path}:{u['id']}"
         conn.execute("select pg_advisory_xact_lock(hashtextextended(%s,0))", [scope + key])
+        authorize(conn, request)
         digest, prev = service.idempotent(conn, scope, key, data)
         return scope, key, digest, prev[1] if prev else None
 
@@ -57,14 +57,17 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
             b = base._shape(body, {"username": str, "password": str}, {"display_name": str, "email": str}).copy()
             password = b.pop("password")
             users.validate_password(password)
-            if not b["username"].strip() or len(b["username"]) > 128 or any("\x00" in v for v in b.values()):
+            name = b["username"]
+            if not name or name != name.strip() or len(name) > 128 or any("\x00" in v for v in b.values()):
                 raise base._bad("invalid account fields")
-            # Avoid a fast password verifier in the generic request digest.
-            salt = base._key(request.headers.get("idempotency-key")).encode()
-            proof = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1).hex()
-            scope, key, digest, prev = replay(conn, request, u, {**b, "password": proof})
+            scope, key, digest, prev = replay(conn, request, u, b)
             if prev:
                 return prev
+            # Serialize case variants across distinct idempotency keys.
+            conn.execute("select pg_advisory_xact_lock(hashtextextended(lower(%s),1))", [name])
+            u = authorize(conn, request)
+            if conn.execute("select 1 from engine.users where lower(username)=lower(%s)", [name]).fetchone():
+                raise conflict("username_taken", "username already exists")
             row = conn.execute(
                 """insert into engine.users(username,password_hash,display_name,email) values(%s,%s,%s,%s)
                                   on conflict(username) do nothing returning id,version""",
@@ -73,6 +76,7 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
             if not row:
                 raise conflict("username_taken", "username already exists")
             result = {"id": str(row["id"]), "version": row["version"]}
+            b.pop("email", None)
             users.record(conn, f"user:{u['username']}", "user.create", f"user:{row['id']}", None, b, request.state.cid)
             service.remember(conn, scope, key, digest, 201, result)
             return result
@@ -84,6 +88,7 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
             b = base._shape(body, {"expected_version": int, "disabled": bool})
             uid = base._uuid(user_id, "user")
             row = users.lock_user(conn, uid, b["expected_version"])
+            u = authorize(conn, request)
             if b["disabled"]:
                 if str(u["id"]) == uid:
                     raise conflict("self_disable", "cannot disable yourself")
@@ -99,6 +104,7 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
             u = authorize(conn, request)
             b = base._shape(body, {"expected_version": int})
             row = users.lock_user(conn, base._uuid(user_id, "user"), b["expected_version"])
+            u = authorize(conn, request)
             return users.reset_password(conn, row, f"user:{u['username']}", request.state.cid)
 
     @app.api_route(api + "/users/{user_id}/roles/{role}", methods=["PUT", "DELETE"])
@@ -110,23 +116,34 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
                 raise conflict("self_role", "cannot edit your own global roles")
             b = base._shape(body, {"expected_version": int})
             row = users.lock_user(conn, uid, b["expected_version"])
+            u = authorize(conn, request)
             users.change_role(conn, uid, role, request.method == "PUT", f"user:{u['username']}", request.state.cid)
             return {"version": row["version"] + 1}
 
     @app.get(api + "/projects/{project_id}/members")
+    def members(request: Request, project_id: str, username: str | None = None) -> Row:
+        return read_members(request, project_id, None, username)
+
     @app.get(api + "/projects/{project_id}/members/{user_id}")
-    def members(request: Request, project_id: str, user_id: str | None = None) -> Row:
+    def get_member(request: Request, project_id: str, user_id: str) -> Row:
+        return read_members(request, project_id, user_id, None)
+
+    def read_members(request: Request, project_id: str, user_id: str | None, username: str | None) -> Row:
         with tx(cfg.db_dsn) as conn:
             pid = base._uuid(project_id, "project")
             authorize(conn, request, pid)
             if not conn.execute("select 1 from engine.projects where id=%s", [pid]).fetchone():
                 raise not_found("project")
+            if username is not None and "\x00" in username:
+                raise base._bad("invalid username")
             uid = base._uuid(user_id, "user") if user_id is not None else None
             rows = conn.execute(
                 """select u.id user_id,u.username,u.display_name,u.version,g.role from engine.users u
                                  left join engine.project_grants g on g.user_id=u.id and g.project_id=%s
-                                 where (%s::uuid is null and g.role is not null) or u.id=%s order by u.username""",
-                [pid, uid, uid],
+                                 where u.id=%s or u.username=%s
+                                    or (%s::uuid is null and %s::text is null and g.role is not null)
+                                 order by u.username""",
+                [pid, uid, username, uid, username],
             ).fetchall()
             if uid is None:
                 return {"items": rows}
@@ -168,6 +185,7 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
                 return prev
             if not conn.execute("select id from engine.users where id=%s for update", [uid]).fetchone():
                 raise not_found("user")
+            u = authorize(conn, request)
             if add:
                 if b["role"] not in access.RANK:
                     raise base._bad("invalid role")
