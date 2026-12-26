@@ -16,6 +16,9 @@ import { dbCount, dbq, engineAdmin, engineLogin, engineUrl, plankaUrl, s1Env, se
 import { app2Target, makeRepoAdmin } from '../support/r4';
 import { registerFleetAgent, tmpDir } from '../support/s2';
 import type { APIRequestContext, Page } from '@playwright/test';
+import { dropOutsiderGrants } from '../support/s3';
+
+test.afterEach(() => dropOutsiderGrants());   // the outsider identity owns nothing on this stack once the test is over
 
 type Step = { step: number; key: string; status: string; code: string | null; grants?: { username: string; role: string }[];
   assigned_agents?: { id: string }[] };

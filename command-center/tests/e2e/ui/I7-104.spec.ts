@@ -26,6 +26,9 @@ import { brief, engineAdmin, engineLogin, engineUrl, idem, pollUntil, s1Env, web
 import { app2Target, makeRepoAdmin } from '../support/r4';
 import { registerFleetAgent, tmpDir, type FleetAgent } from '../support/s2';
 import { request as pwRequest, type APIRequestContext, type Locator } from '@playwright/test';
+import { dropOutsiderGrants } from '../support/s3';
+
+test.afterEach(() => dropOutsiderGrants());   // the outsider identity owns nothing on this stack once the test is over
 
 type Step = { key: string; status: string; spec_state: string | null; plan_agent_available: boolean; hint: string | null; mode: string | null;
   request_id?: string | null; revision_id?: string | null };

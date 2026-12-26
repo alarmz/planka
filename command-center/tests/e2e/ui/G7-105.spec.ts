@@ -7,6 +7,9 @@
 import { test, expect, checkpoint } from '../support/fixtures';
 import { engineUrl, seedBoard, webLogin } from '../support/s1';
 import { grant } from '../support/s3';
+import { dropOutsiderGrants } from '../support/s3';
+
+test.afterEach(() => dropOutsiderGrants());   // the outsider identity owns nothing on this stack once the test is over
 
 test('G7-105 | 從專案頁的「提出新專案」進來：直接開表單，或說明為什麼不能', {
   annotation: [{ type: 'case_id', description: 'G7-105' }, { type: 'requirement_id', description: 'W3-2 FIX-W3-entry' }],

@@ -20,6 +20,9 @@ import { test, expect, checkpoint } from '../support/fixtures';
 import { engineAdmin, engineLogin, engineUrl, idem, s1Env, webLogin, type EngineApi, type Role } from '../support/s1';
 import { app2Target, makeRepoAdmin } from '../support/r4';
 import type { APIRequestContext, Page } from '@playwright/test';
+import { dropOutsiderGrants } from '../support/s3';
+
+test.afterEach(() => dropOutsiderGrants());   // the outsider identity owns nothing on this stack once the test is over
 
 type Imp = { id: string; project_id: string | null; steps?: { key: string; status: string }[] };
 /** Every control of steps 2-5 and 7 that writes something. */

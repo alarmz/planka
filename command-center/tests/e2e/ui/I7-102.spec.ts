@@ -22,6 +22,9 @@ import { brief, engineAdmin, engineLogin, engineUrl, s1Env, webLogin, type Engin
 import { app2Target, makeRepoAdmin, type RepoConnection } from '../support/r4';
 import { glEnv } from '../support/s4';
 import type { APIRequestContext } from '@playwright/test';
+import { dropOutsiderGrants } from '../support/s3';
+
+test.afterEach(() => dropOutsiderGrants());   // the outsider identity owns nothing on this stack once the test is over
 
 type Item = { name: string; status: string; consequence: string | null; value?: unknown };
 type Imp = { id: string; assessment: { complete: boolean; first_task_suggestion: string | null; items: Item[] } | null };
