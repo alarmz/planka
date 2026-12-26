@@ -215,9 +215,6 @@ paths:
     post: { tags: [integrations], operationId: gitlabWebhook, security: [{ gitlabToken: [] }],
       requestBody: { required: true, content: { application/json: { schema: { type: object } } } },
       responses: { '202': { description: accepted or duplicate }, '401': { $ref: '#/components/responses/Error' } } }
-  /me:
-    get: { tags: [repos], operationId: getMe,
-      responses: { '200': { description: "the session user and global roles", content: { application/json: { schema: { type: object, required: [username, roles, owns_projects], properties: { username: { type: string }, roles: { type: array, items: { enum: [fleet_admin, repo_admin] } }, owns_projects: { type: boolean } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
   /repo-settings:
     get: { tags: [repos], operationId: getRepoSettings, description: "ADR-0019: repo_admin only. Secret files are reported present/missing/bad_mode, never their content.",
       responses: { '200': { description: connections with their targets, content: { application/json: { schema: { type: object, required: [connections, allowed_hosts], properties: { connections: { type: array, items: { $ref: '#/components/schemas/RepoConnection' } }, allowed_hosts: { type: array, items: { type: string } } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
@@ -310,6 +307,518 @@ paths:
     put: { tags: [pm], operationId: putGuidance, parameters: [{ name: projectId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }], requestBody: { required: true, content: { application/json: { schema: { type: object } } } }, responses: { '200': { description: "saved as a new revision", content: { application/json: { schema: { type: object } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
   /projects/{projectId}/guidance/{revision}:
     get: { tags: [pm], operationId: getGuidanceRevision, parameters: [{ name: projectId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }, { name: revision, in: path, required: true, schema: { type: integer, minimum: 1 } }], responses: { '200': { description: "that revision", content: { application/json: { schema: { type: object } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  # ---- Phase 2 / F7 accounts and permissions (ADR-0026)
+  /me:
+    get:
+      operationId: getMe
+      tags: [users]
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, username, display_name, auth_source, roles, version, owns_projects, must_change_password]
+                properties:
+                  id: {$ref: '#/components/schemas/Uuid'}
+                  username: {type: string}
+                  display_name:
+                    type: [string, 'null']
+                  auth_source:
+                    enum: [local, ad]
+                  roles:
+                    type: array
+                    items:
+                      enum: [fleet_admin, repo_admin, user_admin, project_creator]
+                  version: {type: integer}
+                  owns_projects: {type: boolean}
+                  must_change_password: {type: boolean}
+        4XX: {$ref: '#/components/responses/Error'}
+  /auth/change-password:
+    post:
+      operationId: changePassword
+      tags: [users]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version, current_password, new_password]
+              properties:
+                expected_version: {type: integer}
+                current_password: {type: string}
+                new_password: {type: string, minLength: 12, maxLength: 256, writeOnly: true}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, must_change_password]
+                properties:
+                  version: {type: integer}
+                  must_change_password: {type: boolean}
+        4XX: {$ref: '#/components/responses/Error'}
+  /users:
+    get:
+      operationId: listUsers
+      tags: [users]
+      parameters:
+      - in: query
+        name: q
+        schema: {type: string}
+      - in: query
+        name: page
+        schema: {type: integer, minimum: 1, default: 1}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_page]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, username, display_name, auth_source, roles, version, email, disabled, last_login_at, project_count]
+                      properties:
+                        id: {$ref: '#/components/schemas/Uuid'}
+                        username: {type: string}
+                        display_name:
+                          type: [string, 'null']
+                        auth_source:
+                          enum: [local, ad]
+                        roles:
+                          type: array
+                          items:
+                            enum: [fleet_admin, repo_admin, user_admin, project_creator]
+                        version: {type: integer}
+                        email:
+                          type: [string, 'null']
+                        disabled: {type: boolean}
+                        last_login_at:
+                          type: [string, 'null']
+                          format: date-time
+                        project_count: {type: integer}
+                  next_page:
+                    type: [integer, 'null']
+        4XX: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createUser
+      tags: [users]
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: {type: string, maxLength: 128}
+                password: {type: string, minLength: 12, maxLength: 256, writeOnly: true}
+                display_name: {type: string}
+                email: {type: string}
+              additionalProperties: false
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, version]
+                properties:
+                  id: {$ref: '#/components/schemas/Uuid'}
+                  version: {type: integer}
+        4XX: {$ref: '#/components/responses/Error'}
+  /users/{user_id}:
+    patch:
+      operationId: setUserDisabled
+      tags: [users]
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version, disabled]
+              properties:
+                expected_version: {type: integer}
+                disabled: {type: boolean}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, disabled]
+                properties:
+                  version: {type: integer}
+                  disabled: {type: boolean}
+        4XX: {$ref: '#/components/responses/Error'}
+  /users/{user_id}/reset-password:
+    post:
+      operationId: resetUserPassword
+      tags: [users]
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version]
+              properties:
+                expected_version: {type: integer}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, temporary_password]
+                properties:
+                  version: {type: integer}
+                  temporary_password: {type: string}
+        4XX: {$ref: '#/components/responses/Error'}
+  /users/{user_id}/roles/{role}:
+    put:
+      operationId: grantGlobalRole
+      tags: [users]
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      - name: role
+        in: path
+        required: true
+        schema:
+          enum: [fleet_admin, repo_admin, user_admin, project_creator]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version]
+              properties:
+                expected_version: {type: integer}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version]
+                properties:
+                  version: {type: integer}
+        4XX: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: revokeGlobalRole
+      tags: [users]
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      - name: role
+        in: path
+        required: true
+        schema:
+          enum: [fleet_admin, repo_admin, user_admin, project_creator]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version]
+              properties:
+                expected_version: {type: integer}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version]
+                properties:
+                  version: {type: integer}
+        4XX: {$ref: '#/components/responses/Error'}
+  /projects/{project_id}/members:
+    get:
+      operationId: listProjectMembers
+      tags: [users]
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [user_id, username, display_name, role, version]
+                      properties:
+                        user_id: {$ref: '#/components/schemas/Uuid'}
+                        username: {type: string}
+                        display_name:
+                          type: [string, 'null']
+                        role:
+                          enum: [owner, operator, viewer, null]
+                        version: {type: integer}
+        4XX: {$ref: '#/components/responses/Error'}
+  /projects/{project_id}/members/{user_id}:
+    get:
+      operationId: getProjectMember
+      tags: [users]
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      - name: user_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user_id, username, display_name, role, version]
+                properties:
+                  user_id: {$ref: '#/components/schemas/Uuid'}
+                  username: {type: string}
+                  display_name:
+                    type: [string, 'null']
+                  role:
+                    enum: [owner, operator, viewer, null]
+                  version: {type: integer}
+        4XX: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: setProjectMember
+      tags: [users]
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      - name: user_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version, role]
+              properties:
+                expected_version: {type: integer}
+                role:
+                  enum: [owner, operator, viewer]
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, role]
+                properties:
+                  version: {type: integer}
+                  role:
+                    enum: [owner, operator, viewer, null]
+        4XX: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: removeProjectMember
+      tags: [users]
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      - name: user_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version]
+              properties:
+                expected_version: {type: integer}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, role]
+                properties:
+                  version: {type: integer}
+                  role:
+                    enum: [owner, operator, viewer, null]
+        4XX: {$ref: '#/components/responses/Error'}
+  /default-grants:
+    get:
+      operationId: listDefaultGrants
+      tags: [users]
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, user_id, role, created_by, created_at]
+                      properties:
+                        id: {$ref: '#/components/schemas/Uuid'}
+                        user_id: {$ref: '#/components/schemas/Uuid'}
+                        role:
+                          enum: [owner, operator, viewer]
+                        created_by: {$ref: '#/components/schemas/Uuid'}
+                        created_at: {type: string, format: date-time}
+        4XX: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createDefaultGrant
+      tags: [users]
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_id, role]
+              properties:
+                user_id: {$ref: '#/components/schemas/Uuid'}
+                role:
+                  enum: [owner, operator, viewer]
+              additionalProperties: false
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, user_id, role]
+                properties:
+                  id: {$ref: '#/components/schemas/Uuid'}
+                  user_id: {$ref: '#/components/schemas/Uuid'}
+                  role:
+                    enum: [owner, operator, viewer]
+        4XX: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deleteDefaultGrant
+      tags: [users]
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_id]
+              properties:
+                user_id: {$ref: '#/components/schemas/Uuid'}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, user_id, role]
+                properties:
+                  id: {$ref: '#/components/schemas/Uuid'}
+                  user_id: {$ref: '#/components/schemas/Uuid'}
+                  role:
+                    enum: [owner, operator, viewer]
+        4XX: {$ref: '#/components/responses/Error'}
+  /default-grants/apply:
+    post:
+      operationId: applyDefaultGrants
+      tags: [users]
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm]
+              properties:
+                confirm: {const: true}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [added]
+                properties:
+                  added: {type: integer}
+        4XX: {$ref: '#/components/responses/Error'}
   /health/live:
     get: { tags: [health], operationId: live, security: [], responses: { '200': { description: process alive } } }
   /health/ready:

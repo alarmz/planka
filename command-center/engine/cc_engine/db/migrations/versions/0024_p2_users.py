@@ -1,8 +1,8 @@
 """ADR-0026 account administration and automatic project membership."""
 from alembic import op
 
-revision = "0024_p2_users"
-down_revision = "0023_pm_transition_index"
+revision = "0024"
+down_revision = "0023"
 
 
 def upgrade() -> None:
