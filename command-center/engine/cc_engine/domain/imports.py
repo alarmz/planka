@@ -49,8 +49,17 @@ CONNECTION_CHECKS = ("secrets", "tls", "token", "project")
 LARGE_REPO = 1024 ** 3
 FILE_LIMIT = 200_000
 MR_PAGE = 100
-MR_PAGES = 100   # 10,000 open MRs: beyond that the count says "at least"
+MR_PAGES = 5   # A full fifth page gives a lower bound without a sixth request.
 LIST_PAGE = 50
+LOW_ACCESS = "Maintainer 以下的人也能推 main"
+FORCE_PUSH = "main 允許 force push"
+UNPROTECTED = "main 沒有受保護"
+NO_MAIN = "沒有 main 分支"
+GITLAB_ERROR = "GitLab 回應錯誤"
+PROJECT_MISSING = "找不到 GitLab project（或 broker 看不到）"
+CONFIG_ERROR = "repo 連線設定無效或 secret 檔案不可用：請 repo_admin 到 Repo 設定執行測試連線"
+OFFLINE = "連不到 GitLab，請稍後重跑評估"
+TLS_ERROR = "GitLab 憑證無法用設定的 CA 驗證"
 FIRST_TASK = "建議第一個任務：補 CI 與基本測試（.gitlab-ci.yml 加上一個會跑測試的指令）"
 CONSEQUENCE = {
     "has_main": "沒有 main：agent 的工作沒有合併目標，無法開始開發",
@@ -201,20 +210,20 @@ def assess(cfg: git_gitlab.GitLabConfig, transport: httpx.BaseTransport | None =
     try:
         proj = cl.request("GET", f"/projects/{pid}", params={"statistics": "true"}, allow_404=True)
         if not isinstance(proj, dict):
-            return _incomplete(f"找不到 GitLab project {pid}（或 broker 看不到）")
+            return _incomplete(PROJECT_MISSING)
         has_main = cl.request("GET", f"/projects/{pid}/repository/branches/main", allow_404=True) is not None
-        out = [_item("has_main", "pass" if has_main else "fail", "有 main 分支" if has_main else "沒有 main 分支")]
+        out = [_item("has_main", "pass" if has_main else "fail", "有 main 分支" if has_main else NO_MAIN)]
         if not has_main:
-            out += [_item("main_protected", "fail", "沒有 main 分支"), _item("has_ci", "fail", "沒有 main 分支"),
-                    _item("has_test_command", "fail", "沒有 main 分支")]
+            out += [_item("main_protected", "fail", NO_MAIN), _item("has_ci", "fail", NO_MAIN),
+                    _item("has_test_command", "fail", NO_MAIN)]
         else:
             pb = cl.request("GET", f"/projects/{pid}/protected_branches/main", allow_404=True)
             if pb is None:
-                out.append(_item("main_protected", "fail", "main 沒有受保護"))
+                out.append(_item("main_protected", "fail", UNPROTECTED))
             elif pb.get("allow_force_push"):
-                out.append(_item("main_protected", "fail", "main 允許 force push"))
+                out.append(_item("main_protected", "fail", FORCE_PUSH))
             elif any(int(a.get("access_level") or 0) < repo_check.MAINTAINER for a in pb.get("push_access_levels") or []):
-                out.append(_item("main_protected", "fail", "Maintainer 以下的人也能推 main"))
+                out.append(_item("main_protected", "fail", LOW_ACCESS))
             else:
                 out.append(_item("main_protected", "pass", "main 受保護，禁止 force push"))
             ci = _file(cl, pid, ".gitlab-ci.yml")
@@ -229,11 +238,11 @@ def assess(cfg: git_gitlab.GitLabConfig, transport: httpx.BaseTransport | None =
         n, capped = _open_mrs(cl, pid)
         out.append(_item("open_mrs", "warn" if n else "pass", _mr_detail(n, capped), n))
     except git_gitlab.TLSRefused:
-        return _incomplete("GitLab 憑證無法用設定的 CA 驗證")
+        return _incomplete(TLS_ERROR)
     except git_gitlab.Unavailable:
-        return _incomplete("連不到 GitLab，請稍後重跑評估")
+        return _incomplete(OFFLINE)
     except git_gitlab.GitLabError as e:
-        return _incomplete(f"GitLab 回應錯誤（HTTP {e.status}）" if e.status else "GitLab 回應錯誤")
+        return _incomplete(f"GitLab 回應錯誤（HTTP {e.status}）" if e.status else GITLAB_ERROR)
     by = {i["name"]: i for i in out}
     weak = by["has_ci"]["status"] != "pass" or by["has_test_command"]["status"] != "pass"
     return {"complete": True, "checked_at": _now(), "error": None, "items": [by[n] for n in ASSESS_ITEMS],
@@ -246,6 +255,47 @@ def _int(v: Any) -> int | None:
 
 def _text(v: Any, limit: int = 300) -> str | None:
     return v[:limit] if isinstance(v, str) else None
+
+
+def _assessment_error(a: dict[str, Any]) -> str | None:
+    if a.get("complete"):
+        return None
+    raw = a.get("error")
+    if raw == "連不到 GitLab":
+        return OFFLINE
+    for reason in (TLS_ERROR, OFFLINE, CONFIG_ERROR, PROJECT_MISSING, GITLAB_ERROR):
+        if raw == reason:
+            return reason
+    if isinstance(raw, str):
+        match = re.fullmatch(r"GitLab 回應錯誤（HTTP ([1-5][0-9]{2})）", raw)
+        if match:
+            return f"GitLab 回應錯誤（HTTP {int(match[1])}）"
+        if re.fullmatch(r"找不到 GitLab project [0-9]+（或 broker 看不到）", raw):
+            return PROJECT_MISSING
+    return "無法評估"
+
+
+def _detail(name: str, status: str, value: Any, reason: Any) -> str:
+    if status == "unknown":
+        return "GitLab 沒有回報 repo 大小" if name == "repo_size" and reason == "GitLab 沒有回報 repo 大小" else "無法評估"
+    passed = status == "pass"
+    if name == "has_main":
+        return "有 main 分支" if passed else NO_MAIN
+    if name in ("main_protected", "has_ci", "has_test_command") and status == "fail" and reason == NO_MAIN:
+        return NO_MAIN
+    if name == "main_protected":
+        if passed:
+            return "main 受保護，禁止 force push"
+        return next((r for r in (FORCE_PUSH, LOW_ACCESS) if reason == r), UNPROTECTED)
+    if name == "has_ci":
+        return "main 有 .gitlab-ci.yml" if passed else "main 沒有 .gitlab-ci.yml"
+    if name == "has_test_command":
+        return "找到測試指令" if passed and not value else _test_detail(value if passed else None)
+    if name == "repo_size" and value is not None and 0 <= value < 2**63:
+        return f"repo 大小 {value / 1024 / 1024:.1f} MiB"
+    if name == "open_mrs" and value is not None:
+        return _mr_detail(value, value >= MR_PAGE * MR_PAGES)
+    return "無法評估"
 
 
 def public_assessment(a: Any) -> dict[str, Any] | None:
@@ -261,18 +311,13 @@ def public_assessment(a: Any) -> dict[str, Any] | None:
             continue
         status = i["status"] if i.get("status") in ITEM_STATUSES else "unknown"
         value: Any = None
-        detail = _text(i.get("detail")) or ""
         if n == "has_test_command":
             raw = i.get("value")
             value = raw if raw in TEST_TOOLS else (_tool(raw) if isinstance(raw, str) else None)
-            if value:
-                detail = _test_detail(value)
-            elif detail not in ("沒有 main 分支", "無法評估", _test_detail(None)):   # only our own fixed texts survive
-                detail = {"pass": "找到測試指令", "unknown": "無法評估"}.get(status, _test_detail(None))
         elif n in ("repo_size", "open_mrs"):
             value = _int(i.get("value"))
-        items.append(_item(n, status, detail, value))
-    return {"complete": bool(a.get("complete")), "checked_at": _text(a.get("checked_at"), 64), "error": _text(a.get("error")),
+        items.append(_item(n, status, _detail(n, status, value, i.get("detail")), value))
+    return {"complete": bool(a.get("complete")), "checked_at": _text(a.get("checked_at"), 64), "error": _assessment_error(a),
             "first_task_suggestion": FIRST_TASK if a.get("first_task_suggestion") else None, "items": items}
 
 
@@ -281,7 +326,7 @@ def assess_target(target: dict[str, Any]) -> dict[str, Any]:
     try:
         cfg = repos.config_for_row(target)
     except (ValueError, repos.SecretUnavailable):
-        return _incomplete("repo 連線設定無效或 secret 檔案不可用：請 repo_admin 到 Repo 設定執行測試連線")
+        return _incomplete(CONFIG_ERROR)
     return assess(cfg)
 
 
@@ -414,7 +459,7 @@ def steps(row: dict[str, Any], facts: dict[str, Any]) -> list[dict[str, Any]]:
     if a is None:
         out.append(_step(2, "todo", "尚未評估"))
     elif not a.get("complete"):
-        out.append(_step(2, "todo", f"上次評估沒有完成：{a.get('error') or '原因不明'}；請重跑"))
+        out.append(_step(2, "todo", f"上次評估沒有完成：{_assessment_error(a)}；請重跑"))
     else:
         out.append(_step(2, "done", first_task_suggestion=FIRST_TASK if a.get("first_task_suggestion") else None))
     out.append(_step(3, "done", project_id=str(row["project_id"]), board_id=facts.get("board_id"))
