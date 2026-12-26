@@ -111,22 +111,29 @@ def _bearer(h: str | None) -> str | None:
 
 
 # ---------------------------------------------------------------- access helpers
+def _ad_standing(request: Request, u: JSON_T) -> bool:
+    """ADR-0023 §2.3: an AD account is asked of the directory again once per CC_AD_RECHECK_S (ad_login.recheck decides
+    whether it is due). False: the directory says the account is gone or disabled and its sessions are now revoked - in a
+    transaction of its own, so that the revocation commits although the caller's request ends in 401. Local accounts and
+    an Engine without AD are never asked."""
+    if u.get("auth_source") != "ad":
+        return True
+    from cc_engine.domain import ad, ad_login
+    settings = ad.settings_from_env()
+    if settings is None:
+        return True
+    with tx(request.app.state.db_dsn) as own:
+        return bool(ad_login.recheck(own, settings, u))
+
+
 def _user(conn: Conn, request: Request) -> JSON_T:
     if _bearer(request.headers.get("authorization")):
         raise ApiError(401, "unauthenticated", "session required")
     u = auth.session_user(conn, request.cookies.get(COOKIE))
     if not u:
         raise ApiError(401, "unauthenticated", "login required")
-    if u.get("auth_source") == "ad":
-        # ADR-0023 §2.3: an AD account is asked of the directory again once per CC_AD_RECHECK_S. Its own transaction: the
-        # revocation of the user's sessions must commit although this request ends in 401.
-        from cc_engine.domain import ad, ad_login
-        settings = ad.settings_from_env()
-        if settings is not None:
-            with tx(request.app.state.db_dsn) as own:
-                standing = ad_login.recheck(own, settings, u)
-            if not standing:
-                raise ApiError(401, "unauthenticated", "login required")
+    if not _ad_standing(request, u):
+        raise ApiError(401, "unauthenticated", "login required")
     if u.get("must_change_password") is True and request.url.path not in ("/api/v1/me", "/api/v1/auth/change-password", "/api/v1/auth/logout"):
         raise ApiError(403, "password_change_required", "change your password first")
     return u
@@ -875,7 +882,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             with tx(cfg.db_dsn) as conn:
                 alive = auth.session_user(conn, request.cookies.get(COOKIE)) is not None
                 evs, projects = events.read(conn, user, c)
-                return evs, projects, alive
+            # a stream that stays open makes no other request: it has to ask the directory itself (review P2-VB #3)
+            return evs, projects, alive and _ad_standing(request, user)
 
         async def gen() -> AsyncIterator[str]:
             c = cur

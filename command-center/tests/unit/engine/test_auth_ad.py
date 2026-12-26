@@ -198,3 +198,51 @@ def test_without_ad_the_attempt_budget_stays_per_exact_name(monkeypatch):  # loc
     call, _ = _login_route(monkeypatch, None)
     assert [call("alice").status for _ in range(60)] == [401] * 60
     assert call("ALICE").status == 401 and call("alice").status == 429
+
+
+def _stream(monkeypatch, standing: list[bool], source: str = "ad"):
+    """Open GET /events as one signed-in user and read frames until the stream ends (or 6 frames)."""
+    import asyncio
+
+    @contextmanager
+    def tx(dsn: str):
+        yield Mock()
+    monkeypatch.setattr(appmod, "tx", tx)
+    monkeypatch.setattr(auth, "session_user", lambda *_: {"id": "U1", "auth_source": source, "must_change_password": False})
+    monkeypatch.setattr(ad, "settings_from_env", lambda *a: SETTINGS)
+    asked: list[str] = []
+    monkeypatch.setattr(ad_login, "recheck", lambda conn, s, u: (asked.append(u["id"]), standing.pop(0) if standing else True)[1])
+    monkeypatch.setattr(appmod.events, "head", lambda conn: 7)
+    monkeypatch.setattr(appmod.events, "check_cursor", lambda conn, c: None)
+    monkeypatch.setattr(appmod.events, "read", lambda conn, user, c: ([], ["P1"]))
+    monkeypatch.setattr(appmod.access, "visible_projects", lambda conn, u: ["P1"])
+    api = appmod.create_app(Settings("", "", "", "", background=False))
+    route = next(r for r in api.routes if getattr(r, "path", "") == "/api/v1/events")
+
+    async def receive() -> Any:
+        await asyncio.sleep(3600)
+
+    async def run() -> list[str]:
+        request = Request({"type": "http", "path": "/api/v1/events", "headers": [], "query_string": b"",
+                           "app": SimpleNamespace(state=SimpleNamespace(db_dsn="dsn"))}, receive)
+        response = await route.endpoint(request=request, cursor=None, last_event_id=None)
+        frames = []
+        async for chunk in response.body_iterator:
+            frames.append(chunk if isinstance(chunk, str) else chunk.decode())
+            if len(frames) >= 6 or "event: revoked" in frames[-1]:
+                break
+        return frames
+    return asyncio.run(asyncio.wait_for(run(), 20)), asked
+
+
+def test_an_open_event_stream_ends_when_the_directory_disables_the_account(monkeypatch):  # ADR-0023 §2.3 (review P2-VB #3)
+    frames, asked = _stream(monkeypatch, [True, True, False])      # opening, first poll, then the directory says no
+    assert "event: hello" in frames[0]
+    last = frames[-1]
+    assert "event: revoked" in last and '"session": false' in last
+    assert len(asked) == 3, "every poll of the stream asks (the recheck itself decides whether it is due)"
+
+
+def test_an_event_stream_of_a_local_account_never_asks_the_directory(monkeypatch):  # ADR-0023 §2.3
+    frames, asked = _stream(monkeypatch, [False], source="local")
+    assert asked == [] and not any("event: revoked" in f for f in frames)
