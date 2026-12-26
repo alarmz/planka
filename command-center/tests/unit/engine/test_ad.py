@@ -1018,15 +1018,17 @@ def test_display_name_attribute_wins_over_given_name_and_surname(settings, direc
 
 # ---------------------------------------------------------------- RE4-2: the overlay builds from where compose resolves its paths
 def test_overlay_build_paths_exist_from_the_first_compose_file():  # RE4-2 / D7-R13
-    """docker compose resolves relative paths of EVERY -f file against the directory of the FIRST one. scripts/ldap-up.sh
+    """docker compose resolves relative paths of EVERY -f file against the directory of the FIRST one. The stack helper
     passes deploy/s1/compose.yml first, so the overlay's build context is relative to deploy/s1, not to deploy/s1/ldap."""
     import re
 
     root = Path(__file__).resolve().parents[3]
     script, lib = (root / "scripts" / "ldap-up.sh").read_text(), (root / "scripts" / "lib.sh").read_text()
     assert 'COMPOSE_FILE="$CC_ROOT/deploy/$_deploy/compose.yml"' in lib and "export CC_STAGE=S1" in script
-    assert 'OVERLAY="$CC_ROOT/deploy/s1/ldap/compose.yml"' in script
-    first, overlay = script.index('files=(-f "$COMPOSE_FILE")'), script.index('-f "$OVERLAY"')
+    # the script composes through the stack helper (scripts/lib.sh dc), which lists every overlay of the stack
+    assert 'ldc() { CC_LDAP_OVERLAY=1 dc "$@"; }' in script
+    helper = lib[lib.index("dc() {"):]
+    first, overlay = helper.index('args=(-f "$COMPOSE_FILE"'), helper.index('-f "$CC_ROOT/deploy/s1/ldap/compose.yml"')
     assert first < overlay                                         # the S1 compose is the first file, the overlay comes after it
     project_dir = root / "deploy" / "s1"
     assert (project_dir / "compose.yml").is_file()

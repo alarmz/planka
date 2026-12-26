@@ -67,7 +67,9 @@ sync_gitlab_secrets() {
 }
 # Test-only overlays of the ccs1 Engine stack, each present only after its own script provisioned it.
 s1_test_stack() { [ "$COMPOSE_FILE" = "$CC_ROOT/deploy/s1/compose.yml" ] && [ "$CC_STACK_NAME" = ccs1 ] && [ "$_lc" != trial ]; }
-ldap_overlay() { s1_test_stack && [ -f "$STATE_DIR/ldap.env" ]; }                 # ADR-0023 §2.7: scripts/ldap-up.sh
+# ADR-0023 §2.7: scripts/ldap-up.sh. ldap.env keeps the generated values between runs; ldap.on says the directory is up
+# (CC_LDAP_OVERLAY=1: ldap-up.sh itself, while it is bringing the directory up or managing it).
+ldap_overlay() { s1_test_stack && [ -f "$STATE_DIR/ldap.env" ] && { [ -f "$STATE_DIR/ldap.on" ] || [ "${CC_LDAP_OVERLAY:-}" = 1 ]; }; }
 notion_fake_overlay() { s1_test_stack && [ -f "$STATE_DIR/notion-fake.env" ]; }   # ADR-0025 §3: scripts/notion-fake.sh
 dc() {
   local args=(-f "$COMPOSE_FILE" --env-file "$ENV_FILE")

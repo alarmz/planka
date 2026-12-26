@@ -21,20 +21,11 @@ set -euo pipefail
 LDAP_ENV="$STATE_DIR/ldap.env"
 TLS_DIR="$STATE_DIR/ldap"
 SECRETS="$STATE_DIR/secrets"
-OVERLAY="$CC_ROOT/deploy/s1/ldap/compose.yml"
 action="${1:-up}"; shift || true
 
-# the S1 compose with this overlay (and the sandbox GitLab overlay whenever scripts/lib.sh would add it, so that restarting
-# the Engine here does not drop its GitLab settings)
-ldc() {
-  local files=(-f "$COMPOSE_FILE") envs=(--env-file "$ENV_FILE")
-  if gitlab_overlay; then
-    sync_gitlab_secrets
-    files+=(-f "$CC_ROOT/deploy/s4/engine-gitlab.yml"); envs+=(--env-file "$STATE_DIR/gitlab.env")
-  fi
-  CC_SECRETS_HOST_DIR="$SECRETS" CC_HOST_GID="$(id -g)" \
-  docker compose "${files[@]}" -f "$OVERLAY" "${envs[@]}" --env-file "$LDAP_ENV" "$@"
-}
+# the stack's compose with this overlay: scripts/lib.sh composes every overlay of the stack (sandbox GitLab, fake Notion),
+# so restarting the Engine here keeps its other settings
+ldc() { CC_LDAP_OVERLAY=1 dc "$@"; }
 need_env() { [ -f "$LDAP_ENV" ] || { echo "missing $LDAP_ENV; run scripts/ldap-up.sh" >&2; exit 2; }; }
 account() { [[ "${1:-}" =~ ^[a-z][a-z0-9]{0,31}$ ]] || { echo "account names are lower-case letters and digits" >&2; exit 64; }; }
 ctl() { need_env; ldc exec -T ldap /opt/cc-ldap/ctl.sh "$@"; }
@@ -70,11 +61,13 @@ case "$action" in
     ldc build ldap
     ldc up -d --wait --wait-timeout 120 ldap
     ldc up -d --wait --wait-timeout 180 engine
+    : > "$STATE_DIR/ldap.on"
     echo "test directory ready on ldaps://127.0.0.1:$port (name $host; stack $CC_STACK_NAME); engine restarted with AD login"
     ;;
   down)
     need_env
     ldc rm -sf ldap
+    rm -f "$STATE_DIR/ldap.on"
     dc up -d --wait --wait-timeout 180 engine     # back to the Engine without CC_AD_*
     echo "test directory removed; engine restarted without AD login"
     ;;
