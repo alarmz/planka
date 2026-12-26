@@ -8,20 +8,20 @@ import { ApiError } from '../../web/src/api';
 // The root tsconfig has no `jsx` option, so it cannot read a .tsx module (TS6142); web/src itself is type-checked by
 // `npx tsc -p web`. The import is therefore untyped here and the shapes are declared locally.
 // @ts-ignore TS6142
-import { agentChoices, boardNameProblem, canImport, CODE_TEXT, codeText, doneLinks, errorText, failedChecks, grantProblem, ImportView, ITEM_LABEL, itemStatusText, mappingProblem, openStepOf, reloadAfter, shareUrl, specInProgress, SPEC_STATE_LABEL, STATUS_LABEL, STEP_LABEL, stepView, TargetPicker, targetsState } from '../../web/src/p2-import';
+import { agentChoices, assessOutcome, boardConfirmText, boardNameProblem, canImport, CODE_TEXT, codeText, createPoller, createStarter, doneLinks, errorPlace, errorText, failedChecks, grantProblem, ImportView, ITEM_LABEL, itemStatusText, mappingProblem, openStepOf, ownerState, peopleState, pollInterval, reloadAfter, repositoryConfirmText, sendSpecAi, shareUrl, specInProgress, SPEC_STATE_LABEL, STATUS_LABEL, STEP_LABEL, stepView, TargetPicker, targetsState, toolText, usersQuery } from '../../web/src/p2-import';
 
 type Step = Record<string, unknown> & { step: number; key: string; status: string; reason: string | null; code: string | null };
 type View = { key: string; n: number; label: string; status: string; statusLabel: string; codeText: string | null; reason: string | null; actions: string[] };
-type Ctx = { canEdit: boolean; fleetAdmin: boolean };
+type Ctx = { canEdit: boolean; fleetAdmin: boolean; owner?: boolean };
 
 const I = '11111111-1111-4111-8111-111111111111';
 const P = '22222222-2222-4222-8222-222222222222';
 const A1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const A2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const A3 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
-const editor: Ctx = { canEdit: true, fleetAdmin: false };
-const admin: Ctx = { canEdit: true, fleetAdmin: true };
-const watcher: Ctx = { canEdit: false, fleetAdmin: false };
+const editor: Ctx = { canEdit: true, fleetAdmin: false, owner: true };
+const admin: Ctx = { canEdit: true, fleetAdmin: true, owner: true };
+const watcher: Ctx = { canEdit: false, fleetAdmin: false, owner: false };
 const s = (step: number, key: string, status: string, extra: Record<string, unknown> = {}): Step =>
   ({ step, key, status, reason: status === 'done' ? null : '原因', code: null, ...extra });
 const view = (st: Step, ctx: Ctx = editor): View => stepView(st, ctx);
@@ -201,7 +201,7 @@ test('W5-3 Repository：從原因列出還沒通過的檢查項目（中文名�
 });
 
 test('W5-3 授權：只增不減，完成後仍可再加人', () => {
-  expect(view(s(5, 'grants', 'todo', { additive_only: true })).actions).toEqual(['add_grants']);
+  expect(view(s(5, 'grants', 'todo', { additive_only: true })).actions).toEqual(['add_grants', 'keep_grants']);
   expect(view(s(5, 'grants', 'done', { additive_only: true })).actions).toEqual(['add_grants']);
 });
 
@@ -211,8 +211,8 @@ test('W5-3 I7-004 Agent：fleet_admin 才能指派；其他人只拿到轉給管
   expect(view(blocked, watcher).actions).toEqual(['share_link']);
   expect(view(blocked, editor).codeText).toBe('需要 fleet 管理員完成這一步');
   const todo = s(6, 'agents', 'todo', { assigned_agents: [], available_agents: [], missing_capabilities: ['dev'] });
-  expect(view(todo, admin).actions).toEqual(['assign_agents']);
-  expect(view(todo, { canEdit: false, fleetAdmin: true }).actions, 'a fleet_admin who did not start it may still do step 6').toEqual(['assign_agents']);
+  expect(view(todo, admin).actions).toEqual(['assign_agents', 'keep_agents']);
+  expect(view(todo, { canEdit: false, fleetAdmin: true }).actions, 'a fleet_admin who did not start it may still do step 6').toEqual(['assign_agents', 'keep_agents']);
   expect(view(s(6, 'agents', 'done', { assigned_agents: [] }), admin).actions, 'additive: more can be added later').toEqual(['assign_agents']);
   expect(view(s(6, 'agents', 'done', { assigned_agents: [] }), editor).actions).toEqual([]);
   expect(view(s(6, 'agents', 'blocked', { code: 'needs_board' }), admin).actions).toEqual([]);
@@ -294,8 +294,8 @@ test('W5-3 既有看板：看板 id 與六欄都要是 Planka 數字 id，而且
   expect(mappingProblem('9', { ...good, done: '1' })).toBe('每一欄要對應到不同的 list。');
 });
 
-test('W5-3 授權：至少一筆、帳號不能空白或重複、不能是自己、角色只有 owner／operator／viewer', () => {
-  expect(grantProblem([], 'alice')).toBe('請至少加入一位使用者。');
+test('W5-3 FIX-W5-2 授權：空清單可以送（後端接受並記為完成）；帳號不能空白或重複、不能是自己、角色只有 owner／operator／viewer', () => {
+  expect(grantProblem([], 'alice'), 'the API accepts [] and records the step done (RW5 #2)').toBeNull();
   expect(grantProblem([{ username: ' ', role: 'viewer' }], 'alice')).toBe('帳號不能空白。');
   expect(grantProblem([{ username: 'alice', role: 'viewer' }], 'alice')).toBe('不能在這裡改自己的權限。');
   expect(grantProblem([{ username: 'bob', role: 'viewer' }, { username: 'bob', role: 'owner' }], 'alice')).toBe('「bob」重複列了兩次。');
@@ -386,4 +386,305 @@ test('W5-3 I7-004 第 6 步：不是 fleet_admin 的發起人看到「需要 fle
   expect(html).toContain('data-missing="review,validation"');
   expect(html).toContain('claude-ai01');
   expect(html).toContain('additive_only');
+});
+
+// ================================================================ FIX-W5 (docs/dev/reviews/P2-RW5.result.md 問題 1–9)
+type Outcome = { kind: 'ok'; id: string } | { kind: 'unknown' | 'failed'; text: string } | { kind: 'gone' };
+const keys = () => { let n = 0; return () => `web-k${++n}`; };
+
+test('FIX-W5-1 開始匯入：伺服器已建立但回應遺失 → 再按同一列沿用同一把 Idempotency-Key，只會有一筆匯入', async () => {
+  const server = new Map<string, string>();   // Idempotency-Key -> import id (the Engine replays a known key)
+  const sent: string[] = [];
+  let drop = true;
+  const send = async (_target: string, key: string) => {
+    sent.push(key);
+    if (!server.has(key)) server.set(key, `imp-${server.size + 1}`);
+    if (drop) { drop = false; throw err(0, 'offline'); }   // committed, but the browser never saw the 201
+    return { id: server.get(key)! };
+  };
+  const st = createStarter(send, keys());
+  const first: Outcome = await st.start(A1);
+  expect(first.kind).toBe('unknown');
+  expect((first as { text: string }).text).toContain('不會重複建立');
+  const second: Outcome = await st.start(A1);
+  expect(second).toEqual({ kind: 'ok', id: 'imp-1' });
+  expect(sent).toEqual(['web-k1', 'web-k1']);
+  expect(server.size, 'one import, not two').toBe(1);
+  // after a success the next start is a new submission
+  await st.start(A1);
+  expect(sent[2]).toBe('web-k2');
+});
+
+test('FIX-W5-1 開始匯入：5xx 也是結果不明（沿用鍵）；明確被拒（4xx）或改選別的 target 才換鍵', async () => {
+  const sent: string[] = [];
+  const fails = [err(502, 'bad_gateway'), err(409, 'target_not_checked'), err(403, 'forbidden')];
+  const st = createStarter(async (_t: string, key: string) => { sent.push(key); const e = fails.shift(); if (e) throw e; return { id: 'x' }; }, keys());
+  expect((await st.start(A1)).kind).toBe('unknown');
+  expect((await st.start(A1)).kind).toBe('failed');    // same key, now a definite answer
+  expect((await st.start(A1)).kind).toBe('failed');    // new key after the definite refusal
+  expect(await st.start(A2)).toEqual({ kind: 'ok', id: 'x' });   // another target: another key
+  expect(sent).toEqual(['web-k1', 'web-k1', 'web-k2', 'web-k3']);
+});
+
+test('FIX-W5-1 FIX-W5-9 開始匯入：結果不明時改選別的 target 會換鍵；離開頁面後慢回應不導頁', async () => {
+  const sent: string[] = [];
+  let release: (v: { id: string }) => void = () => undefined;
+  const st = createStarter((_t: string, key: string) => {
+    sent.push(key);
+    return sent.length === 1 ? Promise.reject(err(0, 'offline')) : new Promise<{ id: string }>((r) => { release = r; });
+  }, keys());
+  await st.start(A1);
+  const pending = st.start(A2);
+  expect(sent).toEqual(['web-k1', 'web-k2']);
+  st.cancel();                     // the person left the page (component unmounted)
+  release({ id: 'late' });
+  expect(await pending, 'no navigation after unmount').toEqual({ kind: 'gone' });
+});
+
+test('FIX-W5-1 開始匯入的錯誤：404 說的是 repo target，不是匯入', async () => {
+  const st = createStarter(async () => { throw err(404, 'not_found'); }, keys());
+  const o = await st.start(A1);
+  expect(o.kind).toBe('failed');
+  expect((o as { text: string }).text).toContain('repo target');
+});
+
+// ---------------------------------------------------------------- polling (問題 3)
+type Timer = { fn: () => void; ms: number; id: number };
+function fakeTimers() {
+  const pending: Timer[] = [];
+  let n = 0;
+  return {
+    pending,
+    set: (fn: () => void, ms: number) => { const id = ++n; pending.push({ fn, ms, id }); return id; },
+    clear: (id: number | undefined) => { const i = pending.findIndex((t) => t.id === id); if (i >= 0) pending.splice(i, 1); },
+    fire: () => { const t = pending.shift(); t?.fn(); return t; },
+  };
+}
+type Deferred = { promise: Promise<unknown>; resolve: (v: unknown) => void };
+function deferred(): Deferred {
+  let resolve: (v: unknown) => void = () => undefined;
+  const promise = new Promise<unknown>((a) => { resolve = a; });
+  return { promise, resolve };
+}
+const flush = () => new Promise((r) => setTimeout(r, 0));
+const drafting = () => imp({ steps: fresh().map((x) => (x.step === 7 ? s(7, 'spec', 'todo', { mode: 'ai', spec_state: 'planning', code: 'spec_planning' }) : x)) });
+const drafted = () => imp({ steps: fresh().map((x) => (x.step === 7 ? s(7, 'spec', 'done', { mode: 'ai', spec_state: 'drafted' }) : x)) });
+
+test('FIX-W5-3 自動更新的間隔：AI 起草中 5 秒，其他 15 秒', () => {
+  expect(pollInterval(drafting())).toBe(5000);
+  expect(pollInterval(drafted())).toBe(15000);
+  expect(pollInterval(imp())).toBe(15000);
+  expect(pollInterval(undefined)).toBe(15000);
+});
+
+test('FIX-W5-3 慢回應（比間隔還久）照樣套用；同時只有一個請求；請求結束後才排下一次', async () => {
+  const t = fakeTimers();
+  const calls: Deferred[] = [];
+  const seen: unknown[] = [];
+  const p = createPoller({ fetch: () => { const d = deferred(); calls.push(d); return d.promise; }, interval: pollInterval,
+    onData: (d: unknown) => seen.push(d), onError: noop, timers: t });
+  p.start();
+  expect(calls.length).toBe(1);
+  expect(t.pending.length, 'nothing scheduled while the request is open').toBe(0);
+  const a = drafting();
+  calls[0].resolve(a); await flush();       // took "six seconds": still applied
+  expect(seen).toEqual([a]);
+  expect(t.pending.map((x) => x.ms)).toEqual([5000]);
+  t.fire();
+  expect(calls.length).toBe(2);
+  p.reload();                               // an action finished while the poll request is still open
+  expect(calls.length, 'no overlapping request').toBe(2);
+  const b = drafted();
+  calls[1].resolve(b); await flush();
+  expect(seen).toEqual([a, b]);
+  expect(calls.length, 'the queued reload runs right after').toBe(3);
+  expect(t.pending.length).toBe(0);
+  calls[2].resolve(b); await flush();
+  expect(t.pending.map((x) => x.ms), 'terminal: back to the slow interval').toEqual([15000]);
+});
+
+test('FIX-W5-3 被拒（403／404）停止自動更新；暫時錯誤保留間隔繼續；卸載後的回應不套用', async () => {
+  const t = fakeTimers();
+  const results: (() => Promise<unknown>)[] = [async () => drafting(), async () => { throw err(500, 'internal'); }, async () => { throw err(403, 'forbidden'); }];
+  const seen: unknown[] = []; const errors: number[] = [];
+  const p = createPoller({ fetch: () => results.shift()!(), interval: pollInterval, onData: (d: unknown) => seen.push(d),
+    onError: (e: { status: number }) => errors.push(e.status), timers: t });
+  p.start(); await flush();
+  expect(t.pending.map((x) => x.ms)).toEqual([5000]);
+  t.fire(); await flush();
+  expect(errors).toEqual([500]);
+  expect(t.pending.map((x) => x.ms), 'a transient error keeps polling at the last interval').toEqual([5000]);
+  t.fire(); await flush();
+  expect(errors).toEqual([500, 403]);
+  expect(t.pending.length, 'denial is final').toBe(0);
+
+  const t2 = fakeTimers();
+  const d = deferred();
+  const late: unknown[] = [];
+  const q = createPoller({ fetch: () => d.promise, interval: pollInterval, onData: (x: unknown) => late.push(x), onError: noop, timers: t2 });
+  q.start();
+  q.stop();
+  d.resolve(drafting()); await flush();
+  expect(late).toEqual([]);
+  expect(t2.pending.length).toBe(0);
+});
+
+// ---------------------------------------------------------------- lost ownership (問題 4)
+const withProject = (grants: { username: string; role: string }[] | undefined) => {
+  const st = fresh();
+  st[2] = s(3, 'board', 'done', { project_id: P, board_id: '9' });
+  st[3] = s(4, 'repository', 'todo', { reason: '尚未綁定這個 repo' });
+  st[4] = s(5, 'grants', 'todo', { additive_only: true, ...(grants ? { grants } : {}) });
+  st[6] = s(7, 'spec', 'todo', { mode: null, spec_state: null, plan_agent_available: true });
+  return imp({ steps: st, project_id: P, next_step: 2 });
+};
+
+test('FIX-W5-4 目前帳號是不是專案 owner：看第 5 步的 grants；身分或 grants 不明時當作不是', () => {
+  expect(ownerState(withProject([{ username: 'alice', role: 'owner' }]), me(['project_creator']))).toBe('yes');
+  expect(ownerState(withProject([{ username: 'alice', role: 'viewer' }]), me(['project_creator']))).toBe('no');
+  expect(ownerState(withProject([{ username: 'bob', role: 'owner' }]), me(['project_creator']))).toBe('no');
+  expect(ownerState(withProject(undefined), me(['project_creator']))).toBe('unknown');
+  expect(ownerState(withProject([{ username: 'alice', role: 'owner' }]), null)).toBe('unknown');
+  expect(ownerState(imp(), me(['project_creator'])), 'no project yet').toBe('n/a');
+});
+
+test('FIX-W5-4 不是專案 owner 的發起人：第 4、5、7 步沒有寫入操作；第 2 步評估與第 6 步的權限不變', () => {
+  const notOwner: Ctx = { canEdit: true, fleetAdmin: true, owner: false };
+  expect(view(s(4, 'repository', 'todo'), notOwner).actions).toEqual([]);
+  expect(view(s(4, 'repository', 'blocked', { code: 'target_not_checked' }), notOwner).actions).toEqual([]);
+  expect(view(s(5, 'grants', 'todo', { additive_only: true }), notOwner).actions).toEqual([]);
+  expect(view(s(5, 'grants', 'done', { additive_only: true }), notOwner).actions).toEqual([]);
+  expect(view(s(7, 'spec', 'todo', { mode: null, spec_state: null }), notOwner).actions).toEqual([]);
+  expect(view(s(2, 'assess', 'todo'), notOwner).actions).toEqual(['assess']);
+  expect(view(s(6, 'agents', 'todo', { assigned_agents: [] }), notOwner).actions).toEqual(['assign_agents', 'keep_agents']);
+  expect(view(s(4, 'repository', 'todo'), { canEdit: true, fleetAdmin: false }).actions, 'unknown ownership hides writes').toEqual([]);
+});
+
+test('FIX-W5-4 被降成 viewer 的發起人重開頁面：看到說明，沒有綁定、授權、規格的按鈕', () => {
+  const html = renderToStaticMarkup(createElement(ImportView, { imp: withProject([{ username: 'alice', role: 'viewer' }, { username: 'bob', role: 'owner' }]),
+    me: me(['project_creator']), reload: noop, go: noop }));
+  expect(html).toContain('data-testid="import-not-owner"');
+  const owner = renderToStaticMarkup(createElement(ImportView, { imp: withProject([{ username: 'alice', role: 'owner' }]), me: me(['project_creator']), reload: noop, go: noop }));
+  expect(owner).not.toContain('data-testid="import-not-owner"');
+});
+
+// ---------------------------------------------------------------- empty steps 5 and 6 (問題 2)
+test('FIX-W5-2 第 5 步待辦：除了加人，也可以「不新增，完成這一步」；完成後不再提供', () => {
+  expect(view(s(5, 'grants', 'todo', { additive_only: true })).actions).toContain('keep_grants');
+  expect(view(s(5, 'grants', 'done', { additive_only: true })).actions).not.toContain('keep_grants');
+  expect(view(s(5, 'grants', 'blocked', { code: 'needs_board' })).actions).toEqual([]);
+});
+
+test('FIX-W5-2 第 6 步待辦：fleet 管理員沒有可加的 agent 時也能「不新增，完成這一步」，仍顯示缺少的能力', () => {
+  expect(view(s(6, 'agents', 'todo', { assigned_agents: [] }), admin).actions).toContain('keep_agents');
+  expect(view(s(6, 'agents', 'done', { assigned_agents: [] }), admin).actions).not.toContain('keep_agents');
+  expect(view(s(6, 'agents', 'todo', { assigned_agents: [] }), editor).actions).toEqual([]);
+  const st = fresh();
+  st[2] = s(3, 'board', 'done', { project_id: P, board_id: '9' });
+  st[4] = s(5, 'grants', 'todo', { additive_only: true, grants: [{ username: 'alice', role: 'owner' }] });
+  st[5] = s(6, 'agents', 'todo', { additive_only: true, assigned_agents: [], available_agents: [], missing_capabilities: ['dev'], hint: '缺 dev' });
+  const five = renderToStaticMarkup(createElement(ImportView, { imp: imp({ steps: st, project_id: P, next_step: 5 }), me: me(['project_creator', 'fleet_admin']), reload: noop, go: noop }));
+  expect(five).toContain('data-testid="import-grants-keep"');
+  const six = renderToStaticMarkup(createElement(ImportView, { imp: imp({ steps: st, project_id: P, next_step: 6 }), me: me(['project_creator', 'fleet_admin']), reload: noop, go: noop }));
+  expect(six).toContain('data-testid="import-agents-keep"');
+  expect(six).toContain('data-missing="dev"');
+});
+
+// ---------------------------------------------------------------- confirmations (問題 5)
+test('FIX-W5-5 看板確認：新建與既有兩條路都講明預設授權會讓其他帳號取得權限', () => {
+  for (const t of [boardConfirmText('create', '舊系統', ''), boardConfirmText('existing', '', '42')]) {
+    expect(t).toContain('預設授權');
+    expect(t).toContain('owner');
+  }
+  expect(boardConfirmText('create', '舊系統', '')).toContain('舊系統');
+  expect(boardConfirmText('existing', '', '42')).toContain('42');
+});
+
+test('FIX-W5-5 綁 repo 確認：寫明目前的綁定與會被換成什麼', () => {
+  const tg = (path: string) => ({ id: A1, connection_name: 'sandbox', project_path: path, gitlab_project_id: 1, check_ok: true, web_url: null });
+  const none = repositoryConfirmText({ project_id: P, repo_binding: null, locked: false, can_change: true, target: null }, 'g/new');
+  expect(none).toContain('目前沒有綁定');
+  expect(none).toContain('g/new');
+  const other = repositoryConfirmText({ project_id: P, repo_binding: 'gitlab', locked: false, can_change: true, target: tg('g/old') }, 'g/new');
+  expect(other).toContain('g/old');
+  expect(other).toContain('換成');
+  expect(other).toContain('g/new');
+  const local = repositoryConfirmText({ project_id: P, repo_binding: 'local', locked: false, can_change: true, target: null }, 'g/new');
+  expect(local).toContain('本機');
+  expect(local).toContain('換成');
+  const unknown = repositoryConfirmText(null, 'g/new');
+  expect(unknown).toContain('無法讀取');
+  expect(unknown).toContain('g/new');
+});
+
+// ---------------------------------------------------------------- the AI note (問題 6)
+test('FIX-W5-6 補充說明送出前就清空欄位；被判敏感時錯誤訊息明講、不回顯內容', async () => {
+  const order: string[] = [];
+  let got: string | null | undefined;
+  const p = sendSpecAi('  我的 token 是 glpat-xxxx  ', () => order.push('clear'), async (n: string | null) => {
+    order.push('send'); got = n; throw err(422, 'secret_detected', 'cannot send sensitive material');
+  });
+  await expect(p).rejects.toBeInstanceOf(ApiError);
+  expect(order).toEqual(['clear', 'send']);
+  expect(got).toBe('我的 token 是 glpat-xxxx');
+  const text = errorText(err(422, 'secret_detected', 'cannot send sensitive material'));
+  expect(text).toContain('敏感');
+  expect(text).toContain('已清空');
+  expect(text).not.toContain('glpat');
+  let empty: string | null | undefined = 'x';
+  await sendSpecAi('   ', noop, async (n: string | null) => { empty = n; });
+  expect(empty).toBeNull();
+});
+
+// ---------------------------------------------------------------- assessment result (問題 7)
+test('FIX-W5-7 評估回 200 但沒有完成：不說「評估完成」，說明沒有完成的原因', () => {
+  const done = assessOutcome(imp({ assessment: { complete: true, checked_at: null, error: null, first_task_suggestion: null, items: [] } }));
+  expect(done).toEqual({ ok: true, text: '評估完成。' });
+  const half = assessOutcome(imp({ assessment: { complete: false, checked_at: null, error: '連線設定無效', first_task_suggestion: null, items: [] } }));
+  expect(half.ok).toBe(false);
+  expect(half.text).toContain('沒有完成');
+  expect(half.text).toContain('連線設定無效');
+  expect(half.text).not.toContain('評估完成');
+  expect(assessOutcome(imp({ assessment: null })).ok).toBe(false);
+});
+
+test('FIX-W5-7 測試工具：偵測到、確定沒有、無法判斷三種說法不同', () => {
+  const item = (status: string, value: unknown) => ({ name: 'has_test_command', status, detail: '', value, consequence: null });
+  expect(toolText(item('pass', 'pytest'))).toEqual({ tool: 'pytest', state: 'found', text: 'pytest' });
+  expect(toolText(item('fail', null)).state).toBe('none');
+  expect(toolText(item('fail', null)).text).toContain('沒有偵測到');
+  const u = toolText(item('unknown', null));
+  expect(u.state).toBe('unknown');
+  expect(u.text).toContain('無法判斷');
+  expect(u.text).not.toContain('沒有偵測到');
+  expect(toolText(undefined).state).toBe('unknown');
+});
+
+test('FIX-W5-7 會重新讀取的錯誤（403／404／409）顯示在頁面層級，步驟切換也不會消失；其他錯誤留在面板', () => {
+  expect(errorPlace(err(409, 'assessment_superseded'))).toBe('page');
+  expect(errorPlace(err(409, 'target_changed'))).toBe('page');
+  expect(errorPlace(err(403, 'forbidden'))).toBe('page');
+  expect(errorPlace(err(400, 'validation_failed'))).toBe('panel');
+  expect(errorPlace(err(422, 'secret_detected'))).toBe('panel');
+  expect(errorPlace(err(0, 'offline'))).toBe('panel');
+});
+
+test('FIX-W5-7 評估沒有完成、工具無法判斷時，畫面不說「三個來源都沒有指令」', () => {
+  const a = { complete: false, checked_at: null, error: '連線設定無效', first_task_suggestion: null,
+    items: [{ name: 'has_test_command', status: 'unknown', detail: '無法讀取', value: null, consequence: null }] };
+  const html = renderToStaticMarkup(createElement(ImportView, { imp: imp({ assessment: a }), me: me(['project_creator']), reload: noop, go: noop }));
+  expect(html).toMatch(/data-testid="import-test-tool"[^>]*data-state="unknown"/);
+  expect(html).toContain('無法判斷');
+  expect(html).not.toContain('沒有偵測到');
+});
+
+// ---------------------------------------------------------------- account suggestions (問題 8)
+test('FIX-W5-8 帳號候選依輸入搜尋並可接續下一頁；載入、無結果、失敗分開顯示', () => {
+  expect(usersQuery('', 1)).toBe('/users?q=&page=1');
+  expect(usersQuery('王 小明', 2)).toBe(`/users?q=${encodeURIComponent('王 小明')}&page=2`);
+  expect(peopleState({})).toBe('loading');
+  expect(peopleState({ error: err(500, 'internal') })).toBe('error');
+  expect(peopleState({ data: { items: [], next_page: null } })).toBe('empty');
+  expect(peopleState({ data: { items: [{ username: 'bob', disabled: true }], next_page: null } }), 'only disabled people: nothing to suggest').toBe('empty');
+  expect(peopleState({ data: { items: [{ username: 'bob', disabled: false }], next_page: 2 } })).toBe('ok');
 });
