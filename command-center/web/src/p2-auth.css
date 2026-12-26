@@ -1,7 +1,11 @@
 /* W4 (ADR-0023, ADR-0026 §2.2): forced password change, "no project yet" hint, /settings/auth. Colours: styles.css variables only. */
-.p2-auth-gate { display: grid; place-items: start center; padding: 32px 0; }
-.p2-auth-gate form { width: min(420px, 100%); padding: 24px; display: flex; flex-direction: column; gap: 14px; box-sizing: border-box; }
+/* The gate is a page of its own (no shell around it while a password change is due): centred like the login page. */
+.p2-auth-gate { display: grid; place-items: start center; padding: 10vh 16px 32px; }
+.p2-auth-gate .card { width: min(420px, 100%); padding: 24px; display: flex; flex-direction: column; gap: 14px; box-sizing: border-box; }
+.p2-auth-gate h1.p2-auth-brand { margin: 0; font-size: 20px; }
 .p2-auth-gate h2 { margin: 0; font-size: 18px; }
+.p2-auth-gate .controls { flex-wrap: wrap; }
+.p2-auth-logout-error { flex-basis: 100%; margin: 0; }
 .p2-auth-gate p { margin: 0; }
 .p2-auth-gate label { display: flex; flex-direction: column; gap: 4px; }
 .p2-auth-gate .controls, .p2-auth-gate .banner { margin: 0; }
