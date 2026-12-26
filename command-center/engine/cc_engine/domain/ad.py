@@ -27,6 +27,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -131,9 +132,25 @@ def _one_filter(value: str) -> bool:
     return depth == 0 and value.startswith("(")
 
 
+_SETTING_KEYS = (
+    "CC_AD_HOST", "CC_AD_BASE_DN", "CC_AD_BIND_DN", "CC_AD_USER_FILTER", "CC_AD_PORT", "CC_AD_RECHECK_S",
+    "CC_AD_ATTR_LOGIN", "CC_AD_ATTR_GIVEN_NAME", "CC_AD_ATTR_SURNAME", "CC_AD_ATTR_MAIL", "CC_AD_TIMEOUT_S",
+    "CC_AD_AUTO_CREATE", "CC_AD_CA_FILE", "CC_SECRETS_DIR",
+)
+_settings_lock = threading.Lock()
+
+
 def settings_from_env(env: Mapping[str, str] = os.environ) -> AdSettings | None:
     """AD settings from CC_AD_*; None when AD is not configured. A configuration that is incomplete or malformed is also None
     (local accounts keep working) and is logged by variable name only."""
+    snapshot = tuple((key, env[key]) for key in _SETTING_KEYS if key in env)
+    with _settings_lock:  # concurrent cache misses must also log only once
+        return _parse_settings(snapshot)
+
+
+@lru_cache(maxsize=1)
+def _parse_settings(snapshot: tuple[tuple[str, str], ...]) -> AdSettings | None:
+    env = dict(snapshot)
     host = env.get("CC_AD_HOST", "").strip()
     if not host:
         return None

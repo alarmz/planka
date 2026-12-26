@@ -30,20 +30,44 @@ need_env() { [ -f "$LDAP_ENV" ] || { echo "missing $LDAP_ENV; run scripts/ldap-u
 account() { [[ "${1:-}" =~ ^[a-z][a-z0-9]{0,31}$ ]] || { echo "account names are lower-case letters and digits" >&2; exit 64; }; }
 ctl() { need_env; ldc exec -T ldap /opt/cc-ldap/ctl.sh "$@"; }
 
+rollback_up() {
+  local status=$? failed=0
+  trap - EXIT
+  if [ "$restore_stack" = 0 ]; then
+    echo "LDAP preparation failed. Check prerequisites and retry scripts/ldap-up.sh up." >&2
+    exit "$status"
+  fi
+  rm -f "$STATE_DIR/ldap.on" || failed=1
+  ldc rm -sf ldap >/dev/null 2>&1 || failed=1
+  CC_LDAP_OVERLAY=0 dc up -d --wait --wait-timeout 180 engine >/dev/null 2>&1 || failed=1
+  if (( failed )); then
+    echo "LDAP setup and cleanup failed. Check Docker and run scripts/ldap-up.sh down before retrying." >&2
+  else
+    echo "LDAP setup failed. AD is off. Check Docker and retry scripts/ldap-up.sh up." >&2
+  fi
+  exit "$status"
+}
+
 case "$action" in
   up)
+    restore_stack=0
+    if [ -f "$STATE_DIR/ldap.on" ]; then restore_stack=1; fi
+    trap rollback_up EXIT
     command -v openssl >/dev/null || { echo "openssl is required" >&2; exit 2; }
     mkdir -p "$STATE_DIR"; chmod 700 "$STATE_DIR"
     host="ldap.$CC_STACK_NAME.test"
     if [ ! -f "$LDAP_ENV" ]; then
       ( umask 077
+        admin_pw="$(openssl rand -hex 18)"
+        bind_pw="$(openssl rand -hex 18)"
+        user_pw="$(openssl rand -hex 12)"
         { echo "CC_LDAP_HOST=$host"; echo "CC_LDAP_PORT=${CC_LDAP_PORT:-47636}"; echo "CC_LDAP_TLS_DIR=$TLS_DIR"
           echo "CC_LDAP_BASE_DN=ou=people,dc=cctest,dc=invalid"
           echo "CC_LDAP_BIND_DN=cn=svc-cc,ou=service,dc=cctest,dc=invalid"
           echo "CC_LDAP_USER_FILTER=(&(objectClass=person)(objectClass=user))"
-          echo "CC_LDAP_ADMIN_PASSWORD=$(openssl rand -hex 18)"
-          echo "CC_LDAP_BIND_PASSWORD=$(openssl rand -hex 18)"
-          echo "CC_LDAP_USER_PASSWORD=$(openssl rand -hex 12)Aa1!"; } > "$LDAP_ENV" )
+          echo "CC_LDAP_ADMIN_PASSWORD=$admin_pw"
+          echo "CC_LDAP_BIND_PASSWORD=$bind_pw"
+          echo "CC_LDAP_USER_PASSWORD=${user_pw}Aa1!"; } > "$LDAP_ENV" )
     fi
     port="$(sed -n 's/^CC_LDAP_PORT=//p' "$LDAP_ENV")"
     case "$port" in 47[0-9][0-9][0-9]) ;; *) echo "LDAP port outside reserved test range 47000-47999" >&2; exit 3 ;; esac
@@ -58,10 +82,12 @@ case "$action" in
       }
       sed -n 's/^CC_LDAP_BIND_PASSWORD=//p' "$LDAP_ENV" | put bind_password
       put ca.crt < "$TLS_DIR/ca.crt" )
-    ldc build ldap
-    ldc up -d --wait --wait-timeout 120 ldap
-    ldc up -d --wait --wait-timeout 180 engine
+    restore_stack=1
+    ldc build ldap >/dev/null 2>&1
+    ldc up -d --wait --wait-timeout 120 ldap >/dev/null 2>&1
+    ldc up -d --wait --wait-timeout 180 engine >/dev/null 2>&1
     : > "$STATE_DIR/ldap.on"
+    trap - EXIT
     echo "test directory ready on ldaps://127.0.0.1:$port (name $host; stack $CC_STACK_NAME); engine restarted with AD login"
     ;;
   down)
