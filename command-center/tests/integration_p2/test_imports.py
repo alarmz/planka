@@ -128,9 +128,17 @@ def test_only_project_creator_or_repo_admin_may_start(st: Stack):  # I7-R1, I7-0
     for who in ("viewer", "operator"):   # a project viewer / an ordinary operator: no global role
         r = start(st.engine_as(who), target)
         assert r.status == 403, (who, r.body)
-        assert st.engine_as(who).get("/api/v1/imports").body["items"] == []
         assert st.engine_as(who).get("/api/v1/imports/targets").status == 403
-    assert start(st.engine_as("owner"), target).status == 201
+    mine = start(st.engine_as("owner"), target)
+    assert mine.status == 201
+    for who in ("viewer", "operator"):
+        # on a shared stack they may be members of projects that earlier imports made (those they may read); what they
+        # never get is an import they have no part in - such as the one the owner just started
+        client = st.engine_as(who)
+        seen, fleet = client.get("/api/v1/imports").body["items"], "fleet_admin" in client.get("/api/v1/me").body["roles"]
+        assert mine.body["id"] not in [i["id"] for i in seen] or fleet, who
+        allowed = set(projects_of(client))
+        assert all(i["project_id"] in allowed or (fleet and i.get("view") == "fleet_admin") for i in seen), who
     set_roles(st, "outsider", "repo_admin")
     assert start(st.engine_as("outsider"), target).status == 201
     assert start(Client(st.engine_url), target).status == 401
