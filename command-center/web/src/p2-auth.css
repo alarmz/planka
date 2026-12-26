@@ -1,0 +1,31 @@
+/* W4 (ADR-0023, ADR-0026 §2.2): forced password change, "no project yet" hint, /settings/auth. Colours: styles.css variables only. */
+.p2-auth-gate { display: grid; place-items: start center; padding: 32px 0; }
+.p2-auth-gate form { width: min(420px, 100%); padding: 24px; display: flex; flex-direction: column; gap: 14px; box-sizing: border-box; }
+.p2-auth-gate h2 { margin: 0; font-size: 18px; }
+.p2-auth-gate p { margin: 0; }
+.p2-auth-gate label { display: flex; flex-direction: column; gap: 4px; }
+.p2-auth-gate .controls, .p2-auth-gate .banner { margin: 0; }
+
+.p2-auth-hint { padding: 16px 20px; margin: 0 0 16px; }
+.p2-auth-hint p { margin: 0; }
+.p2-auth-hint p + p { margin-top: 4px; }
+
+.p2-auth { max-width: 880px; }
+.p2-auth .card { padding: 16px 20px; margin: 0 0 16px; }
+.p2-auth h3 { margin: 0 0 8px; font-size: 16px; }
+.p2-auth p { margin: 0 0 8px; }
+.p2-auth p:last-child { margin-bottom: 0; }
+.p2-auth code { overflow-wrap: anywhere; }
+.p2-auth-rows { display: grid; grid-template-columns: minmax(120px, 200px) minmax(0, 1fr); gap: 8px 16px; margin: 12px 0; }
+.p2-auth-rows dt { color: var(--muted); }
+.p2-auth-rows dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.p2-auth-remedy { margin-top: 6px; color: var(--ink); }
+.p2-auth .pill.warn { color: var(--warn); }
+.p2-auth-test input { min-width: 0; width: min(280px, 100%); }
+.p2-auth-steps { list-style: none; margin: 12px 0 0; padding: 0; border-top: 1px solid var(--line); }
+.p2-auth-steps li { display: grid; grid-template-columns: minmax(140px, 220px) 80px minmax(0, 1fr); gap: 4px 16px; padding: 8px 0;
+  border-bottom: 1px solid var(--line); align-items: baseline; }
+.p2-auth-steps li > span { min-width: 0; overflow-wrap: anywhere; }
+.p2-auth-summary { margin-top: 12px; }
+.p2-auth-summary[data-ok=true] { color: var(--ok); }
+.p2-auth-summary[data-ok=false] { color: var(--bad); }
