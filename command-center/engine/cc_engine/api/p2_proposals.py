@@ -41,7 +41,10 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
                 base._grant(conn, u, project_id, "operator")
                 b = base._shape(body, {"note": str}, {"spec_id": str})
             else:
-                b = base._shape(body, {"idea": str}, {"owner_id": str, "repo_target_id": str, "attachment_ids": list, "send_attachments": bool})
+                b = base._shape(body, {"idea": str}, {"owner_id": str, "owner_username": str, "repo_target_id": str,
+                                                      "attachment_ids": list, "send_attachments": bool})
+                if "owner_id" in b and "owner_username" in b:
+                    raise base._bad("give owner_id or owner_username, not both", field="owner_username")
             for field in ("owner_id", "repo_target_id", "spec_id"):
                 if field in b:
                     b[field] = base._valid_uuid(b[field], field)

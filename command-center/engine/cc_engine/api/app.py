@@ -371,7 +371,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                    from engine.projects p join engine.project_grants g on g.project_id = p.id and g.user_id = %s
                                    order by p.created_at desc, p.id limit 201 offset %s""", [u["id"], offset]).fetchall()
             more, rows = len(rows) > 200, rows[:200]
-            snap = conn.execute("select coalesce(max(aggregate_version), 0) v, count(*) n from engine.outbox").fetchone()
+            # Only the events of projects this person may see are counted: the count of the whole outbox told someone
+            # with no grant at all how busy everybody else's projects are (review P2-RE4 #10).
+            snap = conn.execute("""select count(*) n from engine.outbox o
+                                   where o.project_id in (select project_id from engine.project_grants where user_id = %s)""",
+                                [u["id"]]).fetchone()
         items = [{"id": str(r["id"]), "name": r["name"], "progress": None, "counts": r["counts"] or {},
                   "last_updated": service.iso(r["last_updated"] or r["created_at"])} for r in rows]
         return {"items": items, "next_cursor": f"p{offset + 200}" if more else None, "snapshot_version": int(snap["n"]) if snap else 0}

@@ -131,7 +131,14 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
     def read_members(request: Request, project_id: str, user_id: str | None, username: str | None) -> Row:
         with tx(cfg.db_dsn) as conn:
             pid = base._uuid(project_id, "project")
-            authorize(conn, request, pid)
+            if user_id is None and username is None:
+                # the plain list: anyone on the project may see who else is on it (ADR-0026 §2.2). Looking a person up by
+                # name or id reaches accounts outside the project and stays with the owner / user_admin.
+                u = base._user(conn, request)
+                if not users.has_role(conn, u, "user_admin"):
+                    base._grant(conn, u, pid, "viewer")
+            else:
+                authorize(conn, request, pid)
             if not conn.execute("select 1 from engine.projects where id=%s", [pid]).fetchone():
                 raise not_found("project")
             if username is not None and "\x00" in username:

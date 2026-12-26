@@ -787,6 +787,13 @@ paths:
               properties:
                 idea: {type: string, minLength: 1, maxLength: 20000}
                 owner_id: {$ref: '#/components/schemas/Uuid'}
+                owner_username:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  description: >-
+                    The owner by exact account name, for a proposer without the user directory. Not together with owner_id.
+                    An unknown or disabled name is 400 validation_failed with details.field = owner_username.
                 repo_target_id: {$ref: '#/components/schemas/Uuid'}
                 attachment_ids: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/Uuid'}}
                 send_attachments: {type: boolean, default: false}

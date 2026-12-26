@@ -87,7 +87,14 @@ def submit(conn: Conn, user: Row, body: Row, cid: str) -> Any:
     if not creator(conn, user):
         raise ApiError(403, "forbidden", "project_creator or project owner required")
     check_text(body["idea"])
-    owner = active_user(conn, body.get("owner_id", user["id"]))
+    if "owner_username" in body:
+        # ADR-0022 §5.3: the proposer names the owner. Someone without the user directory does so by the exact account
+        # name; a name that is unknown and one that is disabled get the same answer.
+        owner = conn.execute("select id,username from engine.users where username=%s and not disabled", [body["owner_username"]]).fetchone()
+        if not owner:
+            raise ApiError(400, "validation_failed", "no active account has this name", {"field": "owner_username"})
+    else:
+        owner = active_user(conn, body.get("owner_id", user["id"]))
     ids = body.get("attachment_ids", [])
     if ids and not body.get("send_attachments"):
         raise conflict("consent_required", "preview and confirm attachments before sending")
