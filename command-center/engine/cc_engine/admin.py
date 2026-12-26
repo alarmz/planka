@@ -125,13 +125,19 @@ def cmd_link_planka_user(a: argparse.Namespace) -> int:
 
 
 def cmd_bootstrap_planka(a: argparse.Namespace) -> int:
-    """Service user (boardUser) + its API key (into the env file) + the webhook pointing at the Engine."""
+    """Service user (projectOwner) + its API key (into the env file) + the webhook pointing at the Engine.
+
+    projectOwner, not boardUser: the Engine creates the private project an owner approved (ADR-0022 §2.2 A-3) or an import
+    asked for (ADR-0024 §2.1 step 3). In Planka that role creates and manages its own projects only; it is not an
+    administrator and does not see other people's private projects."""
     pk = planka_admin()
     users = pk.req("GET", "/api/users")["items"]
     svc = next((u for u in users if u["username"] == SERVICE_USERNAME), None)
     if svc is None:
         svc = pk.req("POST", "/api/users", {"email": f"{SERVICE_USERNAME}@cc-test.invalid", "password": secrets.token_urlsafe(24) + "Aa1!",
-                                            "name": "Command Center Engine", "username": SERVICE_USERNAME, "role": "boardUser"})["item"]
+                                            "name": "Command Center Engine", "username": SERVICE_USERNAME, "role": "projectOwner"})["item"]
+    elif svc.get("role") == "boardUser":   # a stack bootstrapped before phase 2
+        svc = pk.req("PATCH", f"/api/users/{svc['id']}", {"role": "projectOwner"})["item"]
     stored = os.environ.get("CC_PLANKA_SERVICE_API_KEY")
     if stored and not a.rotate:
         try:  # the env file outlives the volumes (PURGE=1): a key this Planka never issued must be replaced, not kept
