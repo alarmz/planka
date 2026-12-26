@@ -1,0 +1,19 @@
+.u7 { overflow-wrap: anywhere; }
+.u7 fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
+.u7 .card { padding: 16px; margin: 16px 0; }
+.u7 h3 { margin: 0 0 12px; }
+.u7 .controls { align-items: end; }
+.u7 label { display: grid; gap: 5px; min-width: 0; }
+.u7 input, .u7 select { max-width: 100%; min-width: 0; }
+.u7 select { font: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 7px; }
+.u7 .table { table-layout: fixed; }
+.u7 .table th, .u7 .table td { white-space: normal; padding: 10px 8px; }
+.u7 tbody th { color: var(--ink); font-size: inherit; }
+.u7 [data-testid=accounts] th:nth-child(3) { width: 8%; }
+.u7 summary { color: var(--accent); cursor: pointer; margin-top: 4px; }
+.u7 details label { display: block; margin: 10px 0; }
+.u7 button { max-width: 100%; white-space: normal; }
+.u7 td button { margin: 3px; }
+.u7 dialog { max-width: min(94vw, 480px); border-radius: 10px; border: 1px solid var(--line); padding: 24px; }
+.u7 dialog::backdrop { background: var(--ink); opacity: .45; }
+.u7 dialog code { user-select: all; display: block; padding: 12px; font-size: 16px; background: var(--bg); margin-bottom: 12px; }
