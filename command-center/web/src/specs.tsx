@@ -1,7 +1,9 @@
 // Specification Studio (SPEC §3.4, ADR-0012 §2, §3, §8): discussion with the discussion agent (fake profile: fixture
 // agent), images, immutable revisions, owner approval bound to the digest, atomic materialization into a task DAG.
+import { ArchiveButton } from './p2-notion';
+import { AiDraftButton, SpecAuthorLabel } from './p2-proposals';
 import { useRef, useState, type FormEvent } from 'react';
-import { api, ApiError, post, uploadFile, type AttachmentMeta, type Spec, type SpecMessage, type SpecRevision } from './api';
+import { api, ApiError, post, uploadFile, type AttachmentMeta, type Dashboard, type Spec, type SpecMessage, type SpecRevision } from './api';
 import { Banner, canWrite, Crumb, Denied, fmt, Link, usePoll } from './common';
 import { Markdown } from './markdown';
 
@@ -25,6 +27,8 @@ function explain(e: ApiError): string {
 
 export function SpecsPage({ projectId, go }: { projectId: string; go: (p: string) => void }) {
   const list = usePoll(() => api<{ items: Spec[] }>(`/projects/${projectId}/specs`), 0, [projectId]);
+  const roleQ = usePoll(() => api<Dashboard>(`/dashboard?project_id=${projectId}`), 0, [projectId]);
+  const role = roleQ.data?.projects.find((p) => p.id === projectId)?.role ?? null;
   const [title, setTitle] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const create = async (e: FormEvent) => {
@@ -40,6 +44,7 @@ export function SpecsPage({ projectId, go }: { projectId: string; go: (p: string
     <section>
       <Crumb projectId={projectId} go={go} trail={[{ label: '規格' }]} tab="specs" />
       <h2>規格</h2>
+      <AiDraftButton projectId={projectId} role={role} go={go} />
       {err && <Banner text={err} />}
       <form className="card controls pad" onSubmit={create}>
         <input data-testid="spec-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="新規格標題" required maxLength={200} />
@@ -141,6 +146,7 @@ export function SpecStudio({ specId, go }: { specId: string; go: (p: string) => 
     <section>
       <Crumb projectId={s.project_id} go={go} trail={[{ label: '規格', to: `/projects/${s.project_id}/specs` }, { label: s.title }]} />
       <h2>{s.title}</h2>
+      <AiDraftButton projectId={s.project_id} specId={s.id} role={s.role} go={go} />
       {err && <Banner text={err} />}
       <div className="studio">
         <div className="card pad">
@@ -186,7 +192,9 @@ export function SpecStudio({ specId, go }: { specId: string; go: (p: string) => 
             <tbody>
               {revisions.map((r) => (
                 <tr key={r.id} data-testid="revision-row" data-revision={r.revision} data-status={r.status} data-digest={r.content_digest}>
-                  <td>{r.revision}</td><td><span className={`pill rev-${r.status}`}>{REV_LABEL[r.status]}</span></td>
+                  <td>{r.revision}<SpecAuthorLabel authorKind={r.author_kind} authorAgentId={r.author_agent_id} />
+                    {r.status !== 'draft' && <ArchiveButton projectId={s.project_id} kind="spec" docId={r.id} role={s.role} />}</td>
+                  <td><span className={`pill rev-${r.status}`}>{REV_LABEL[r.status]}</span></td>
                   <td><code title={r.content_digest}>{r.content_digest.slice(0, 12)}</code></td><td>{fmt(r.created_at)}</td>
                 </tr>
               ))}
