@@ -169,6 +169,9 @@ test('U7-004 | 新專案預設授權、回填與移除規則', cases('U7-004'), 
     await expect(page.getByText('尚無預設授權規則。')).toBeVisible();
   }
   await checkMember(old.projectId);
+  // 「套用到現有專案」 gave this account a grant on every project of the shared stack, and removing the rule keeps them (by
+  // design): the account is closed so it is left on no project as a working member.
+  engineAdmin('disable-user', '--username', name);
 });
 
 // FIX-W7 major-1 (b) Given viewer 與 owner，When viewer 開成員頁，Then 看到原因說明，沒有清單與寫入控制（ADR-0026 U7-002）。
