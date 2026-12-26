@@ -20,7 +20,7 @@ load_env
 set -euo pipefail
 LDAP_ENV="$STATE_DIR/ldap.env"
 TLS_DIR="$STATE_DIR/ldap"
-SECRETS="$STATE_DIR/secrets"
+SECRETS="$CC_SECRETS_HOST_DIR"   # the directory the Engine mounts (scripts/lib.sh), also when it was overridden
 action="${1:-up}"; shift || true
 
 # the stack's compose with this overlay: scripts/lib.sh composes every overlay of the stack (sandbox GitLab, fake Notion),

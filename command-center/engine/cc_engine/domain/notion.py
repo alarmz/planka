@@ -228,6 +228,15 @@ def settings(conn: Conn, pid: str) -> Row | None:
     ).fetchone()
 
 
+def set_page(conn: Conn, fence: list[Any], page: str | None) -> None:
+    """Record which Notion page this archive is being written to. The time of the last complete archive belongs to the page:
+    when the page changes (the old one is gone, a new one is being filled) that time is cleared, so the status never shows
+    a half-written new page next to the old page's success."""
+    conn.execute("""update engine.notion_archives set notion_page_id=%s,
+                      archived_at=case when notion_page_id is distinct from %s::uuid then null else archived_at end
+                    where id=%s and generation=%s""", [page, page, *fence])
+
+
 def status(conn: Conn, pid: str, kind: str, doc: str) -> Row:
     row = conn.execute(
         """select state,attempts,last_error,notion_page_id,archived_at,doc_digest from engine.notion_archives
@@ -348,7 +357,7 @@ def work(cfg: Settings) -> None:
 
     def checkpoint(page: str | None) -> None:
         with tx(cfg.db_dsn) as conn:
-            conn.execute("update engine.notion_archives set notion_page_id=%s where id=%s and generation=%s", [page, *fence])
+            set_page(conn, fence, page)
 
     def guarded_send(*args: Any, **kwargs: Any) -> httpx.Response:
         with tx(cfg.db_dsn) as conn:

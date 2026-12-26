@@ -47,8 +47,8 @@ gitlab_overlay() {
 # ADR-0019 §2.2: the Engine reads GitLab secrets only from files. The sandbox's are written from gitlab.env into
 # secrets/gitlab/sandbox/ (dir 0750, files 0640; the Engine container joins the host user's group to read them).
 sync_gitlab_secrets() {
-  local d="$STATE_DIR/secrets/gitlab/sandbox"
-  mkdir -p "$d"; chmod 750 "$STATE_DIR/secrets" "$STATE_DIR/secrets/gitlab" "$d"
+  local d="$CC_SECRETS_HOST_DIR/gitlab/sandbox"   # the directory the Engine mounts, also when it was overridden
+  mkdir -p "$d"; chmod 750 "$CC_SECRETS_HOST_DIR" "$CC_SECRETS_HOST_DIR/gitlab" "$d"
   (
     set -e
     set -a; . "$STATE_DIR/gitlab.env"; set +a
@@ -73,6 +73,9 @@ ldap_overlay() { s1_test_stack && [ -f "$STATE_DIR/ldap.env" ] && { [ -f "$STATE
 notion_fake_overlay() { s1_test_stack && [ -f "$STATE_DIR/notion-fake.env" ]; }   # ADR-0025 §3: scripts/notion-fake.sh
 dc() {
   local args=(-f "$COMPOSE_FILE" --env-file "$ENV_FILE")
+  # The Engine's secrets mount must exist before compose runs: docker would create a missing source as root, and neither
+  # the Engine nor these scripts could write to it afterwards.
+  if [ -n "${CC_SECRETS_HOST_DIR:-}" ] && [ ! -d "$CC_SECRETS_HOST_DIR" ]; then mkdir -p "$CC_SECRETS_HOST_DIR"; chmod 750 "$CC_SECRETS_HOST_DIR"; fi
   if gitlab_overlay; then
     sync_gitlab_secrets
     args+=(-f "$CC_ROOT/deploy/s4/engine-gitlab.yml" --env-file "$STATE_DIR/gitlab.env")
