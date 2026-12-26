@@ -68,7 +68,7 @@ def test_a_project_member_reads_the_member_list_and_nothing_more(st: Stack, newc
     operator = st.env["CC_OPERATOR_USERNAME"]
     assert c.get(f"{url}?username={operator}").status == 403                 # looking a person up stays with owner / user_admin
     assert c.get(f"{url}/{uid}").status == 403
-    assert c.put(f"{url}/{uid}", {"expected_version": 1, "role": "owner"}).status == 403
+    assert c.req("PUT", f"{url}/{uid}", {"expected_version": 1, "role": "owner"}).status == 403
     assert c.req("DELETE", f"{url}/{uid}", {"expected_version": 1}).status == 403
 
 
