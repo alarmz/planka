@@ -112,7 +112,18 @@ def instructions(conn: Conn, agent: dict[str, Any], attempt_id: Any, body: dict[
         raise conflict("version_conflict", "attempt is not live", attempt_state=att["state"])
     if att["stage_kind"] == "plan":
         _extend(conn, f["lease"]["id"])
-        return planning.instructions(conn, planning.get(conn, att["proposal_id"]))
+        proposal = planning.get(conn, att["proposal_id"], True)
+        if proposal["status"] == "rejected":
+            reason = "cancel"
+        else:
+            try:
+                return planning.instructions(conn, proposal)
+            except ApiError as exc:
+                reason = exc.code
+                planning.record_failure(conn, proposal, att, reason, terminal=True)
+        # Return a fenced terminal response so the transaction commits the failure.
+        planning.finish_attempt(conn, att, {"exit_code": 1}, reason, str(attempt_id))
+        return {"stage_kind": "plan", "failure_class": reason}
     t = must(conn.execute("select * from engine.tasks where id = %s", [att["task_id"]]).fetchone())
     project = must(conn.execute("select name from engine.projects where id = %s", [t["project_id"]]).fetchone())
     spec = None
@@ -364,6 +375,7 @@ def recovery_report(conn: Conn, agent: dict[str, Any], attempt_id: Any, key: str
     actor = f"runner:{agent['id']}"
     if att["stage_kind"] == "plan":
         conn.execute("update engine.attempts set recovery_reported_at=engine.now() where id=%s", [attempt_id])
+        fleet.resolve_key(conn, f"planning-recovery:{attempt_id}", actor, "recovery reported")
         result = planning.complete(conn, att, {"exit_code": 1, "tree_clear": clear}, cid)
         result["tree_clear"] = clear
         service.remember(conn, scope, key, digest, 200, result)
@@ -404,6 +416,9 @@ def expire_leases(conn: Conn, cid: str | None = None) -> int:
         conn.execute("update engine.leases set released_at = clock_timestamp() where id = %s", [r["lease_id"]])
         conn.execute("update engine.attempts set state = 'recovery_pending', failure_class = 'lease_lost' where id = %s", [r["attempt_id"]])
         if r["task_id"] is None:
+            fleet.raise_attention(conn, f"planning-recovery:{r['attempt_id']}", "warning",
+                                  "Planning lease expired, waiting for recovery report",
+                                  agent_id=r["agent_id"], attempt_id=r["attempt_id"])
             service.audit(conn, "engine:lease-sweeper", "planning.lease_lost", f"attempt:{r['attempt_id']}", "recovery_pending", cid)
             continue
         t = service.lock_task(conn, r["task_id"])

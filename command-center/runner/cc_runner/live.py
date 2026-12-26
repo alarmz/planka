@@ -156,6 +156,8 @@ def prompt(instr: dict[str, Any], envelope: dict[str, Any]) -> str:
                "\n  (for example BusyBox instead of GNU tools). Fix the cause of the CI failure shown above; keep to portable commands."]
               if ci.get("log") else []),
             _QUESTION_RULES,
+            '- If you discover an idea worth a separate project, you may send a standalone message {"kind":"proposal","idea":"..."}. '
+            'It is only a suggestion. Planning requires human acceptance.',
             "- Finish with a short summary of what you changed and how you checked it.",
         ]
     elif stage == "review":

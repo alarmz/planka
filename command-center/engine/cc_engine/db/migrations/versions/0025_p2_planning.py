@@ -7,6 +7,13 @@ down_revision = "0024"
 
 def upgrade() -> None:
     op.execute("""
+    create table engine.board_creation (
+      creation_key text primary key,
+      marker uuid not null default gen_random_uuid(),
+      planka_project_id text,
+      board_id text
+);
+    revoke all on engine.board_creation from cc_engine_ro;
     alter table engine.projects add column creation_key text unique;
     alter table engine.spec_revisions
       add column author_kind text not null default 'user' check (author_kind in ('user','agent')),
@@ -14,7 +21,7 @@ def upgrade() -> None:
       add constraint revision_author check ((author_kind='agent') = (author_agent_id is not null));
     create table engine.project_proposals (
       id uuid primary key default gen_random_uuid(),
-      status text not null default 'planning' check (status in ('pending','planning','awaiting_owner','needs_input','created','drafted','failed')),
+      status text not null default 'planning' check (status in ('pending','planning','awaiting_owner','needs_input','created','drafted','failed','rejected')),
       proposer_id uuid references engine.users(id),
       owner_id uuid not null references engine.users(id),
       origin_agent_id uuid references engine.agents(id),
@@ -49,10 +56,15 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("""
+    delete from engine.attentions where attempt_id in (select id from engine.attempts where stage_kind='plan');
+    delete from engine.attempt_events where attempt_id in (select id from engine.attempts where stage_kind='plan');
+    delete from engine.leases where attempt_id in (select id from engine.attempts where stage_kind='plan');
+    delete from engine.attempts where stage_kind='plan';
     alter table engine.attempts drop constraint attempts_stage_kind_check, drop column proposal_id,
       alter column task_id set not null,
       add constraint attempts_stage_kind_check check (stage_kind in ('dev','review','validation','spec_discussion'));
     drop table engine.project_proposals;
+    drop table engine.board_creation;
     alter table engine.spec_revisions drop column author_agent_id, drop column author_kind;
     alter table engine.projects drop column creation_key;
     """)

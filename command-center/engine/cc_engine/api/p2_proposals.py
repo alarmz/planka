@@ -68,7 +68,7 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
         return enqueue(request, body, base._uuid(project_id, "project"))
 
     @app.post(f"{api}/proposals/{{proposal_id}}/{{action}}")
-    def decide(proposal_id: str, action: Literal["create", "return", "accept", "answer"], request: Request, body: Any = Body(...)) -> Row:
+    def decide(proposal_id: str, action: Literal["create", "return", "accept", "answer", "reject"], request: Request, body: Any = Body(...)) -> Row:
         with tx(cfg.db_dsn) as conn:
             u = session(conn, request)
             required: dict[str, type | tuple[type, ...]] = {"expected_version": int}

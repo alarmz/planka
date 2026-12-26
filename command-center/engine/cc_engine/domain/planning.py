@@ -16,7 +16,7 @@ Row = dict[str, Any]
 
 def unsafe(value: Any) -> bool:
     text = json.dumps(value, ensure_ascii=False)
-    return "\\u0000" in text or attachments.secret_scan(text.encode()) or ci_log.redact(text) != text
+    return "\\u0000" in text or attachments.secret_scan(text.encode()) or any(pattern.search(text) for pattern in ci_log._SECRETS)
 
 
 def problem(doc: Any) -> str | None:
@@ -127,7 +127,7 @@ def initiative(conn: Conn, att: Row, data: Row, cid: str) -> None:
     aid = att["agent_id"]
     conn.execute("select id from engine.agents where id=%s for update", [aid])
     if conn.execute("""select 1 from engine.project_proposals where origin_agent_id=%s
-                       and status not in ('created','failed') offset 1 limit 1""", [aid]).fetchone():
+                       and status not in ('created','failed','rejected') offset 1 limit 1""", [aid]).fetchone():
         raise conflict("proposal_limit", "two proposals already pending")
     owner = conn.execute("""select g.user_id from engine.tasks t join engine.project_grants g on g.project_id=t.project_id
                             join engine.users u on u.id=g.user_id where t.id=%s and g.role='owner' and not u.disabled
@@ -170,7 +170,14 @@ def save(conn: Conn, p: Row, user: Row, project: Any, doc: Row, agent: Any, cid:
 
 
 def decide(conn: Conn, cfg: Settings, user: Row, pid: Any, action: str, body: Row, cid: str) -> Row:
-    p = get(conn, pid, True)
+    # Serialize human decisions without holding the proposal row during Planka I/O.
+    conn.execute("select pg_advisory_xact_lock(hashtextextended(%s,0))", [f"decision:{pid}"])
+    if not visible(conn, user, pid):
+        raise not_found("proposal")
+    if action == "reject":
+        # Same lock order as finish/recovery (attempt before proposal).
+        conn.execute("select id from engine.attempts where proposal_id=%s and state in ('leased','running') for update", [pid])
+    p = get(conn, pid, action != "create")
     uid = user["id"]
     actor = f"user:{user['username']}"
     owner = uid == p["owner_id"]
@@ -179,14 +186,20 @@ def decide(conn: Conn, cfg: Settings, user: Row, pid: Any, action: str, body: Ro
         owner = role == "owner"
     can_answer = action == "answer" and uid == p["proposer_id"] and not (p["question"] or {}).get("requires_owner")
     can_accept = action == "accept" and users.has_role(conn, user, "project_creator")
-    if not (owner or can_answer or can_accept):
+    can_reject = action == "reject" and (uid == p["proposer_id"] or users.has_role(conn, user, "project_creator"))
+    if not (owner or can_answer or can_accept or can_reject):
         raise ApiError(403, "forbidden", "designated owner required")
     if action == "create" and p["status"] == "created":
         return view(p)
     expected = {"create": "awaiting_owner", "return": "awaiting_owner", "accept": "pending", "answer": "needs_input"}
-    if p["version"] != body["expected_version"] or p["status"] != expected[action]:
+    allowed = ("pending", "planning", "awaiting_owner", "needs_input", "failed") if action == "reject" else (expected[action],)
+    if p["version"] != body["expected_version"] or p["status"] not in allowed:
         raise conflict("version_conflict", "proposal changed", current_version=p["version"])
-    if action == "accept":
+    if action == "reject":
+        conn.execute("update engine.project_proposals set status='rejected',version=version+1 where id=%s", [pid])
+        conn.execute("update engine.attempts set stop_reason='cancel' where proposal_id=%s and state in ('leased','running')", [pid])
+        fleet.resolve_key(conn, f"planning:{pid}", actor, "proposal rejected")
+    elif action == "accept":
         if not creator(conn, user):
             raise ApiError(403, "forbidden", "creator required")
         conn.execute("update engine.project_proposals set proposer_id=%s,status='planning',version=version+1 where id=%s", [uid, pid])
@@ -214,9 +227,21 @@ def decide(conn: Conn, cfg: Settings, user: Row, pid: Any, action: str, body: Ro
 
 
 def instructions(conn: Conn, p: Row) -> Row:
-    user = active_user(conn, p["proposer_id"])
+    try:
+        user = active_user(conn, p["proposer_id"])
+    except ApiError as exc:
+        raise ApiError(404, "proposer_unavailable", "inactive proposer") from exc
     if p["project_id"]:
-        access.require(conn, user, p["project_id"], "operator")
+        try:
+            access.require(conn, user, p["project_id"], "operator")
+        except ApiError as exc:
+            raise ApiError(exc.status, "project_access_denied", "project access lost") from exc
+    try:
+        files = details(conn, user, p["attachment_ids"])
+    except ApiError as exc:
+        if exc.status in (403, 404):
+            raise ApiError(exc.status, "attachment_unavailable", "attachment access lost") from exc
+        raise
     spec = None
     messages = []
     if p["spec_id"]:
@@ -225,7 +250,7 @@ def instructions(conn: Conn, p: Row) -> Row:
         messages = [m["body_markdown"] for m in conn.execute("""select body_markdown from engine.spec_messages
                     where spec_id=%s and author_kind='user' order by seq""", [p["spec_id"]])]
     result = {"stage_kind": "plan", "idea": p["idea"], "feedback": p["feedback"], "previous": p["document"], "reason": p["reason"],
-              "messages": messages, "spec": spec, "answers": p["answers"], "attachments": details(conn, user, p["attachment_ids"])}
+              "messages": messages, "spec": spec, "answers": p["answers"], "attachments": files}
     if unsafe(result):
         raise ApiError(422, "secret_detected", "sensitive instructions blocked")
     return result
@@ -244,6 +269,8 @@ def complete(conn: Conn, att: Row, body: Row, cid: str) -> Row:
         fleet.set_agent_state(conn, att["agent_id"], "quarantined", f"runner:{att['agent_id']}", reason, cid)
     if body.get("head_sha") or "bundle_b64" in body or body.get("candidate_sha"):
         reason = "permission_denied"
+    if p.get("status") == "rejected":
+        return finish_attempt(conn, att, body, reason or "cancel", cid)
     q = conn.execute("select data from engine.attempt_events where attempt_id=%s and kind='question'", [att["id"]]).fetchone()
     recipient = p["owner_id"] if q else None
     if q and p["project_id"] and q["data"].get("requires_owner"):
@@ -269,15 +296,22 @@ def complete(conn: Conn, att: Row, body: Row, cid: str) -> Row:
             conn.execute("""update engine.project_proposals set document=%s,author_agent_id=%s,status='awaiting_owner',
                             reason=null,version=version+1 where id=%s""", [Jsonb(doc), att["agent_id"], p["id"]])
         if reason:
-            failed = p["failures"] >= 2 or reason == "tree_not_clear"
-            conn.execute("""update engine.project_proposals set failures=failures+1,reason=%s,status=%s,version=version+1 where id=%s""",
-                         [reason, "failed" if failed else "planning", p["id"]])
-            if failed:
-                fleet.raise_attention(conn, f"planning:{p['id']}", "warning", f"Planning failed: {reason}",
-                                      project_id=p["project_id"], agent_id=att["agent_id"], attempt_id=att["id"])
+            record_failure(conn, p, att, reason, terminal=p["failures"] >= 2 or reason == "tree_not_clear")
+    return finish_attempt(conn, att, body, reason, cid)
+
+
+def record_failure(conn: Conn, p: Row, att: Row, reason: str, *, terminal: bool) -> None:
+    conn.execute("""update engine.project_proposals set failures=failures+1,reason=%s,status=%s,version=version+1 where id=%s""",
+                 [reason, "failed" if terminal else "planning", p["id"]])
+    if terminal:
+        fleet.raise_attention(conn, f"planning:{p['id']}", "warning", f"Planning failed: {reason}",
+                              project_id=p["project_id"], agent_id=att["agent_id"] if p["project_id"] else None, attempt_id=att["id"])
+
+
+def finish_attempt(conn: Conn, att: Row, body: Row, reason: str | None, cid: str) -> Row:
     state = "failed" if reason else "succeeded"
     conn.execute("""update engine.attempts set state=%s,exit_code=%s,failure_class=%s,tree_clear=%s,finished_at=engine.now() where id=%s""",
                  [state, body["exit_code"], reason, body.get("tree_clear"), att["id"]])
     conn.execute("update engine.leases set released_at=clock_timestamp() where attempt_id=%s and released_at is null", [att["id"]])
-    service.audit(conn, f"runner:{att['agent_id']}", "planning.finish", f"proposal:{p['id']}", reason or "ok", cid)
+    service.audit(conn, f"runner:{att['agent_id']}", "planning.finish", f"proposal:{att['proposal_id']}", reason or "ok", cid)
     return {"attempt_id": str(att["id"]), "attempt_state": state, "failure_class": reason}
