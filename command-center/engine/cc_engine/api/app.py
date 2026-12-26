@@ -117,6 +117,16 @@ def _user(conn: Conn, request: Request) -> JSON_T:
     u = auth.session_user(conn, request.cookies.get(COOKIE))
     if not u:
         raise ApiError(401, "unauthenticated", "login required")
+    if u.get("auth_source") == "ad":
+        # ADR-0023 §2.3: an AD account is asked of the directory again once per CC_AD_RECHECK_S. Its own transaction: the
+        # revocation of the user's sessions must commit although this request ends in 401.
+        from cc_engine.domain import ad, ad_login
+        settings = ad.settings_from_env()
+        if settings is not None:
+            with tx(request.app.state.db_dsn) as own:
+                standing = ad_login.recheck(own, settings, u)
+            if not standing:
+                raise ApiError(401, "unauthenticated", "login required")
     if u.get("must_change_password") is True and request.url.path not in ("/api/v1/me", "/api/v1/auth/change-password", "/api/v1/auth/logout"):
         raise ApiError(403, "password_change_required", "change your password first")
     return u
@@ -215,6 +225,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     SPA_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; "
                "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
     app = FastAPI(title="cc-engine", openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
+    app.state.db_dsn = cfg.db_dsn   # _user re-checks AD accounts in a transaction of its own
 
     public_origin = cfg.public_url.rstrip("/") if cfg.public_url else None
 
@@ -282,9 +293,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise _bad("field too long")
         if not limiter.allow(b["username"]):
             raise ApiError(429, "rate_limited", "too many login attempts; retry later")
-        with tx(cfg.db_dsn) as conn:
-            token = auth.login(conn, b["username"], b["password"], cfg.session_ttl_s)
-            service.audit(conn, f"user:{b['username']}", "auth.login", "session", "ok" if token else "denied", request.state.cid)
+        from cc_engine.domain import ad
+        try:
+            with tx(cfg.db_dsn) as conn:
+                token = auth.login(conn, b["username"], b["password"], cfg.session_ttl_s, ad_settings=ad.settings_from_env())
+                service.audit(conn, f"user:{b['username']}", "auth.login", "session", "ok" if token else "denied", request.state.cid)
+        except ad.AdUnavailable:
+            # ADR-0023 §2.1: an outage is not a wrong password. Local accounts never get here (auth.login asks AD only for
+            # names that are not local accounts).
+            with tx(cfg.db_dsn) as conn:
+                service.audit(conn, f"user:{b['username']}", "auth.login", "session", "ad_unavailable", request.state.cid)
+            raise ApiError(503, "ad_unavailable", "AD cannot be reached right now; try again later") from None
         if not token:
             raise ApiError(401, "unauthenticated", "invalid username or password")
         response.set_cookie(COOKIE, token, max_age=cfg.session_ttl_s, httponly=True, samesite="strict", path="/")
