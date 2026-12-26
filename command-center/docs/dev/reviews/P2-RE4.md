@@ -1,4 +1,4 @@
-# P2-RE4：工作包 E4（F4 AD 登入後端與測試 LDAP）的獨立審查（帳號 codex-mis）
+# P2-RE4：工作包 E4（F4 AD 登入後端與測試 LDAP）的獨立審查（帳號 codex-ai02）
 
 ## 使用者原話
 > （2026-12-17）上面討論到的功能都要做 還要有地方可以輸入notion api key 讓某些文件可以上notion 歸檔
