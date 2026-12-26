@@ -106,7 +106,11 @@ class FakeDirectory:
         }
         self.passwords = {SVC_DN: SVC_PW, f"cn=Alice Liddell,ou=people,{BASE}": ALICE_PW, f"cn=Bob,ou=people,{BASE}": "bob-Secret-9902"}
         self.down = False
+        self.truncated = False                  # the server cut the search short (size / time / admin limit)
+        self.on_connect = lambda bind_dn: None  # called for every connection attempt (tests move a clock or block here)
+        self.on_search = lambda: None
         self.binds: list[str | None] = []
+        self.bind_passwords: list[str | None] = []
         self.filters: list[str] = []
         self.open = 0
 
@@ -114,6 +118,8 @@ class FakeDirectory:
         from cc_engine.domain import ad
 
         self.binds.append(bind_dn)
+        self.bind_passwords.append(password)
+        self.on_connect(bind_dn)
         if self.down:
             raise ad.AdUnavailable("connect")
         if bind_dn is not None and (not password or self.passwords.get(bind_dn) != password):
@@ -127,7 +133,12 @@ class _Session:
         self.directory = directory
 
     def search(self, base_dn, ldap_filter, attributes):
+        from cc_engine.domain import ad
+
         self.directory.filters.append(ldap_filter)
+        self.directory.on_search()
+        if self.directory.truncated:
+            raise ad.SearchIncomplete()
         return [(dn, {k: v for k, v in attrs.items() if k in attributes})
                 for dn, attrs in self.directory.entries.items() if dn.endswith(base_dn) and matches(ldap_filter, attrs)]
 
@@ -318,15 +329,18 @@ def test_tls_wrap_uses_the_verifying_context_with_the_server_name(settings):  # 
             seen.update(kw, sock=sock)
             return "wrapped"
 
+    plain = FakeSocket()
+
     class Conn:
-        socket = "plain"
+        socket = plain
 
     conn = Conn()
     conn.server = server
     server.tls._context = Ctx()
     server.tls.wrap_socket(conn, do_handshake=True)
-    assert seen == {"sock": "plain", "server_hostname": "dc1.corp.example", "server_side": False, "do_handshake_on_connect": True}
+    assert seen == {"sock": plain, "server_hostname": "dc1.corp.example", "server_side": False, "do_handshake_on_connect": True}
     assert conn.socket == "wrapped"
+    assert plain.timeouts == [10]      # RE4-6: the handshake runs under what is left of the budget (all of it here)
 
 
 def test_private_ca_is_the_only_trust_root(tmp_path):  # D7-R5
@@ -376,6 +390,14 @@ def test_timeout_is_at_most_ten_seconds(given, expected, tmp_path):  # D7-R5
     assert ad.ldap_server(s).connect_timeout == expected
 
 
+class FakeSocket:
+    def __init__(self) -> None:
+        self.timeouts: list[float] = []
+
+    def settimeout(self, value: float) -> None:
+        self.timeouts.append(value)
+
+
 class RecordingConnection:
     """Stands in for ldap3.Connection: records how the default factory builds and drives it."""
 
@@ -383,15 +405,21 @@ class RecordingConnection:
     open_error: Exception | None = None
     bind_ok = True
     bind_code = 49
+    search_code = 0
+    search_response: list | None = None
+    on_open = staticmethod(lambda: None)
+    on_search = staticmethod(lambda: None)
 
     def __init__(self, server, **kw) -> None:
         self.server, self.kw, self.calls = server, kw, []
         self.result = {"result": 0}
         self.response = []
+        self.socket = FakeSocket()
         RecordingConnection.made.append(self)
 
     def open(self) -> None:
         self.calls.append("open")
+        RecordingConnection.on_open()
         if RecordingConnection.open_error is not None:
             raise RecordingConnection.open_error
 
@@ -402,7 +430,11 @@ class RecordingConnection:
 
     def search(self, base, flt, **kw) -> bool:
         self.calls.append(("search", base, flt, kw))
-        return True
+        RecordingConnection.on_search()
+        self.result = {"result": RecordingConnection.search_code}
+        if RecordingConnection.search_response is not None:
+            self.response = RecordingConnection.search_response
+        return RecordingConnection.search_code == 0
 
     def unbind(self) -> None:
         self.calls.append("unbind")
@@ -413,6 +445,10 @@ def recorded(monkeypatch):
     from cc_engine.domain import ad
 
     RecordingConnection.made, RecordingConnection.open_error, RecordingConnection.bind_ok, RecordingConnection.bind_code = [], None, True, 49
+    monkeypatch.setattr(RecordingConnection, "search_code", 0)
+    monkeypatch.setattr(RecordingConnection, "search_response", None)
+    monkeypatch.setattr(RecordingConnection, "on_open", staticmethod(lambda: None))
+    monkeypatch.setattr(RecordingConnection, "on_search", staticmethod(lambda: None))
     monkeypatch.setattr(ad.ldap3, "Connection", RecordingConnection)
     return RecordingConnection
 
@@ -690,3 +726,320 @@ def test_connection_test_shape(tmp_path, directory):  # D7-R12
     bad = p2_auth.probe_json(ad.probe(s, "nobody", connect=directory.connect))
     assert bad["ok"] is False and bad["steps"][2] == {"step": "search", "result": "fail", "detail": "not_found"}
     assert SVC_PW not in repr(good) + repr(bad)
+
+
+# ================================================================ review fixes (docs/dev/tickets/p2/FIX-E4.md, P2-RE4)
+ALICE_DN = f"cn=Alice Liddell,ou=people,{BASE}"
+
+
+def _alice_response() -> list[dict]:
+    return [{"type": "searchResEntry", "dn": ALICE_DN, "raw_attributes": person("alice", ALICE_GUID, given="Alice", sn="Liddell")}]
+
+
+# ---------------------------------------------------------------- RE4-5: a search the server cut short is not "exactly one"
+@pytest.mark.parametrize("code", [3, 4, 11])     # timeLimitExceeded, sizeLimitExceeded, adminLimitExceeded
+def test_adapter_reports_a_truncated_search(code, settings, recorded):  # RE4-5 / D7-R4
+    from cc_engine.domain import ad
+
+    d = ad.ldap_connect(settings, SVC_DN, SVC_PW)
+    recorded.search_code, recorded.search_response = code, _alice_response()     # ONE entry came back before the limit hit
+    with pytest.raises(ad.SearchIncomplete):
+        d.search(BASE, "(sAMAccountName=alice)", ["sAMAccountName"])
+    assert issubclass(ad.SearchIncomplete, ad.AdUnavailable)       # for a re-check this is "cannot confirm", never "gone"
+    recorded.search_code = 0
+    assert len(d.search(BASE, "(sAMAccountName=alice)", ["sAMAccountName"])) == 1
+
+
+@pytest.mark.parametrize("code", [1, 10, 32, 50, 51, 52, 80])
+def test_adapter_reports_other_search_failures_as_unavailable(code, settings, recorded):  # RE4-5 / D7-R6
+    from cc_engine.domain import ad
+
+    d = ad.ldap_connect(settings, SVC_DN, SVC_PW)
+    recorded.search_code, recorded.search_response = code, _alice_response()
+    with pytest.raises(ad.AdUnavailable) as e:
+        d.search(BASE, "(sAMAccountName=alice)", ["sAMAccountName"])
+    assert not isinstance(e.value, ad.SearchIncomplete)
+
+
+@pytest.mark.parametrize("code", [3, 4, 11])
+def test_truncated_search_refuses_the_login_without_sending_the_password(code, settings, recorded):  # RE4-5 / D7-R4
+    from cc_engine.domain import ad
+
+    recorded.search_code, recorded.search_response = code, _alice_response()
+    assert ad.authenticate(settings, "alice", ALICE_PW) is None            # the same refusal as "unknown" or "wrong password"
+    assert [c.kw["user"] for c in recorded.made] == [SVC_DN]               # no bind as the one entry that happened to arrive
+    recorded.search_code = 0
+    assert ad.authenticate(settings, "alice", ALICE_PW) is not None        # the complete answer with that one entry is accepted
+
+
+def test_truncated_search_fails_the_connection_test(settings, directory):  # RE4-5 / D7-R12
+    from cc_engine.domain import ad
+
+    directory.truncated = True
+    steps = ad.probe(settings, "alice", connect=directory.connect)
+    assert [(x["step"], x["result"], x["detail"]) for x in steps] == [("tls", "pass", ""), ("bind", "pass", ""), ("search", "fail", "incomplete")]
+    assert directory.open == 0
+
+
+def test_truncated_search_is_cannot_confirm_for_a_lookup(settings, directory):  # RE4-5 / D7-R9
+    from cc_engine.domain import ad
+
+    directory.truncated = True
+    with pytest.raises(ad.AdUnavailable):          # not None: None means "gone or disabled" and ends the user's sessions
+        ad.lookup(settings, str(ALICE_GUID), connect=directory.connect)
+    assert ad.authenticate(settings, "alice", ALICE_PW, connect=directory.connect) is None
+    assert directory.binds == [SVC_DN, SVC_DN] and directory.open == 0
+
+
+# ---------------------------------------------------------------- RE4-6: one deadline for a whole login
+class Clock:
+    def __init__(self) -> None:
+        self.t = 5000.0
+
+    def __call__(self) -> float:
+        return self.t
+
+    def advance(self, seconds: float) -> None:
+        self.t += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch) -> Clock:
+    from cc_engine.domain import ad
+
+    c = Clock()
+    monkeypatch.setattr(ad, "_now", c)     # the module's monotonic clock
+    return c
+
+
+def test_stages_that_each_stay_under_the_timeout_still_share_it(settings, directory, clock):  # RE4-6 / D7-R5 (D7-003)
+    from cc_engine.domain import ad
+
+    directory.on_connect = lambda bind_dn: clock.advance(6)      # query bind: 6 s
+    directory.on_search = lambda: clock.advance(6)               # search: 6 s more, each under 10 s on its own
+    with pytest.raises(ad.AdUnavailable) as e:
+        ad.authenticate(settings, "alice", ALICE_PW, connect=directory.connect)
+    assert e.value.reason == "timeout"
+    assert directory.binds == [SVC_DN] and directory.open == 0   # the user bind was not started after the budget ran out
+
+
+def test_a_login_inside_the_budget_succeeds(settings, directory, clock):  # RE4-6
+    from cc_engine.domain import ad
+
+    directory.on_connect = lambda bind_dn: clock.advance(3)
+    directory.on_search = lambda: clock.advance(3)
+    assert ad.authenticate(settings, "alice", ALICE_PW, connect=directory.connect) is not None     # 3 + 3 + 3 s
+
+
+def test_budget_is_spent_before_the_search(settings, directory, clock):  # RE4-6
+    from cc_engine.domain import ad
+
+    directory.on_connect = lambda bind_dn: clock.advance(10)
+    with pytest.raises(ad.AdUnavailable) as e:
+        ad.authenticate(settings, "alice", ALICE_PW, connect=directory.connect)
+    assert e.value.reason == "timeout" and directory.filters == [] and directory.open == 0
+
+
+def test_configured_timeout_is_capped_for_the_whole_login(tmp_path, directory, clock):  # RE4-6 (上限 10 秒)
+    from cc_engine.domain import ad
+
+    s = make_settings(tmp_path, timeout_s=60)                    # built by hand, past settings_from_env's own cap
+    directory.on_connect = lambda bind_dn: clock.advance(10.5)
+    with pytest.raises(ad.AdUnavailable) as e:
+        ad.authenticate(s, "alice", ALICE_PW, connect=directory.connect)
+    assert e.value.reason == "timeout"
+    short = make_settings(tmp_path, timeout_s=3)
+    directory.on_connect = lambda bind_dn: clock.advance(2)
+    with pytest.raises(ad.AdUnavailable):                        # 2 + 2 > 3
+        ad.authenticate(short, "alice", ALICE_PW, connect=directory.connect)
+
+
+def test_default_factory_gives_each_stage_only_what_is_left(settings, recorded, clock):  # RE4-6 / D7-R5
+    from cc_engine.domain import ad
+
+    recorded.search_response = _alice_response()
+    opened = []
+
+    def slow_first_open() -> None:
+        opened.append(1)
+        if len(opened) == 1:
+            clock.advance(6)                                     # resolving + connecting + handshake of the query connection
+
+    recorded.on_open = staticmethod(slow_first_open)
+    recorded.on_search = staticmethod(lambda: clock.advance(1))
+    assert ad.authenticate(settings, "alice", ALICE_PW) is not None
+    query, user = recorded.made
+    assert (query.server.connect_timeout, query.kw["receive_timeout"]) == (10, 10)
+    assert query.calls[-2][3]["time_limit"] == 4                 # 10 - 6
+    assert query.socket.timeouts == [4.0, 4.0]                   # bind, then search: reads end at the shared deadline
+    assert (user.server.connect_timeout, user.kw["receive_timeout"]) == (3, 3)     # 10 - 6 - 1
+    assert user.socket.timeouts == [3.0]
+    assert all(isinstance(c.kw["receive_timeout"], int) for c in recorded.made)    # ldap3 packs it as an integer
+
+
+def test_no_connection_is_opened_after_the_deadline(settings, recorded, clock):  # RE4-6
+    from dataclasses import replace
+
+    from cc_engine.domain import ad
+
+    with pytest.raises(ad.AdUnavailable) as e:
+        ad.ldap_connect(replace(settings, deadline=clock() - 0.1), SVC_DN, SVC_PW)
+    assert e.value.reason == "timeout" and recorded.made == []
+
+
+def test_a_stage_that_never_returns_is_given_up_at_the_deadline(tmp_path, directory):  # RE4-6 (含解析、連線、握手)
+    """Name resolution has no timeout of its own in the standard library: the caller stops waiting at the deadline anyway."""
+    import threading
+    import time
+
+    from cc_engine.domain import ad
+
+    release = threading.Event()
+    directory.on_connect = lambda bind_dn: release.wait(30)
+    s = make_settings(tmp_path, timeout_s=0.3)
+    started = time.monotonic()
+    try:
+        with pytest.raises(ad.AdUnavailable) as e:
+            ad.authenticate(s, "alice", ALICE_PW, connect=directory.connect)
+        waited = time.monotonic() - started
+        with pytest.raises(ad.AdUnavailable):
+            ad.lookup(s, str(ALICE_GUID), connect=directory.connect)
+        steps = ad.probe(s, "alice", connect=directory.connect)
+    finally:
+        release.set()
+    assert e.value.reason == "timeout" and 0.25 <= waited < 5
+    assert [(x["step"], x["result"], x["detail"]) for x in steps] == [("tls", "fail", "timeout"), ("bind", "skipped", ""), ("search", "skipped", "")]
+
+
+def test_connection_test_shares_one_deadline(settings, directory, clock):  # RE4-6 / D7-R12
+    from cc_engine.domain import ad
+
+    directory.on_connect = lambda bind_dn: clock.advance(6)      # TLS 6 s, query bind 6 s
+    steps = ad.probe(settings, "alice", connect=directory.connect)
+    assert [(x["step"], x["result"], x["detail"]) for x in steps] == [("tls", "pass", ""), ("bind", "pass", ""), ("search", "fail", "timeout")]
+    assert directory.open == 0
+
+
+def test_lookup_shares_one_deadline(settings, directory, clock):  # RE4-6 / D7-R9
+    from cc_engine.domain import ad
+
+    directory.on_connect = lambda bind_dn: clock.advance(11)
+    with pytest.raises(ad.AdUnavailable) as e:
+        ad.lookup(settings, str(ALICE_GUID), connect=directory.connect)
+    assert e.value.reason == "timeout" and directory.filters == []
+
+
+# ---------------------------------------------------------------- RE4-13: one reading of the password file for state and use
+def _unreadable(monkeypatch, f: Path) -> None:
+    real = os.open
+
+    def refuse(path, *a, **k):
+        if Path(path) == f:
+            raise PermissionError(13, "Permission denied")
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(os, "open", refuse)
+
+
+@pytest.mark.parametrize(("arrange", "state"), [
+    (lambda f: f.write_text(""), "missing"),                     # an empty file is no password
+    (lambda f: f.write_text("\n"), "missing"),
+    (lambda f: f.write_bytes(b"\r\n"), "missing"),
+    (lambda f: f.unlink(), "missing"),
+    (lambda f: f.chmod(0o644), "bad_mode"),
+    (lambda f: (f.unlink(), f.mkdir()), "bad_mode"),
+    (lambda f: f.write_bytes(b"\xff\xfe not text\n"), "missing"),
+], ids=["empty", "newline-only", "crlf-only", "absent", "world-readable", "directory", "not-utf8"])
+def test_password_file_state_is_what_the_bind_uses(arrange, state, tmp_path, directory):  # RE4-13 / D7-R11
+    from cc_engine.domain import ad
+
+    s = make_settings(tmp_path)
+    arrange(tmp_path / "ad" / "bind_password")
+    assert ad.bind_password_state(tmp_path) == state
+    with pytest.raises(ad.AdUnavailable) as e:
+        ad.authenticate(s, "alice", ALICE_PW, connect=directory.connect)
+    assert e.value.reason == f"bind_password_{state}" and directory.binds == []
+    steps = ad.probe(s, "alice", connect=directory.connect)
+    assert (steps[1]["result"], steps[1]["detail"]) == ("fail", f"bind_password_{state}")
+
+
+def test_password_file_the_engine_may_not_read(tmp_path, directory, monkeypatch):  # RE4-13
+    from cc_engine.domain import ad
+
+    s = make_settings(tmp_path)
+    _unreadable(monkeypatch, tmp_path / "ad" / "bind_password")
+    assert ad.bind_password_state(tmp_path) == "bad_mode"
+    with pytest.raises(ad.AdUnavailable) as e:
+        ad.authenticate(s, "alice", ALICE_PW, connect=directory.connect)
+    assert e.value.reason == "bind_password_bad_mode"
+
+
+@pytest.mark.parametrize(("content", "password"), [
+    (b"  two  spaces around  \n", "  two  spaces around  "),
+    (b"\ttabbed\t\r\n", "\ttabbed\t"),
+    (b"no-newline", "no-newline"),
+    (b" \n", " "),
+])
+def test_only_the_line_ending_is_removed_from_the_password(content, password, tmp_path, directory):  # RE4-13
+    from cc_engine.domain import ad
+
+    s = make_settings(tmp_path)
+    (tmp_path / "ad" / "bind_password").write_bytes(content)
+    directory.passwords[SVC_DN] = password
+    assert ad.bind_password_state(tmp_path) == "present"
+    assert ad.authenticate(s, "alice", ALICE_PW, connect=directory.connect) is not None
+    assert directory.bind_passwords[0] == password
+
+
+def test_password_file_swapped_for_a_link_is_never_followed(tmp_path, directory):  # RE4-13
+    from cc_engine.domain import ad
+
+    s = make_settings(tmp_path)
+    f = tmp_path / "ad" / "bind_password"
+    real = tmp_path / "elsewhere"
+    f.rename(real)
+    f.symlink_to(real)
+    with pytest.raises(ad.AdUnavailable) as e:
+        ad.authenticate(s, "alice", ALICE_PW, connect=directory.connect)
+    assert e.value.reason == "bind_password_bad_mode" and directory.binds == []
+
+
+# ---------------------------------------------------------------- display name (integrator's note on report §8.9)
+def test_display_name_attribute_wins_over_given_name_and_surname(settings, directory):  # FIX-E4 整合者補充
+    from cc_engine.domain import ad
+
+    directory.entries[ALICE_DN]["displayName"] = ["Liddell, Alice (研發)".encode()]
+    assert ad.authenticate(settings, "alice", ALICE_PW, connect=directory.connect).display_name == "Liddell, Alice (研發)"
+    directory.entries[ALICE_DN]["displayName"] = [b"  "]
+    assert ad.authenticate(settings, "alice", ALICE_PW, connect=directory.connect).display_name == "Alice Liddell"
+    del directory.entries[ALICE_DN]["displayName"]
+    assert ad.lookup(settings, str(ALICE_GUID), connect=directory.connect).display_name == "Alice Liddell"
+
+
+# ---------------------------------------------------------------- RE4-2: the overlay builds from where compose resolves its paths
+def test_overlay_build_paths_exist_from_the_first_compose_file():  # RE4-2 / D7-R13
+    """docker compose resolves relative paths of EVERY -f file against the directory of the FIRST one. scripts/ldap-up.sh
+    passes deploy/s1/compose.yml first, so the overlay's build context is relative to deploy/s1, not to deploy/s1/ldap."""
+    import re
+
+    root = Path(__file__).resolve().parents[3]
+    script, lib = (root / "scripts" / "ldap-up.sh").read_text(), (root / "scripts" / "lib.sh").read_text()
+    assert 'COMPOSE_FILE="$CC_ROOT/deploy/$_deploy/compose.yml"' in lib and "export CC_STAGE=S1" in script
+    assert 'OVERLAY="$CC_ROOT/deploy/s1/ldap/compose.yml"' in script
+    first, overlay = script.index('files=(-f "$COMPOSE_FILE")'), script.index('-f "$OVERLAY"')
+    assert first < overlay                                         # the S1 compose is the first file, the overlay comes after it
+    project_dir = root / "deploy" / "s1"
+    assert (project_dir / "compose.yml").is_file()
+    text = (project_dir / "ldap" / "compose.yml").read_text()
+    build = re.search(r"^  ldap:\n    build:\n      context: (\S+)\n      dockerfile: (\S+)\n", text, re.MULTILINE)
+    assert build is not None
+    context = project_dir / build.group(1)
+    dockerfile = context / build.group(2)                          # `dockerfile` is relative to the context
+    assert context.is_dir() and dockerfile.is_file()
+    assert context.resolve() == (project_dir / "ldap").resolve()
+    copied = [src for line in dockerfile.read_text().splitlines() if line.startswith("COPY ")
+              for src in [w for w in line.split()[1:] if not w.startswith("--")][:-1]]
+    assert sorted(copied) == ["ad.schema", "ctl.sh", "entrypoint.sh", "slapd.conf.tmpl", "users.ldif"]
+    for src in copied:
+        assert (context / src).is_file(), src
+    assert not re.search(r"^\s+- \.{1,2}/", text, re.MULTILINE)   # no other relative path (volumes come from absolute variables)
