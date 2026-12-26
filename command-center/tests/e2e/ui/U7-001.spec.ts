@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { test, expect } from '../support/fixtures';
 import { request as pwRequest } from '@playwright/test';
 import { engineAdmin, engineLogin, engineUrl, s1Env, seedBoard, webLogin } from '../support/s1';
-import { grant } from '../support/s3';
+import { grant, userOf } from '../support/s3';
 
 const cases = (id: string) => ({ annotation: [{ type: 'case_id', description: id }] });
 // This suite handles live credentials. Never record form payloads or the one-time dialog.
@@ -34,6 +34,32 @@ test('U7-001 | 建帳、授權與停用', cases('U7-001'), async ({ page, reques
   await expect(page.getByTestId('new-password')).toHaveValue('');
   const row = page.getByTestId('user-row').filter({ hasText: name });
   await expect(row).toBeVisible();
+  // FIX-W7 minor-1 重複帳號重讀後，保留非密碼欄位。
+  consoleGuard.allow(/status of 409 \(Conflict\)/, 'duplicate account is intentionally rejected');
+  await page.getByTestId('new-username').fill(name);
+  await page.getByTestId('new-display').fill('重複測試');
+  await page.getByTestId('new-email').fill('duplicate@example.org');
+  await page.getByTestId('new-password').fill(randomUUID());
+  await page.getByTestId('create-user').click();
+  await expect(page.getByTestId('error-banner')).toContainText('帳號已存在');
+  await expect(row).toBeVisible();
+  await expect(page.getByTestId('new-username')).toHaveValue(name);
+  await expect(page.getByTestId('new-display')).toHaveValue('重複測試');
+  await expect(page.getByTestId('new-email')).toHaveValue('duplicate@example.org');
+  expect(await page.getByTestId('new-password').evaluate(el => (el as HTMLInputElement).value.length)).toBe(0);
+  // FIX-W7 minor-2 取消授權後仍未勾選。
+  await row.getByTestId('roles').click();
+  const admin = row.getByTestId('role-user_admin');
+  let prompt = '';
+  page.once('dialog', async dialog => {
+    prompt = dialog.message();
+    await dialog.dismiss();
+  });
+  await admin.click();
+  expect(prompt).toContain(name);
+  expect(prompt).toContain('管理帳號');
+  await expect(admin).not.toBeChecked();
+  await row.getByTestId('roles').click();
   await page.setViewportSize({ width: 1024, height: 900 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
   await page.goto(engineUrl() + '/projects/' + projectId + '/members');
@@ -82,6 +108,7 @@ test('U7-002 | 非管理員無入口且直接開啟被拒', cases('U7-002'), asy
   await webLogin(page, 'viewer');
   await page.goto(engineUrl() + '/settings/users');
   await expect(page.getByTestId('error-banner')).toContainText('權限');
+  await expect(page.getByTestId('error-banner')).toContainText('使用者管理員（user_admin）權限');
   await expect(page.getByTestId('nav-users')).toHaveCount(0);
   await expect(page.getByTestId('create-user')).toHaveCount(0);
 });
@@ -142,4 +169,21 @@ test('U7-004 | 新專案預設授權、回填與移除規則', cases('U7-004'), 
     await expect(page.getByText('尚無預設授權規則。')).toBeVisible();
   }
   await checkMember(old.projectId);
+});
+
+// FIX-W7 major-1 Given viewer 與 owner，When viewer 開成員頁，Then 看得到兩人但無寫入控制。
+test('U7-002 | viewer 唯讀成員清單', cases('U7-002'), async ({ page, request }) => {
+  const { projectId } = await seedBoard(request, 'U7-viewer-' + Date.now());
+  grant('owner', projectId);
+  grant('viewer', projectId);
+  await webLogin(page, 'viewer');
+  await page.goto(engineUrl() + '/projects/' + projectId + '/members');
+  const members = page.getByTestId('members-page');
+  await expect(members.getByText('成員清單（唯讀）')).toBeVisible();
+  for (const role of ['viewer', 'owner'] as const) {
+    const row = members.getByTestId('member-row').filter({ has: page.getByRole('rowheader', { name: userOf(role), exact: true }) });
+    await expect(row).toHaveAttribute('data-state', role);
+    await expect(row.getByText(role === 'viewer' ? '檢視者' : '擁有者', { exact: true })).toBeVisible();
+  }
+  await expect(members.locator('fieldset input, fieldset select, fieldset button')).toHaveCount(0);
 });
