@@ -4,8 +4,10 @@
 services:
   ldap:
     build:
-      context: .
+      context: ./ldap
       dockerfile: Dockerfile
+    # Relative paths in an overlay are resolved against the directory of the FIRST compose file, which is deploy/s1
+    # (scripts/ldap-up.sh passes deploy/s1/compose.yml first): the context is deploy/s1/ldap, the Dockerfile is inside it.
     image: ${CC_LDAP_IMAGE:-cc-test-ldap:s1-local}
     restart: "no"
     init: true
