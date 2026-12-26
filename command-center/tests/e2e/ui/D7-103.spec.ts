@@ -38,6 +38,8 @@ test('D7-103 | 登入設定頁：限 user_admin、唯讀、測試連線逐步顯
     await viewerPage.close();
 
     const api = await admin.api.ok<Settings>('/settings/auth');
+    // 這個 stack 走的是哪一支（AD 有開／沒開）寫進報告；另一支的畫面由 D7-104 以固定的回應驗
+    info.annotations.push({ type: 'ad_branch', description: api.enabled ? 'enabled' : 'disabled' });
     await webLogin(page, 'operator');
     await page.getByTestId('nav-auth').click();
     await expect(page).toHaveURL(`${engineUrl()}/settings/auth`);
@@ -49,6 +51,9 @@ test('D7-103 | 登入設定頁：限 user_admin、唯讀、測試連線逐步顯
     await expect(page.getByTestId('auth-bind-password')).toHaveAttribute('data-state', api.bind_password);
     await expect(page.getByTestId('auth-bind-password')).toContainText(STATE_LABEL[api.bind_password]);
     await expect(page.locator('input[type=password]'), 'the page never asks for a password').toHaveCount(0);
+    // FIX-W4-5（ADR-0023 §2.4）：只顯示是否啟用、主機、憑證到期日、密碼檔狀態
+    for (const gone of ['連接埠', 'Base DN', '查詢帳號 DN', '使用者篩選', 'CA 憑證檔']) await expect(card, `${gone} is not a row of this page`).not.toContainText(gone);
+    await expect(page.getByTestId('auth-unreported')).toHaveCount(0);
 
     if (!api.enabled) {
       // W4-7
@@ -60,6 +65,13 @@ test('D7-103 | 登入設定頁：限 user_admin、唯讀、測試連線逐步顯
       // W4-5
       await expect(page.getByTestId('auth-host')).toHaveText(api.host as string);
       await expect(page.getByTestId('auth-cert')).toHaveAttribute('data-level', api.certificate_expires_at ? /ok|warn|bad/ : 'unknown');
+      // 到期日與 API 回的是同一個值（不只是等級對）；等級也照同一個日期算
+      await expect(page.getByTestId('auth-cert')).toHaveAttribute('data-expires', api.certificate_expires_at ?? '');
+      if (api.certificate_expires_at) {
+        const days = (Date.parse(api.certificate_expires_at) - Date.now()) / 86_400_000;
+        const level = days < 0 ? 'bad' : days > 31 ? 'ok' : days < 30 ? 'warn' : /ok|warn/;   // within a day of the 30-day line: either
+        await expect(page.getByTestId('auth-cert')).toHaveAttribute('data-level', level);
+      }
       if (api.bind_password !== 'present') await expect(page.getByTestId('auth-bind-remedy')).toBeVisible();
       await checkpoint(page, info, '01-settings');
 
@@ -105,9 +117,13 @@ test('D7-103 | 登入設定頁：限 user_admin、唯讀、測試連線逐步顯
     // D7-006：頁面上沒有任何已知的密碼
     const env = s1Env();
     const text = await page.locator('body').innerText();
-    for (const key of Object.keys(env).filter((k) => /PASSWORD|SECRET|TOKEN/.test(k) && env[k].length >= 8)) {
+    const secretKeys = Object.keys(env).filter((k) => /PASSWORD|SECRET|TOKEN/.test(k) && env[k].length >= 8);
+    expect(secretKeys.length, 'the scan has known secrets to look for (it is not vacuous)').toBeGreaterThan(0);
+    for (const key of secretKeys) {
       expect(text.includes(env[key]), `the page does not contain the value of ${key}`).toBe(false);
     }
+    // 對照組：同一段文字、同一種比對，找得到一個已知不是機密的標記，證明這個檢查真的有在看頁面內容
+    expect(text.includes('這裡不能修改'), 'the same scan finds a known, non-secret marker of this page').toBe(true);
 
     await page.setViewportSize({ width: 1024, height: 900 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 'no horizontal page scroll @1024')
