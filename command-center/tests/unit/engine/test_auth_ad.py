@@ -154,3 +154,47 @@ def test_login_route_reports_an_ad_outage_as_503_and_audits_it(monkeypatch):  # 
         route.endpoint(request=request, response=Mock(), body={"username": "alice", "password": "pw"})
     assert (e.value.status, e.value.code) == (503, "ad_unavailable") and "AD" in e.value.message
     assert audits == [("auth.login", "session", "ad_unavailable")]
+
+
+def _login_route(monkeypatch, settings: Any):
+    @contextmanager
+    def tx(dsn: str):
+        yield Mock()
+    monkeypatch.setattr(appmod, "tx", tx)
+    monkeypatch.setattr(ad, "settings_from_env", lambda *a: settings)
+    audits: list[Any] = []
+    monkeypatch.setattr(appmod.service, "audit", lambda conn, actor, action, obj, result, cid: audits.append((actor, result)))
+    api = appmod.create_app(Settings("", "", "", "", background=False))
+    route = next(r for r in api.routes if getattr(r, "path", "") == "/api/v1/auth/login")
+
+    def call(username: str) -> ApiError:
+        request = _request("/api/v1/auth/login")
+        request.state.cid = "cid"
+        with pytest.raises(ApiError) as e:
+            route.endpoint(request=request, response=Mock(), body={"username": username, "password": "x"})
+        return e.value
+    return call, audits
+
+
+def test_nul_in_the_name_is_the_same_401_and_never_reaches_the_audit_text(monkeypatch):  # D7-002 (review P2-RE4 #3)
+    monkeypatch.setattr(auth, "login", lambda *a, **k: None)
+    call, audits = _login_route(monkeypatch, SETTINGS)
+    plain, nul = call("nobody"), call("ali\x00ce")
+    assert (nul.status, nul.code, nul.message) == (plain.status, plain.code, plain.message) == (401, "unauthenticated", plain.message)
+    assert all("\x00" not in actor for actor, _ in audits) and len(audits) == 2
+
+
+def test_every_spelling_of_an_ad_name_shares_one_attempt_budget(monkeypatch):  # ADR-0023 §2.1 (review P2-RE4 #4)
+    monkeypatch.setattr(auth, "login", lambda *a, **k: None)
+    monkeypatch.setattr(ad, "normalize", lambda name: name.split("\\")[-1].split("@")[0].lower())
+    call, _ = _login_route(monkeypatch, SETTINGS)
+    spellings = ["alice", "CORP\\alice", "alice@corp.example", "ALICE"]
+    codes = [call(spellings[i % 4]).status for i in range(61)]
+    assert codes[:60] == [401] * 60 and codes[60] == 429
+
+
+def test_without_ad_the_attempt_budget_stays_per_exact_name(monkeypatch):  # local accounts are case-sensitive names
+    monkeypatch.setattr(auth, "login", lambda *a, **k: None)
+    call, _ = _login_route(monkeypatch, None)
+    assert [call("alice").status for _ in range(60)] == [401] * 60
+    assert call("ALICE").status == 401 and call("alice").status == 429

@@ -291,18 +291,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         b = _shape(body, {"username": str, "password": str})
         if len(b["username"]) > 128 or len(b["password"]) > 256:
             raise _bad("field too long")
-        if not limiter.allow(b["username"]):
-            raise ApiError(429, "rate_limited", "too many login attempts; retry later")
         from cc_engine.domain import ad
+        ad_settings = ad.settings_from_env()
+        # With AD on, `alice`, `CORP\alice` and `alice@corp` are one account and share one budget (ADR-0023 §2.1).
+        if not limiter.allow(ad.normalize(b["username"]) if ad_settings is not None else b["username"]):
+            raise ApiError(429, "rate_limited", "too many login attempts; retry later")
+        who = "user:(invalid name)" if "\x00" in b["username"] else f"user:{b['username']}"   # PostgreSQL text holds no NUL
         try:
             with tx(cfg.db_dsn) as conn:
-                token = auth.login(conn, b["username"], b["password"], cfg.session_ttl_s, ad_settings=ad.settings_from_env())
-                service.audit(conn, f"user:{b['username']}", "auth.login", "session", "ok" if token else "denied", request.state.cid)
+                token = auth.login(conn, b["username"], b["password"], cfg.session_ttl_s, ad_settings=ad_settings)
+                service.audit(conn, who, "auth.login", "session", "ok" if token else "denied", request.state.cid)
         except ad.AdUnavailable:
             # ADR-0023 §2.1: an outage is not a wrong password. Local accounts never get here (auth.login asks AD only for
             # names that are not local accounts).
             with tx(cfg.db_dsn) as conn:
-                service.audit(conn, f"user:{b['username']}", "auth.login", "session", "ad_unavailable", request.state.cid)
+                service.audit(conn, who, "auth.login", "session", "ad_unavailable", request.state.cid)
             raise ApiError(503, "ad_unavailable", "AD cannot be reached right now; try again later") from None
         if not token:
             raise ApiError(401, "unauthenticated", "invalid username or password")
