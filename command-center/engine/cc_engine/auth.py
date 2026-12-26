@@ -33,11 +33,18 @@ _DUMMY = hash_password(secrets.token_hex(8))  # equalizes timing for unknown use
 
 
 def login(conn: Conn, username: str, password: str, ttl_s: int) -> str | None:
-    u = conn.execute("select id, password_hash, disabled, auth_source from engine.users where username = %s for update", [username]).fetchone()
+    u = conn.execute("select id, password_hash, disabled, auth_source from engine.users where username = %s", [username]).fetchone()
     if u and (u["auth_source"] != "local" or not u["password_hash"]):
         return None
     ok = verify_password(password, u["password_hash"] if u else _DUMMY)
     if not u or not ok or u["disabled"]:
+        return None
+    # Recheck under lock in case an administrator disabled or reset the account during scrypt.
+    current = conn.execute(
+        "select id, password_hash, disabled, auth_source from engine.users where id=%s and username=%s for update",
+        [u["id"], username],
+    ).fetchone()
+    if current != u:
         return None
     conn.execute("update engine.users set last_login_at=now() where id=%s", [u["id"]])
     token = secrets.token_urlsafe(32)

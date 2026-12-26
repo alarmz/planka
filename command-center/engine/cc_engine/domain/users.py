@@ -108,7 +108,8 @@ def change_member(conn: Conn, uid: Any, pid: Any, role: str | None, actor: str, 
         and role != "owner"
         and not conn.execute(
             """
-            select 1 from engine.project_grants where project_id=%s and role='owner' and user_id<>%s""",
+            select 1 from engine.project_grants g join engine.users u on u.id=g.user_id
+            where g.project_id=%s and g.role='owner' and g.user_id<>%s and not u.disabled""",
             [pid, uid],
         ).fetchone()
     ):
