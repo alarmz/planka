@@ -363,83 +363,6 @@ paths:
                   version: {type: integer}
                   must_change_password: {type: boolean}
         4XX: {$ref: '#/components/responses/Error'}
-  /users:
-    get:
-      operationId: listUsers
-      tags: [users]
-      parameters:
-      - in: query
-        name: q
-        schema: {type: string}
-      - in: query
-        name: page
-        schema: {type: integer, minimum: 1, default: 1}
-      responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [items, next_page]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      type: object
-                      required: [id, username, display_name, auth_source, roles, version, email, disabled, last_login_at, project_count]
-                      properties:
-                        id: {$ref: '#/components/schemas/Uuid'}
-                        username: {type: string}
-                        display_name:
-                          type: [string, 'null']
-                        auth_source:
-                          enum: [local, ad]
-                        roles:
-                          type: array
-                          items:
-                            enum: [fleet_admin, repo_admin, user_admin, project_creator]
-                        version: {type: integer}
-                        email:
-                          type: [string, 'null']
-                        disabled: {type: boolean}
-                        last_login_at:
-                          type: [string, 'null']
-                          format: date-time
-                        project_count: {type: integer}
-                  next_page:
-                    type: [integer, 'null']
-        4XX: {$ref: '#/components/responses/Error'}
-    post:
-      operationId: createUser
-      tags: [users]
-      parameters:
-      - {$ref: '#/components/parameters/IdempotencyKey'}
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [username, password]
-              properties:
-                username: {type: string, maxLength: 128}
-                password: {type: string, minLength: 12, maxLength: 256, writeOnly: true}
-                display_name: {type: string}
-                email: {type: string}
-              additionalProperties: false
-      responses:
-        '201':
-          description: Success
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [id, version]
-                properties:
-                  id: {$ref: '#/components/schemas/Uuid'}
-                  version: {type: integer}
-        4XX: {$ref: '#/components/responses/Error'}
   /users/{user_id}:
     patch:
       operationId: setUserDisabled
@@ -571,38 +494,6 @@ paths:
                 required: [version]
                 properties:
                   version: {type: integer}
-        4XX: {$ref: '#/components/responses/Error'}
-  /projects/{project_id}/members:
-    get:
-      operationId: listProjectMembers
-      tags: [users]
-      parameters:
-      - name: project_id
-        in: path
-        required: true
-        schema: {$ref: '#/components/schemas/Uuid'}
-      responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [items]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      type: object
-                      required: [user_id, username, display_name, role, version]
-                      properties:
-                        user_id: {$ref: '#/components/schemas/Uuid'}
-                        username: {type: string}
-                        display_name:
-                          type: [string, 'null']
-                        role:
-                          enum: [owner, operator, viewer, null]
-                        version: {type: integer}
         4XX: {$ref: '#/components/responses/Error'}
   /projects/{project_id}/members/{user_id}:
     get:
@@ -1138,6 +1029,127 @@ paths:
       description: "ADR-0023 §2.4: user_admin only. Connection test in three steps: TLS (certificate and host name verified), bind as the query account, search for the one named account (alice, alice@domain and DOMAIN\\alice are the same). A failed step leaves the later ones `skipped`. 409 ad_not_configured when AD login is off. Writes one audit row (auth.ad_test, result ok/failed).",
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [username], additionalProperties: false, properties: { username: { type: string, minLength: 1, maxLength: 128 } } } } } },
       responses: { '200': { description: "result of every step (200 also when a step failed)", content: { application/json: { schema: { $ref: '#/components/schemas/AuthSettingsTest' } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  # ---- Phase 2 / F7 (review fixes)
+  /users:
+    get:
+      operationId: listUsers
+      tags: [users]
+      parameters:
+      - in: query
+        name: q
+        schema: {type: string}
+      - in: query
+        name: page
+        schema: {type: integer, minimum: 1, default: 1}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_page]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, username, display_name, auth_source, roles, version, email, disabled, last_login_at, project_count]
+                      properties:
+                        id: {$ref: '#/components/schemas/Uuid'}
+                        username: {type: string}
+                        display_name:
+                          type: [string, 'null']
+                        auth_source:
+                          enum: [local, ad]
+                        roles:
+                          type: array
+                          items:
+                            enum: [fleet_admin, repo_admin, user_admin, project_creator]
+                        version: {type: integer}
+                        email:
+                          type: [string, 'null']
+                        disabled: {type: boolean}
+                        last_login_at:
+                          type: [string, 'null']
+                          format: date-time
+                        project_count: {type: integer}
+                  next_page:
+                    type: [integer, 'null']
+        4XX: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createUser
+      description: >-
+        Leading or trailing username whitespace returns 400. A case-insensitive
+        username collision returns 409. Retrying with the same key and account
+        fields replays the first result even if the valid password differs.
+      tags: [users]
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: {type: string, minLength: 1, maxLength: 128}
+                password: {type: string, minLength: 12, maxLength: 256, writeOnly: true}
+                display_name: {type: string}
+                email: {type: string}
+              additionalProperties: false
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, version]
+                properties:
+                  id: {$ref: '#/components/schemas/Uuid'}
+                  version: {type: integer}
+        4XX: {$ref: '#/components/responses/Error'}
+  /projects/{project_id}/members:
+    get:
+      operationId: listProjectMembers
+      tags: [users]
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      - name: username
+        in: query
+        required: false
+        description: >-
+          Exact case-sensitive account name. Returns zero or one item, with
+          null role for a nonmember. Omit to list current members.
+        schema: {type: string}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [user_id, username, display_name, role, version]
+                      properties:
+                        user_id: {$ref: '#/components/schemas/Uuid'}
+                        username: {type: string}
+                        display_name:
+                          type: [string, 'null']
+                        role:
+                          enum: [owner, operator, viewer, null]
+                        version: {type: integer}
+        4XX: {$ref: '#/components/responses/Error'}
   /health/live:
     get: { tags: [health], operationId: live, security: [], responses: { '200': { description: process alive } } }
   /health/ready:
