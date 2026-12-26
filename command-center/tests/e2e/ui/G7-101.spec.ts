@@ -25,6 +25,7 @@ test('G7-101 | 提出新專案、在清單看到、拒絕', {
   await expect(page.getByTestId('proposals-intro')).toContainText('owner 核准後才會建立任務、派工');
 
   // 表單：只用鍵盤也能開啟；沒填構想不能送
+  await expect(page.getByTestId('proposals-page')).toHaveAttribute('data-me', 'ready');
   await page.getByTestId('proposal-new').focus();
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('proposal-form')).toBeVisible();
@@ -34,7 +35,10 @@ test('G7-101 | 提出新專案、在清單看到、拒絕', {
   const me = await (await page.request.get(`${engineUrl()}/api/v1/me`)).json() as { roles: string[] };
   await expect(page.getByTestId('proposal-target'), 'the repo target field shows for repo_admin and for nobody else')
     .toHaveCount(me.roles.includes('repo_admin') ? 1 : 0);
-  await expect(page.getByTestId('proposal-owner')).toHaveValue('');
+  // 指定 owner 預設是自己：user_admin 用目錄選單，其他人用「我自己／輸入對方的帳號名稱」(FIX-W3 #8)
+  if (me.roles.includes('user_admin')) await expect(page.getByTestId('proposal-owner')).toHaveValue('');
+  else await expect(page.getByTestId('proposal-owner-self')).toBeChecked();
+  await expect(page.getByTestId('proposal-owner-summary')).toContainText('由你自己決定');
   await page.getByTestId('proposal-idea').fill(idea);
   await checkpoint(page, info, '01-form');
   await page.getByTestId('proposal-submit').click();
@@ -87,7 +91,10 @@ test('G7-101 | 提出新專案、在清單看到、拒絕', {
   await page.goto(`${engineUrl()}/proposals`);
   await expect(page.getByTestId('proposals-page')).toBeVisible();
   await expect(page.getByTestId('proposals-empty').or(page.getByTestId('proposals-table'))).toBeVisible();
+  // RW3: the button depends on GET /me; only once that has answered does "no button" mean "not allowed"
+  await expect(page.getByTestId('proposals-page'), 'GET /me has answered').toHaveAttribute('data-me', 'ready');
   await expect(page.getByTestId('proposal-new'), 'no project_creator role and owns no project').toHaveCount(0);
+  await expect(page.locator(`[data-testid="proposal-row"][data-id="${id}"]`), 'someone else\'s proposal is not listed').toHaveCount(0);
   await page.goto(`${engineUrl()}/proposals/${id}`);
   await expect(page.getByTestId('error-banner')).toContainText('找不到此資源，或你沒有此專案的權限');
   await expect(page.getByTestId('proposal-page')).toHaveCount(0);
