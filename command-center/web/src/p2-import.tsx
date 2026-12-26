@@ -2,7 +2,7 @@
 // from GET /imports/targets; `/projects/import/:id`: the seven steps, each done / todo / blocked with its reason, read from the
 // Engine on every load so a reload or another person resumes where the import is. Every decision about what a step shows and
 // which actions it offers is a pure function below (tests/web-unit/p2-import.spec.ts); the components only render them.
-import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, ApiError, post, put, type Agent } from './api';
 import { AGENT_LABEL, Banner, Denied, fmt, Link, usePoll } from './common';
 import type { Me } from './login';
@@ -112,6 +112,9 @@ export function errorText(e: unknown): string {
   if (x.status === 403) return d.code === 'needs_fleet_admin' ? '需要 fleet 管理員完成這一步：請把這一頁的網址轉給 fleet 管理員。' : '你沒有權限執行這個動作。';
   if (x.status === 404) return '找不到這筆匯入，或你沒有權限。';
   if (x.status === 409) return CONFLICT_TEXT[x.code] ?? '操作和目前的狀態衝突，已重新讀取，請再試一次。';
+  if (x.status === 422 && x.code === 'secret_detected') {
+    return '補充說明疑似含有密碼、金鑰或其他敏感資訊，系統沒有送出也沒有保存，欄位已清空。請移除敏感資訊後重新填寫。';
+  }
   if (x.status === 400 || x.status === 422) return badRequestText(x);
   if (x.status === 429) return '操作太頻繁，請稍後再試。';
   if (x.status === 502) return '外部服務（Planka 或 GitLab）暫時無法連線，請稍後再試。';
@@ -123,6 +126,10 @@ export function errorText(e: unknown): string {
 /** After this error the page re-reads the import: the state on the server is not what the page showed. */
 export const reloadAfter = (e: unknown): boolean => e instanceof ApiError && [403, 404, 409].includes(e.status);
 
+/** Errors after which the page re-reads the import are shown above the steps, not in the step's panel: the re-read can move the
+ * open step (e.g. assessment_superseded turns step 2 done and opens step 3), which unmounts the panel and its message. */
+export const errorPlace = (e: unknown): 'page' | 'panel' => (reloadAfter(e) ? 'page' : 'panel');
+
 // ---------------------------------------------------------------- pure decisions
 export const canImport = (roles: string[] | undefined): boolean => !!roles && (roles.includes('project_creator') || roles.includes('repo_admin'));
 
@@ -131,9 +138,11 @@ export function targetsState(items: TargetChoice[]): 'none' | 'none_selectable' 
   return items.some((t) => t.selectable) ? 'ok' : 'none_selectable';
 }
 
-export type Action = 'assess' | 'create_board' | 'bind_board' | 'bind_repository' | 'open_repo_settings' | 'add_grants' | 'assign_agents'
-  | 'share_link' | 'spec_ai' | 'spec_self' | 'open_proposal';
-export type StepCtx = { canEdit: boolean; fleetAdmin: boolean };
+export type Action = 'assess' | 'create_board' | 'bind_board' | 'bind_repository' | 'open_repo_settings' | 'add_grants' | 'keep_grants'
+  | 'assign_agents' | 'keep_agents' | 'share_link' | 'spec_ai' | 'spec_self' | 'open_proposal';
+/** `owner`: the person is (still) an owner of the import's project, or there is no project yet. Anything but `true` hides the writes of
+ * steps 4, 5 and 7, which the Engine allows to project owners only. */
+export type StepCtx = { canEdit: boolean; fleetAdmin: boolean; owner?: boolean };
 export type StepView = { key: string; n: number; label: string; status: string; statusLabel: string; codeText: string | null; reason: string | null;
   actions: Action[] };
 
@@ -143,6 +152,7 @@ export function stepView(st: ImportStep, ctx: StepCtx): StepView {
   const base = { key: st.key, n: st.step, label: STEP_LABEL[st.key] ?? st.key, status: st.status, statusLabel: STATUS_LABEL[st.status] ?? '狀態不明',
     codeText: st.status === 'done' ? null : codeText(st.code), reason: st.status === 'done' ? null : st.reason };
   const open = st.status === 'todo' || st.status === 'done';
+  const owns = ctx.canEdit && ctx.owner === true;
   const actions: Action[] = [];
   if (st.status in STATUS_LABEL && st.status !== 'skipped') {
     switch (st.key) {
@@ -153,18 +163,19 @@ export function stepView(st: ImportStep, ctx: StepCtx): StepView {
         if (ctx.canEdit && st.status === 'todo') actions.push('create_board', 'bind_board');
         break;
       case 'repository':
-        if (ctx.canEdit && st.status === 'todo') actions.push('bind_repository');
-        if (ctx.canEdit && st.status === 'blocked' && st.code === 'target_not_checked') actions.push('open_repo_settings', 'bind_repository');
+        if (owns && st.status === 'todo') actions.push('bind_repository');
+        if (owns && st.status === 'blocked' && st.code === 'target_not_checked') actions.push('open_repo_settings', 'bind_repository');
         break;
       case 'grants':
-        if (ctx.canEdit && open) actions.push('add_grants');
+        if (owns && open) actions.push('add_grants');
+        if (owns && st.status === 'todo') actions.push('keep_grants');
         break;
       case 'agents':
         if (st.code === 'needs_fleet_admin') actions.push('share_link');
-        else if (ctx.fleetAdmin && open) actions.push('assign_agents');
+        else if (ctx.fleetAdmin && open) actions.push(...(st.status === 'todo' ? ['assign_agents', 'keep_agents'] as Action[] : ['assign_agents'] as Action[]));
         break;
       case 'spec':
-        if (!ctx.canEdit || st.status !== 'todo') break;
+        if (!owns || st.status !== 'todo') break;
         if (!st.mode || st.spec_state === 'failed') actions.push('spec_ai', 'spec_self');
         else if (st.spec_state === 'needs_input' && st.request_id) actions.push('open_proposal');
         break;
@@ -227,8 +238,8 @@ export function mappingProblem(boardId: string, m: Record<string, string>): stri
   return null;
 }
 
+/** An empty list is valid: PUT /grants with [] records step 5 done without adding anyone (「不新增，完成這一步」). */
 export function grantProblem(rows: { username: string; role: string }[], me: string): string | null {
-  if (rows.length === 0) return '請至少加入一位使用者。';
   const seen = new Set<string>();
   for (const r of rows) {
     const u = r.username.trim();
@@ -245,22 +256,179 @@ export const shareUrl = (origin: string, id: string): string => `${origin}/proje
 export const doneLinks = (projectId: string): { specs: string; tasks: string } =>
   ({ specs: `/projects/${projectId}/specs`, tasks: `/tasks?project_id=${encodeURIComponent(projectId)}` });
 
+// ---------------------------------------------------------------- starting an import (RW5 #1, #9)
+/** The answer to a start never arrived (offline, 5xx, unreadable): the Engine may have created the import. */
+const outcomeUnknown = (e: unknown): boolean => !(e instanceof ApiError) || e.status === 0 || e.status >= 500 || e.code === 'invalid_json';
+export const START_UNKNOWN = '無法確認匯入是否已經開始（連線中斷或伺服器沒有回應），已重新讀取清單。'
+  + '如果清單裡沒有這筆，再按一次同一列的「開始匯入」會沿用同一次請求，不會重複建立。';
+function startErrorText(e: unknown): string {
+  if (e instanceof ApiError && e.status === 404) return '找不到這個 repo target（可能已被刪除），或你沒有權限；已重新讀取清單。';
+  return errorText(e);
+}
+export type StartOutcome = { kind: 'ok'; id: string } | { kind: 'unknown' | 'failed'; text: string } | { kind: 'gone' };
+/** One start submission = one Idempotency-Key. The key is kept while the outcome is unknown, so pressing 「開始匯入」 on the same row
+ * again replays the same request (the Engine returns the import it already created); it is dropped after a success, a definite
+ * refusal (4xx) or when another target is chosen. After `cancel()` (the page was left) a late answer navigates nowhere. */
+export function createStarter(send: (targetId: string, key: string) => Promise<{ id: string }>, fresh: () => string = () => `web-${crypto.randomUUID()}`) {
+  let pending: { target: string; key: string } | null = null;
+  let gone = false;
+  return {
+    async start(target: string): Promise<StartOutcome> {
+      if (!pending || pending.target !== target) pending = { target, key: fresh() };
+      const mine = pending;
+      try {
+        const res = await send(target, mine.key);
+        if (pending === mine) pending = null;
+        return gone ? { kind: 'gone' } : { kind: 'ok', id: res.id };
+      } catch (e) {
+        const unknown = outcomeUnknown(e);
+        if (!unknown && pending === mine) pending = null;
+        if (gone) return { kind: 'gone' };
+        return unknown ? { kind: 'unknown', text: START_UNKNOWN } : { kind: 'failed', text: startErrorText(e) };
+      }
+    },
+    cancel() { gone = true; },
+  };
+}
+
+// ---------------------------------------------------------------- re-reading the import (RW5 #3)
+/** While the planning agent drafts step 7 the page re-reads every 5 s, otherwise every 15 s. */
+export const pollInterval = (imp: AnyImport | undefined): number => (imp && specInProgress(imp.steps.find((x) => x.key === 'spec')) ? 5000 : 15000);
+
+export type Timers = { set: (fn: () => void, ms: number) => number; clear: (id: number | undefined) => void };
+/** One re-reader: the next request is scheduled only after the previous one ended (a slow answer is applied, never dropped, and
+ * requests never overlap); `reload()` during a request runs one more right after it. 401/403/404 stop the schedule (denial is final);
+ * other errors keep the last interval. After `stop()` nothing is applied or scheduled. */
+export function createPoller<T>(o: { fetch: () => Promise<T>; interval: (d: T | undefined) => number; onData: (d: T) => void;
+  onError: (e: ApiError) => void; timers: Timers }) {
+  let stopped = false;
+  let busy = false;
+  let again = false;
+  let timer: number | undefined;
+  let last: T | undefined;
+  const tick = async (): Promise<void> => {
+    timer = undefined;
+    busy = true;
+    let final = false;
+    try {
+      const d = await o.fetch();
+      if (stopped) return;
+      last = d;
+      o.onData(d);
+    } catch (e) {
+      if (stopped) return;
+      const error = e instanceof ApiError ? e : new ApiError(-1, 'internal', '');
+      final = [401, 403, 404].includes(error.status);
+      o.onError(error);
+    } finally {
+      busy = false;
+    }
+    if (stopped) return;
+    if (again) { again = false; void tick(); return; }
+    const ms = o.interval(last);
+    if (!final && ms > 0) timer = o.timers.set(() => void tick(), ms);
+  };
+  return {
+    start() { stopped = false; void tick(); },
+    reload() {
+      if (stopped) return;
+      if (busy) { again = true; return; }
+      o.timers.clear(timer);
+      void tick();
+    },
+    stop() { stopped = true; o.timers.clear(timer); timer = undefined; },
+  };
+}
+
+// ---------------------------------------------------------------- who may write (RW5 #4)
+/** Whether the signed-in person is an owner of the import's project, from step 5's member list. `n/a`: no project yet (step 3 is
+ * the starter's own); `unknown`: the identity or the member list is missing — treated like `no` (writes hidden). */
+export function ownerState(imp: ProjectImport, me: Me | null): 'yes' | 'no' | 'unknown' | 'n/a' {
+  if (!imp.project_id) return 'n/a';
+  const grants = imp.steps.find((x) => x.key === 'grants')?.grants;
+  if (!me || !grants) return 'unknown';
+  return grants.some((g) => g.username === me.username && g.role === 'owner') ? 'yes' : 'no';
+}
+
+// ---------------------------------------------------------------- confirmations (RW5 #5)
+const DEFAULT_GRANTS = '若使用者管理員設了預設授權，那些帳號也會自動取得這個專案的權限（建立後可在第 5 步或專案的「成員」頁查看與調整）。';
+export function boardConfirmText(mode: 'create' | 'existing', name: string, boardId: string): string {
+  return mode === 'create'
+    ? `將在 Planka 建立新看板「${name.trim()}」並建立同名專案，你會是這個專案的 owner。${DEFAULT_GRANTS}`
+    : `將把 Planka 看板 ${boardId.trim()} 綁定成新專案，你會是這個專案的 owner；這個看板上人手建的卡片維持原狀，系統不會動它們。${DEFAULT_GRANTS}`;
+}
+
+/** GET /projects/{id}/repository (the project Repository page's binding). */
+export type RepoBinding = { project_id: string; repo_binding: 'local' | 'gitlab' | null; locked: boolean; can_change: boolean;
+  target: { id: string; connection_name: string; project_path: string; gitlab_project_id: number; check_ok: boolean; web_url: string | null } | null };
+/** Step 4 confirmation: the project's binding now (`null` = it could not be read) and what it becomes. */
+export function repositoryConfirmText(cur: RepoBinding | null, path: string): string {
+  const after = `之後整個專案（包括其他人建立的任務）都從 ${path} 取程式碼。`;
+  if (!cur) return `無法讀取專案目前的 repo 綁定。確認後專案會綁定 ${path}；如果專案原本綁了別的 repo，會被換成 ${path}，${after}`;
+  if (cur.repo_binding === null) return `專案目前沒有綁定 repo。確認後會綁定 ${path}（和專案 Repository 頁的綁定相同）。`;
+  if (cur.repo_binding === 'local') return `專案目前使用本機 repo（local）。確認後會換成 GitLab 的 ${path}，${after}`;
+  const now = cur.target?.project_path;
+  if (now === path) return `專案目前已經綁定 ${path}，確認後維持這個綁定。`;
+  return `專案目前綁定的是 ${now ?? '另一個 GitLab project'}${cur.target ? `（連線 ${cur.target.connection_name}）` : ''}。確認後會換成 ${path}，${after}`;
+}
+
+// ---------------------------------------------------------------- step 7 note (RW5 #6)
+/** The note leaves the form before the request goes out: if the Engine refuses it as sensitive (422 secret_detected) it is not left
+ * in the text area to be sent again as is. */
+export async function sendSpecAi(note: string, clear: () => void, send: (note: string | null) => Promise<unknown>): Promise<unknown> {
+  const snapshot = note.trim();
+  clear();
+  return send(snapshot ? snapshot : null);
+}
+
+// ---------------------------------------------------------------- step 2 result (RW5 #7)
+/** POST /assess answers 200 also when the assessment could not finish (complete: false): say so instead of 「評估完成」. */
+export function assessOutcome(imp: ProjectImport): { ok: boolean; text: string } {
+  const a = imp.assessment;
+  if (a?.complete) return { ok: true, text: '評估完成。' };
+  return { ok: false, text: `這次評估沒有完成：${a?.error ?? '原因不明'}。請確認問題後重新評估。` };
+}
+/** The test tool line: found / definitely none / unknown (the assessment did not get to read CI, package.json, Makefile). */
+export function toolText(item: AssessmentItem | undefined): { tool: string | null; state: 'found' | 'none' | 'unknown'; text: string } {
+  if (item && (item.status === 'pass' || item.status === 'warn') && typeof item.value === 'string' && item.value) {
+    return { tool: item.value, state: 'found', text: item.value };
+  }
+  if (item && item.status === 'fail') return { tool: null, state: 'none', text: '沒有偵測到（CI、package.json、Makefile 都沒有已知的測試指令）' };
+  return { tool: null, state: 'unknown', text: '無法判斷（這次評估沒有讀到 CI、package.json 或 Makefile）' };
+}
+
+// ---------------------------------------------------------------- step 5 account suggestions (RW5 #8)
+export type PeoplePage = { items: { username: string; disabled: boolean }[]; next_page: number | null };
+export const usersQuery = (q: string, page: number): string => `/users?q=${encodeURIComponent(q)}&page=${page}`;
+export function peopleState(r: { data?: PeoplePage; error?: unknown }): 'loading' | 'empty' | 'error' | 'ok' {
+  if (r.data) return r.data.items.some((p) => !p.disabled) ? 'ok' : 'empty';
+  return r.error ? 'error' : 'loading';
+}
+
 // ---------------------------------------------------------------- small pieces
 type Go = (p: string) => void;
 
+/** The page-level message of the wizard (errors after which the import is re-read; see `errorPlace`). */
+const Flash = createContext<((text: string | null) => void) | null>(null);
+
+type Done<T> = string | ((result: T) => { notice?: string; err?: string });
 function useAction(reload: () => void) {
+  const flash = useContext(Flash);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const run = async (fn: () => Promise<unknown>, done?: string): Promise<boolean> => {
-    setBusy(true); setErr(null); setNotice(null);
+  const run = async <T,>(fn: () => Promise<T>, done?: Done<T>): Promise<boolean> => {
+    setBusy(true); setErr(null); setNotice(null); flash?.(null);
     try {
-      await fn();
-      if (done) setNotice(done);
+      const result = await fn();
+      const out = typeof done === 'function' ? done(result) : { notice: done };
+      if (out.notice) setNotice(out.notice);
+      if (out.err) setErr(out.err);
       reload();
       return true;
     } catch (e) {
-      setErr(errorText(e));
+      if (errorPlace(e) === 'page' && flash) flash(errorText(e));
+      else setErr(errorText(e));
       if (reloadAfter(e)) reload();
       return false;
     } finally {
@@ -365,8 +533,7 @@ function RepoPanel({ imp }: PanelProps) {
 function AssessPanel({ imp, v, reload }: PanelProps) {
   const a = useAction(reload);
   const result = imp.assessment;
-  const tool = result?.items.find((i) => i.name === 'has_test_command');
-  const toolName = tool && typeof tool.value === 'string' ? tool.value : null;
+  const tool = toolText(result?.items.find((i) => i.name === 'has_test_command'));
   return (
     <div data-testid="import-assess">
       <p className="muted small">唯讀檢查 GitLab 上的 repo（不會改任何分支、MR 或 tag）。不合格的項目不會擋住匯入，但會說明後果。</p>
@@ -386,8 +553,8 @@ function AssessPanel({ imp, v, reload }: PanelProps) {
               ))}
             </tbody>
           </table>
-          <p className="small" data-testid="import-test-tool" data-tool={toolName ?? ''}>
-            偵測到的測試工具：{toolName ? <strong>{toolName}</strong> : '沒有偵測到（CI、package.json、Makefile 都沒有已知的測試指令）'}
+          <p className="small" data-testid="import-test-tool" data-tool={tool.tool ?? ''} data-state={tool.state}>
+            偵測到的測試工具：{tool.state === 'found' ? <strong>{tool.text}</strong> : tool.text}
           </p>
           {result.first_task_suggestion && <p className="imp-note" data-testid="import-first-task">{result.first_task_suggestion}</p>}
           <p className="muted small">評估時間：{fmt(result.checked_at)}</p>
@@ -396,7 +563,10 @@ function AssessPanel({ imp, v, reload }: PanelProps) {
       {v.actions.includes('assess') && (
         <div className="imp-actions">
           <button type="button" data-testid="import-assess-run" disabled={a.busy}
-            onClick={() => void a.run(() => post(`/imports/${imp.id}/assess`, {}), '評估完成。')}>
+            onClick={() => void a.run(() => post<ProjectImport>(`/imports/${imp.id}/assess`, {}), (r) => {
+              const o = assessOutcome(r);
+              return o.ok ? { notice: o.text } : { err: o.text };
+            })}>
             {a.busy ? '評估中…（讀取 GitLab，可能要幾秒）' : result ? '重新評估' : '評估'}
           </button>
         </div>
@@ -469,9 +639,7 @@ function BoardPanel({ imp, st, v, reload }: PanelProps) {
       {!confirm && <div className="imp-actions"><button type="submit" data-testid="import-board-submit" disabled={a.busy}>{mode === 'create' ? '建立看板' : '綁定看板'}</button></div>}
       {confirm && (
         <Confirm testid="import-board" busy={a.busy} onNo={() => setConfirm(false)} onYes={() => void send()}
-          text={mode === 'create'
-            ? `將在 Planka 建立新看板「${name.trim()}」並建立同名專案，你會是這個專案的 owner。`
-            : `將把 Planka 看板 ${boardId.trim()} 綁定成新專案（套用預設授權），你會是這個專案的 owner；這個看板上人手建的卡片維持原狀，系統不會動它們。`} />
+          text={boardConfirmText(mode, name, boardId)} />
       )}
       <Feedback err={a.err} notice={a.notice} testid="import-board" />
     </form>
@@ -480,7 +648,18 @@ function BoardPanel({ imp, st, v, reload }: PanelProps) {
 
 function RepositoryPanel({ imp, st, v, reload, go }: PanelProps) {
   const a = useAction(reload);
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const [reading, setReading] = useState(false);
   const failed = st.code === 'target_not_checked' ? failedChecks(st.reason) : [];
+  /** Another owner may have bound a different repo on the Repository page: read the binding now and say what changes. */
+  const ask = async () => {
+    setReading(true);
+    let cur: RepoBinding | null = null;
+    try { cur = imp.project_id ? await api<RepoBinding>(`/projects/${imp.project_id}/repository`) : null; } catch { cur = null; }
+    setReading(false);
+    setConfirm(repositoryConfirmText(cur, imp.repo_target?.project_path ?? '這個 repo target'));
+  };
+  const bind = async () => { await a.run(() => put(`/imports/${imp.id}/repository`, {}), 'repo 已綁定。'); setConfirm(null); };
   return (
     <div data-testid="import-repository">
       <p className="small">綁定的 repo：<code>{imp.repo_target?.project_path ?? '—'}</code>（和專案 Repository 頁的綁定相同）。</p>
@@ -494,11 +673,14 @@ function RepositoryPanel({ imp, st, v, reload, go }: PanelProps) {
         </div>
       )}
       {st.status === 'done' && <p className="small" data-testid="import-repository-done">repo 已綁定到這個專案。</p>}
-      {v.actions.includes('bind_repository') && (
+      {v.actions.includes('bind_repository') && confirm === null && (
         <div className="imp-actions">
-          <button type="button" data-testid="import-bind-repo" disabled={a.busy}
-            onClick={() => void a.run(() => put(`/imports/${imp.id}/repository`, {}), 'repo 已綁定。')}>{a.busy ? '綁定中…' : '綁定 repo'}</button>
+          <button type="button" data-testid="import-bind-repo" disabled={a.busy || reading} onClick={() => void ask()}>
+            {reading ? '讀取目前的綁定…' : '綁定 repo'}</button>
         </div>
+      )}
+      {v.actions.includes('bind_repository') && confirm !== null && (
+        <Confirm testid="import-repository" busy={a.busy} onNo={() => setConfirm(null)} onYes={() => void bind()} text={confirm} />
       )}
       <Feedback err={a.err} notice={a.notice} testid="import-repository" />
     </div>
@@ -511,11 +693,33 @@ function GrantsPanel({ imp, st, v, reload, go, me }: PanelProps) {
   const listId = useId();
   const [rows, setRows] = useState<GrantRow[]>([{ username: '', role: 'operator' }]);
   const [confirm, setConfirm] = useState(false);
-  const isUserAdmin = !!me?.roles.includes('user_admin');
-  const people = usePoll(() => (isUserAdmin && v.actions.includes('add_grants') ? api<{ items: { username: string; disabled: boolean }[] }>('/users')
-    : Promise.resolve({ items: [] })), 0, [isUserAdmin]);
+  const [keep, setKeep] = useState(false);
+  // Account suggestions (user_admin only: GET /users is theirs): searched by what is typed, 50 per page with 「更多」.
+  const search = !!me?.roles.includes('user_admin') && v.actions.includes('add_grants');
+  const [q, setQ] = useState('');
+  const [typed, setTyped] = useState('');
+  useEffect(() => { const t = window.setTimeout(() => setQ(typed.trim()), 300); return () => window.clearTimeout(t); }, [typed]);
+  const people = usePoll(() => (search ? api<PeoplePage>(usersQuery(q, 1)) : Promise.resolve({ items: [], next_page: null } as PeoplePage)), 0, [search, q]);
+  const [more, setMore] = useState<PeoplePage | null>(null);
+  const [moreErr, setMoreErr] = useState(false);
+  useEffect(() => { setMore(null); setMoreErr(false); }, [people.data]);
+  const suggestions = [...(people.data?.items ?? []), ...(more?.items ?? [])].filter((p) => !p.disabled);
+  const nextPage = more ? more.next_page : people.data?.next_page ?? null;
+  const loadMore = async () => {
+    if (!nextPage) return;
+    setMoreErr(false);
+    try {
+      const page = await api<PeoplePage>(usersQuery(q, nextPage));
+      setMore({ items: [...(more?.items ?? []), ...page.items], next_page: page.next_page });
+    } catch { setMoreErr(true); }
+  };
+  const pState = peopleState(people);
   const current = st.grants ?? [];
-  const set = (i: number, r: Partial<GrantRow>) => { setRows(rows.map((x, j) => (j === i ? { ...x, ...r } : x))); setConfirm(false); };
+  const set = (i: number, r: Partial<GrantRow>) => {
+    setRows(rows.map((x, j) => (j === i ? { ...x, ...r } : x))); setConfirm(false);
+    if (r.username !== undefined) setTyped(r.username);
+  };
+  const keepStep = async () => { await a.run(() => put(`/imports/${imp.id}/grants`, { grants: [] }), '第 5 步已完成，沒有新增任何人。'); setKeep(false); };
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const p = grantProblem(rows, me?.username ?? '');
@@ -556,7 +760,17 @@ function GrantsPanel({ imp, st, v, reload, go, me }: PanelProps) {
               {rows.length > 1 && <button type="button" className="link" data-testid="import-grant-remove-row" onClick={() => { setRows(rows.filter((_, j) => j !== i)); setConfirm(false); }}>移除這一列</button>}
             </div>
           ))}
-          <datalist id={listId}>{(people.data?.items ?? []).filter((p) => !p.disabled).map((p) => <option key={p.username} value={p.username} />)}</datalist>
+          <datalist id={listId}>{suggestions.map((p) => <option key={p.username} value={p.username} />)}</datalist>
+          {search && (
+            <p className="muted small" data-testid="import-grant-people" data-state={pState} role="status">
+              {pState === 'loading' && '載入帳號建議中…'}
+              {pState === 'empty' && (q ? `找不到符合「${q}」的帳號；仍可直接輸入帳號。` : '沒有可以建議的帳號；仍可直接輸入帳號。')}
+              {pState === 'error' && <>帳號建議載入失敗；仍可直接輸入帳號。<button type="button" className="link" data-testid="import-grant-people-retry" onClick={people.reload}>重試</button></>}
+              {pState === 'ok' && `輸入帳號時會列出符合的帳號（目前 ${suggestions.length} 個${q ? `，符合「${q}」` : ''}）。`}
+              {pState === 'ok' && nextPage && <button type="button" className="link" data-testid="import-grant-people-more" onClick={() => void loadMore()}>列出更多帳號</button>}
+              {moreErr && '（更多帳號載入失敗，請再按一次）'}
+            </p>
+          )}
           {!confirm && (
             <div className="imp-actions">
               <button type="button" className="link" data-testid="import-grant-add-row" disabled={rows.length >= 50}
@@ -569,6 +783,16 @@ function GrantsPanel({ imp, st, v, reload, go, me }: PanelProps) {
               text={`將把 ${rows.map((r) => `${r.username.trim()}（${r.role}）`).join('、')} 加入這個專案；已經在專案裡的人會改成這裡選的角色。他們之後就能依角色看到或操作這個專案。`} />
           )}
         </form>
+      )}
+      {v.actions.includes('keep_grants') && !confirm && (
+        keep ? (
+          <Confirm testid="import-grants-keep" busy={a.busy} onNo={() => setKeep(false)} onYes={() => void keepStep()}
+            text="不加入任何人，直接把第 5 步標成完成；專案目前的成員（上面列出的）維持原本的權限。之後仍可在這裡或專案的「成員」頁加人。" />
+        ) : (
+          <div className="imp-actions">
+            <button type="button" className="link" data-testid="import-grants-keep" disabled={a.busy} onClick={() => setKeep(true)}>不新增，完成這一步</button>
+          </div>
+        )
       )}
       <Feedback err={a.err} notice={a.notice} testid="import-grants" />
     </div>
@@ -598,8 +822,10 @@ function AgentsPanel({ imp, st, v, reload }: { imp: AnyImport; st: ImportStep; v
   const all = usePoll(() => (canAssign ? api<{ items: Agent[] }>('/agents') : Promise.resolve({ items: [] as Agent[] })), 0, [canAssign]);
   const [picked, setPicked] = useState<string[]>([]);
   const [confirm, setConfirm] = useState(false);
+  const [keep, setKeep] = useState(false);
   const [copied, setCopied] = useState(false);
   const c = agentChoices(st, all.data?.items);
+  const keepStep = async () => { await a.run(() => put(`/imports/${imp.id}/agents`, { agent_ids: [] }), '第 6 步已完成，沒有新增 agent。'); setKeep(false); };
   const url = shareUrl(origin(), imp.id);
   const copy = async () => {
     try { await navigator.clipboard.writeText(url); setCopied(true); } catch { setCopied(false); }
@@ -651,10 +877,18 @@ function AgentsPanel({ imp, st, v, reload }: { imp: AnyImport; st: ImportStep; v
                 ))}
               </fieldset>
             )}
-          {!confirm && (
+          {!confirm && !keep && (
             <div className="imp-actions">
               <button type="button" data-testid="import-agents-submit" disabled={a.busy || picked.length === 0} onClick={() => setConfirm(true)}>指派選取的 agent</button>
+              {v.actions.includes('keep_agents') && (
+                <button type="button" className="link" data-testid="import-agents-keep" disabled={a.busy} onClick={() => setKeep(true)}>不新增，完成這一步</button>
+              )}
             </div>
+          )}
+          {keep && (
+            <Confirm testid="import-agents-keep" busy={a.busy} onNo={() => setKeep(false)} onYes={() => void keepStep()}
+              text={`不指派新的 agent，直接把第 6 步標成完成；已指派的 agent 維持不變。${c.missing.length > 0
+                ? `目前仍缺少具備 ${c.missing.join('、')} 能力的可接工 agent，任務會停在那個階段，之後可以再回來指派。` : ''}`} />
           )}
           {confirm && (
             <Confirm testid="import-agents" busy={a.busy} onNo={() => setConfirm(false)} onYes={() => void send()}
@@ -674,10 +908,8 @@ function SpecPanel({ imp, st, v, reload, go }: PanelProps) {
   const [note, setNote] = useState('');
   const [confirmSelf, setConfirmSelf] = useState(false);
   const state = st.spec_state ?? null;
-  const ask = () => void a.run(async () => {
-    await put(`/imports/${imp.id}/spec`, { mode: 'ai', note: note.trim() ? note.trim() : null });
-    setNote('');
-  }, '已請求 AI 起草，規劃 agent 領取後會開始。');
+  const ask = () => void a.run(() => sendSpecAi(note, () => setNote(''), (n) => put(`/imports/${imp.id}/spec`, { mode: 'ai', note: n })),
+    '已請求 AI 起草，規劃 agent 領取後會開始。');
   const self = async () => { await a.run(() => put(`/imports/${imp.id}/spec`, { mode: 'self' }), '已選擇自己寫第一份規格。'); setConfirmSelf(false); };
   return (
     <div data-testid="import-spec" data-spec-state={state ?? ''} data-mode={st.mode ?? ''}>
@@ -756,28 +988,41 @@ function StepItem({ st, v, open, onToggle, children }: { st: ImportStep; v: Step
 }
 
 /** The import as the Engine sent it: the seven steps (or only step 6 for `view: "fleet_admin"`), or the finished page. */
-export function ImportView({ imp, me, reload, go }: { imp: AnyImport; me: Me | null; reload: () => void; go: Go }) {
+export function ImportView({ imp, me, reload, go, meError = false }: { imp: AnyImport; me: Me | null; reload: () => void; go: Go;
+  meError?: boolean }) {
   const roles = me?.roles ?? [];
-  const ctx: StepCtx = { canEdit: imp.view === 'full' && imp.can_edit, fleetAdmin: roles.includes('fleet_admin') };
+  const owner = imp.view === 'full' ? ownerState(imp, me) : 'n/a';
+  const ctx: StepCtx = { canEdit: imp.view === 'full' && imp.can_edit, fleetAdmin: roles.includes('fleet_admin'), owner: owner === 'yes' || owner === 'n/a' };
   const target = openStepOf(imp);
   const [open, setOpen] = useState<number | null>(target);
   useEffect(() => { setOpen(target); }, [target]);
-  const spec = imp.steps.find((x) => x.key === 'spec');
-  const drafting = specInProgress(spec);
-  useEffect(() => {
-    if (!drafting) return undefined;
-    const t = window.setInterval(reload, 5000);
-    return () => window.clearInterval(t);
-  }, [drafting, reload]);
+  const [flash, setFlash] = useState<string | null>(null);
   const toggle = (n: number) => setOpen(open === n ? null : n);
+  const notes = (
+    <>
+      {meError && (
+        <div className="banner error" role="alert" data-testid="import-me-error">
+          無法確認你的帳號身分（帳號資訊載入失敗），需要身分判斷的操作暫時隱藏。請重新整理頁面再試。
+        </div>
+      )}
+      {flash && (
+        <div className="banner error" role="alert" data-testid="import-flash">
+          {flash}
+          <button type="button" className="link" data-testid="import-flash-close" onClick={() => setFlash(null)}>知道了</button>
+        </div>
+      )}
+    </>
+  );
 
   if (imp.view === 'fleet_admin') {
     const st = imp.steps[0];
     return (
+      <Flash.Provider value={setFlash}>
       <section className="imp-page" data-testid="import-page" data-view="fleet_admin" data-import-id={imp.id}>
         <Crumbs go={go} trail={imp.project_name ?? '匯入'} />
         <h1>指派 agent：<span data-testid="import-project-name">{imp.project_name ?? '（專案尚未建立）'}</span></h1>
         <p className="muted small">這筆匯入由別人進行，你只需要完成第 6 步（指派可接這個專案的 agent）。</p>
+        {notes}
         <ol className="imp-steps">
           {st && (() => {
             const v = stepView(st, ctx);
@@ -789,12 +1034,14 @@ export function ImportView({ imp, me, reload, go }: { imp: AnyImport; me: Me | n
           })()}
         </ol>
       </section>
+      </Flash.Provider>
     );
   }
 
   const done = imp.steps.filter((x) => x.status === 'done').length;
   const title = imp.repo_target?.project_path ?? '匯入';
   return (
+    <Flash.Provider value={setFlash}>
     <section className="imp-page" data-testid="import-page" data-view="full" data-import-id={imp.id} data-complete={imp.complete ? 'true' : 'false'}>
       <Crumbs go={go} trail={title} />
       <h1>匯入既有專案：<code>{title}</code></h1>
@@ -802,6 +1049,13 @@ export function ImportView({ imp, me, reload, go }: { imp: AnyImport; me: Me | n
         由 {imp.created_by ?? '—'} 於 {fmt(imp.created_at)} 開始・七步已完成 {done} 步・最後更新 {fmt(imp.updated_at)}
       </p>
       {!imp.can_edit && <p className="imp-note small" data-testid="import-readonly">只有開始這筆匯入的人（而且仍有 project_creator 或 repo_admin 角色）能執行步驟；你可以查看進度。</p>}
+      {imp.can_edit && owner === 'no' && (
+        <p className="imp-note small" data-testid="import-not-owner">
+          你目前不是這個專案的 owner（可能被其他 owner 調整過權限），第 4 步綁 repo、第 5 步授權、第 7 步第一份規格只能查看。
+          需要繼續時，請專案的 owner 把你設回 owner，或由 owner 到專案頁完成這些設定。
+        </p>
+      )}
+      {notes}
       {imp.complete && imp.project_id && (
         <div className="card" data-testid="import-complete">
           <h2>匯入完成</h2>
@@ -825,6 +1079,7 @@ export function ImportView({ imp, me, reload, go }: { imp: AnyImport; me: Me | n
         })}
       </ol>
     </section>
+    </Flash.Provider>
   );
 }
 
@@ -861,6 +1116,13 @@ function ImportList({ go, me }: { go: Go; me: Me }) {
   const [loadingMore, setLoadingMore] = useState(false);
   const [starting, setStarting] = useState(false);
   const [startErr, setStartErr] = useState<string | null>(null);
+  const [startNote, setStartNote] = useState<string | null>(null);
+  const starter = useRef<ReturnType<typeof createStarter> | null>(null);
+  useEffect(() => {
+    const s = createStarter((target, key) => post<ProjectImport>('/imports', { repo_target_id: target }, key));
+    starter.current = s;
+    return () => s.cancel();   // left the page: a late answer must not navigate
+  }, []);
   useEffect(() => { setMore(null); }, [first.data]);
   const items = [...(first.data?.items ?? []), ...(more?.items ?? [])].filter((x, i, all) => all.findIndex((y) => y.id === x.id) === i);
   const cursor = more ? more.cursor : first.data?.next_cursor ?? null;
@@ -874,15 +1136,15 @@ function ImportList({ go, me }: { go: Go; me: Me }) {
     setLoadingMore(false);
   };
   const start = async (id: string) => {
-    setStarting(true); setStartErr(null);
-    try {
-      const res = await post<ProjectImport>('/imports', { repo_target_id: id });
-      go(`/projects/import/${res.id}`);
-    } catch (e) {
-      setStartErr(errorText(e));
-      targets.reload();
-    }
+    const s = starter.current;
+    if (!s) return;
+    setStarting(true); setStartErr(null); setStartNote(null);
+    const o = await s.start(id);
+    if (o.kind === 'gone') return;
     setStarting(false);
+    if (o.kind === 'ok') { go(`/projects/import/${o.id}`); return; }
+    if (o.kind === 'unknown') { setStartNote(o.text); first.reload(); } else setStartErr(o.text);
+    targets.reload();
   };
   return (
     <section className="imp-page" data-testid="import-list-page" data-user={me.username}>
@@ -892,10 +1154,11 @@ function ImportList({ go, me }: { go: Go; me: Me }) {
       <article className="card" data-testid="import-start">
         <h2>開始匯入</h2>
         <p className="muted small">從已登記、測試連線已連上的 repo target 選一個。</p>
-        {targets.error && !targets.data ? <Banner text={errorText(targets.error)} />
+        {targets.error && !targets.data ? ([403, 404].includes(targets.error.status) ? <Denied error={targets.error} /> : <Banner text={errorText(targets.error)} />)
           : !targets.data ? <p className="muted imp-state" data-testid="import-targets-loading">載入中…</p>
           : <TargetPicker items={targets.data.items} busy={starting} onStart={(id) => void start(id)} go={go} />}
         {startErr && <div className="banner error" role="alert" data-testid="import-start-error">{startErr}</div>}
+        {startNote && <p className="imp-note" role="status" data-testid="import-start-pending">{startNote}</p>}
       </article>
       <article className="card" data-testid="import-list">
         <h2>進行中</h2>
@@ -915,20 +1178,49 @@ function ImportList({ go, me }: { go: Go; me: Me }) {
   );
 }
 
-function ImportDetail({ importId, go, me }: { importId: string; go: Go; me: Me | null }) {
-  const { data, error, reload } = usePoll(() => api<AnyImport>(`/imports/${importId}`), 15000, [importId]);
+/** The import, re-read by one `createPoller` (5 s while step 7 drafts, 15 s otherwise). */
+function useImportPoll(importId: string): { data?: AnyImport; error?: ApiError; reload: () => void } {
+  const [state, setState] = useState<{ data?: AnyImport; error?: ApiError }>({});
+  const poller = useRef<{ reload: () => void } | null>(null);
+  useEffect(() => {
+    setState({});
+    const p = createPoller<AnyImport>({
+      fetch: () => api<AnyImport>(`/imports/${importId}`), interval: pollInterval,
+      onData: (data) => setState({ data }),
+      onError: (error) => {
+        const clear = [401, 403, 404].includes(error.status);
+        setState((s) => ({ data: clear ? undefined : s.data, error }));
+        if (error.status === 401) window.location.assign(`/login?next=${encodeURIComponent(window.location.pathname)}`);
+      },
+      timers: { set: (fn, ms) => window.setTimeout(fn, ms), clear: (id) => window.clearTimeout(id) },
+    });
+    poller.current = p;
+    p.start();
+    return () => { p.stop(); if (poller.current === p) poller.current = null; };
+  }, [importId]);
+  const reload = useCallback(() => poller.current?.reload(), []);
+  return { ...state, reload };
+}
+
+function ImportDetail({ importId, go, me, meError }: { importId: string; go: Go; me: Me | null; meError: boolean }) {
+  const { data, error, reload } = useImportPoll(importId);
   if (error && !data) {
     if (error.status === 403 || error.status === 404) return <section className="imp-page" data-testid="import-denied"><Crumbs go={go} trail="匯入" /><Denied error={error} /></section>;
     return <section className="imp-page"><Crumbs go={go} trail="匯入" /><Banner text={errorText(error)} /></section>;
   }
   if (!data) return <section className="imp-page"><Crumbs go={go} trail="匯入" /><p className="muted imp-state" data-testid="import-loading">載入中…</p></section>;
-  return <ImportView imp={data} me={me} reload={reload} go={go} />;
+  return (
+    <>
+      {error && <div data-testid="import-poll-warning"><Denied error={error} /></div>}
+      <ImportView imp={data} me={me} reload={reload} go={go} meError={meError} />
+    </>
+  );
 }
 
 /** `/projects/import` (list and start) and `/projects/import/:id` (the seven steps). */
 export function ImportPage({ importId, go }: { importId: string | null; go: (p: string) => void }) {
   const me = usePoll(() => api<Me>('/me'), 0, []);
-  if (importId) return <ImportDetail importId={importId} go={go} me={me.data ?? null} />;
+  if (importId) return <ImportDetail importId={importId} go={go} me={me.data ?? null} meError={!!me.error && !me.data} />;
   if (me.error && !me.data) return <section className="imp-page"><Crumbs go={go} /><Denied error={me.error} /></section>;
   if (!me.data) return <section className="imp-page"><Crumbs go={go} /><p className="muted imp-state" data-testid="import-loading">載入中…</p></section>;
   if (!canImport(me.data.roles)) {
