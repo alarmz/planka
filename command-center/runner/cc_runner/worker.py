@@ -32,7 +32,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from cc_runner import live, normalize, workspace
+from cc_runner import live, normalize, plan, workspace
 
 log = logging.getLogger("cc_runner")
 ENV_ALLOW = ("PATH", "LANG", "LC_ALL", "TZ")
@@ -199,6 +199,8 @@ class Attempt:
                 time.sleep(1)
                 continue
             self.last_ok = time.monotonic()
+            if st == 409 and path.endswith("/proposals") and isinstance(resp, dict) and resp.get("code") in ("proposal_limit", "owner_required"):
+                return st, resp
             if st in LOST_STATUS:
                 self.lost.set()
                 raise LeaseLost(f"HTTP {st} " + str((resp or {}).get("message") if isinstance(resp, dict) else resp))
@@ -302,7 +304,7 @@ class Attempt:
     def prepare_workspace(self) -> bool:
         """Source bundle from the Engine → own checkout (dev: base, writable; stages: candidate, read-only)."""
         st, src = self.call(f"/attempts/{self.id}/source", {"epoch": self.epoch, "fencing_token": self.token})
-        want = self.base_sha if self.stage == "dev" else self.candidate_sha
+        want = self.base_sha if self.stage in ("dev", "plan") else self.candidate_sha
         if st != 200 or not isinstance(src, dict) or src.get("sha") != want:
             log.warning("attempt %s: source refused HTTP %s", self.id, st)
             return False
@@ -394,6 +396,8 @@ class Attempt:
                 line = line.rstrip("\n")
                 if not line.strip():
                     continue
+                if self.stage == "dev" and (text := normalize.message_text(self.a.dialect, line)) and plan.suggest(self, text):
+                    continue
                 rawf.write(json.dumps({"seq": self.seq, "line": normalize.redact(line)}) + "\n")
                 rawf.flush()
                 ev = normalize.normalize_line(self.a.dialect, line, self.ctx())
@@ -445,6 +449,9 @@ class Attempt:
                 body = {"epoch": self.epoch, "fencing_token": self.token, "exit_code": 143, "head_sha": None, "tree_clear": True,
                         "failure_class": "canceled" if self.stop_reason == "cancel" else self.stop_reason}
                 self.call(f"/attempts/{self.id}/finish", body, key=f"runner-finish-{self.id}")
+                return
+            if self.stage == "plan":
+                plan.run(self)
                 return
             self.run_provider()
         except (LeaseLost, Fenced) as e:  # lost before the provider started: nothing to stop
