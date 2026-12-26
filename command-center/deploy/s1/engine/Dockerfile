@@ -17,7 +17,9 @@ COPY --chown=root:root web/dist /app/web/dist
 # ADR-0012 §2: synthetic fixture conversation of the fake-profile discussion agent (used only when CC_SPEC_AGENT=fixture)
 COPY --chown=root:root tests/fixtures/spec_conversation /app/fixtures/spec_conversation
 # Read-only for the runtime user regardless of the build host umask (S3 RED run d687bd50 served 0600 assets).
-RUN chmod -R a+rX,go-w /app/engine /app/web/dist /app/fixtures
+# ADR-0025 §2.4: the accepted ADRs, the only repository documents an administrator may archive to Notion
+COPY --chown=root:root docs/adr /app/docs/adr
+RUN chmod -R a+rX,go-w /app/engine /app/web/dist /app/fixtures /app/docs
 USER 10001
 WORKDIR /app
 EXPOSE 8000

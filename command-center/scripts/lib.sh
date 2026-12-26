@@ -22,6 +22,10 @@ if [ "$_deploy" = s1 ]; then
   _ev=s1; [ "$_lc" = trial ] && _ev=trial
   export CC_EVIDENCE_DIR="${CC_EVIDENCE_DIR:-$STATE_DIR/evidence-$_ev}"
   export CC_ENGINE_IMAGE="${CC_ENGINE_IMAGE:-cc-engine:$_ev-local}"
+  # Server-side secret files of this stack's Engine (GitLab, AD, Notion master key): mounted read-only, read through the
+  # host user's group. The trial stack has its own directory.
+  _sec=secrets; [ "$_lc" = trial ] && _sec=secrets-trial
+  export CC_SECRETS_HOST_DIR="${CC_SECRETS_HOST_DIR:-$STATE_DIR/$_sec}" CC_HOST_GID="${CC_HOST_GID:-$(id -g)}"
 fi
 is_engine_stack() { [ "$_deploy" = s1 ]; }
 export CC_STACK_NAME="${CC_STACK_NAME:-$_stack}"
@@ -61,14 +65,19 @@ sync_gitlab_secrets() {
     put ca.crt < "$CC_GITLAB_CA_FILE"
   )
 }
+# Test-only overlays of the ccs1 Engine stack, each present only after its own script provisioned it.
+s1_test_stack() { [ "$COMPOSE_FILE" = "$CC_ROOT/deploy/s1/compose.yml" ] && [ "$CC_STACK_NAME" = ccs1 ] && [ "$_lc" != trial ]; }
+ldap_overlay() { s1_test_stack && [ -f "$STATE_DIR/ldap.env" ]; }                 # ADR-0023 §2.7: scripts/ldap-up.sh
+notion_fake_overlay() { s1_test_stack && [ -f "$STATE_DIR/notion-fake.env" ]; }   # ADR-0025 §3: scripts/notion-fake.sh
 dc() {
+  local args=(-f "$COMPOSE_FILE" --env-file "$ENV_FILE")
   if gitlab_overlay; then
     sync_gitlab_secrets
-    CC_SECRETS_HOST_DIR="$STATE_DIR/secrets" CC_HOST_GID="$(id -g)" \
-    docker compose -f "$COMPOSE_FILE" -f "$CC_ROOT/deploy/s4/engine-gitlab.yml" --env-file "$ENV_FILE" --env-file "$STATE_DIR/gitlab.env" "$@"
-  else
-    docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"
+    args+=(-f "$CC_ROOT/deploy/s4/engine-gitlab.yml" --env-file "$STATE_DIR/gitlab.env")
   fi
+  if ldap_overlay; then args+=(-f "$CC_ROOT/deploy/s1/ldap/compose.yml" --env-file "$STATE_DIR/ldap.env"); fi
+  if notion_fake_overlay; then args+=(-f "$CC_ROOT/deploy/s1/notion-fake.yml" --env-file "$STATE_DIR/notion-fake.env"); fi
+  docker compose "${args[@]}" "$@"
 }
 wait_healthy() {
   local deadline=$(( $(date +%s) + ${1:-180} ))

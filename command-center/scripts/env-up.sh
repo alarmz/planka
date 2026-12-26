@@ -4,6 +4,13 @@
 guard_not_production
 mkdir -p "$STATE_DIR"; chmod 700 "$STATE_DIR"
 if is_engine_stack; then mkdir -p "$CC_EVIDENCE_DIR"; chmod 755 "$CC_EVIDENCE_DIR"; fi   # ADR-0016 §2
+if is_engine_stack; then
+  # Secret files of this stack's Engine. ADR-0025 §2.1: the key that encrypts integration secrets is a server file, made
+  # once and never overwritten or printed (32 random bytes; group-readable because the container reads through the group).
+  mkdir -p "$CC_SECRETS_HOST_DIR"; chmod 750 "$CC_SECRETS_HOST_DIR"
+  [ -e "$CC_SECRETS_HOST_DIR/master.key" ] || (umask 027; set -C; openssl rand 32 > "$CC_SECRETS_HOST_DIR/master.key")
+  chmod 640 "$CC_SECRETS_HOST_DIR/master.key"
+fi
 if [ ! -f "$ENV_FILE" ]; then
   umask 077
   { echo "CC_SECRET_KEY=$(openssl rand -hex 32)"
