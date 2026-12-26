@@ -45,9 +45,10 @@ tags:
 paths:
   /auth/login:
     post: { tags: [health], operationId: login, security: [],
-      description: "Independent Command Center login (SPEC §2); sets cc_session cookie (HttpOnly, SameSite=Strict). Never trusts a browser-supplied user id.",
+      description: "Independent Command Center login (SPEC §2); sets cc_session cookie (HttpOnly, SameSite=Strict). Never trusts a browser-supplied user id. 400: a field is too long or malformed. 503 ad_unavailable: the directory could not be asked (ADR-0023 §2.1); nothing is said about the password.",
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [username, password], additionalProperties: false, properties: { username: { type: string, maxLength: 128 }, password: { type: string, maxLength: 256 } } } } } },
-      responses: { '200': { description: logged in }, '401': { $ref: '#/components/responses/Error' }, '429': { $ref: '#/components/responses/Error' } } }
+      responses: { '200': { description: logged in }, '400': { $ref: '#/components/responses/Error' }, '401': { $ref: '#/components/responses/Error' }, '429': { $ref: '#/components/responses/Error' },
+        '503': { $ref: '#/components/responses/Error' } } }
   /auth/logout:
     post: { tags: [health], operationId: logout,
       description: "Ends the cc_session (server-side session row deleted, cookie cleared). Idempotent.",

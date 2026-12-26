@@ -17,7 +17,7 @@ import { InsightsPage } from './insights';
 import { MilestoneSelect, MilestonesPage } from './milestones';
 import { Palette, PaletteButton } from './palette';
 import { NAV_EVENT } from './route';
-import { Login, NoAccessHint, PasswordGate, type Me } from './login';
+import { Login, LogoutButton, NoAccessHint, PasswordGate, type Me } from './login';
 import { AuthSettingsPage } from './p2-auth';
 import { ImportPage } from './p2-import';
 import { ArchiveButton, IntegrationsPage, ProjectNotionPage } from './p2-notion';
@@ -85,7 +85,6 @@ function Shell({ children, go }: { children: ReactNode; go: (p: string) => void 
   const nav = (to: string, label: string, testid: string) => (
     <a href={to} data-testid={testid} onClick={(e) => { e.preventDefault(); go(to); }}>{label}</a>
   );
-  const logout = async () => { await api('/auth/logout', { method: 'POST' }).catch(() => undefined); window.location.assign('/login'); };
   const mode = shellMode(me);
   // Nothing of the signed-in app is rendered before the Engine said who this is (review P2-RW4 #1).
   if (mode === 'loading') return <div className="app" data-testid="shell-loading"><main><p className="muted">載入中…</p></main></div>;
@@ -119,7 +118,7 @@ function Shell({ children, go }: { children: ReactNode; go: (p: string) => void 
           {has('user_admin') && nav('/settings/users', '使用者', 'nav-users')}
           {has('user_admin') && nav('/settings/auth', '登入設定', 'nav-auth')}
         </nav>
-        <div className="top-right"><PaletteButton /><SyncStatus /><button className="link" onClick={logout}>登出</button></div>
+        <div className="top-right"><PaletteButton /><SyncStatus /><LogoutButton /></div>
       </header>
       <main>
         <PasswordGate me={me.data ?? null}><PollWarnings>{children}</PollWarnings></PasswordGate>
