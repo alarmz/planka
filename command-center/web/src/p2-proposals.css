@@ -22,5 +22,7 @@ label.p2-check { flex-direction: row; align-items: center; gap: 8px; font-weight
 .banner.p2-warn { background: var(--bg); color: var(--warn); border: 1px solid var(--warn); }
 .pill.p2-ai-mark { margin-left: 6px; color: var(--accent); border: 1px solid var(--accent); background: var(--card); cursor: help; }
 .pill.p2-ai-mark:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.p2-notes { list-style: none; padding: 8px 12px; margin: 0; display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
+.p2-line { display: block; margin-top: 6px; }
 .p2-ai-draft { margin: 0 0 12px; }
 .p2-ai-draft .banner { margin: 0 0 12px; }
