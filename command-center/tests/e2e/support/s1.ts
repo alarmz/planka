@@ -227,8 +227,15 @@ export const taskPageUrl = (projectId: string, taskId: string) => `${engineUrl()
 let ownerCtx: Promise<EngineApi> | undefined;
 export async function approveAsOwner(projectId: string, approvalId: string) {
   engineAdmin('grant', '--username', s1Env().CC_OWNER_USERNAME, '--project-id', projectId, '--role', 'owner');
-  ownerCtx ??= request.newContext().then((ctx) => engineLogin(ctx, 'owner'));
-  const owner = await ownerCtx;
+  const signIn = () => request.newContext().then((ctx) => engineLogin(ctx, 'owner'));
+  ownerCtx ??= signIn();
+  let owner = await ownerCtx;
+  // The session is kept for the whole run, and the Engine ends an account's sessions when one of its global roles is taken
+  // away (a case that lends the owner a role and takes it back does that): sign in again instead of failing here.
+  if ((await owner.get('/me')).status === 401) {
+    ownerCtx = signIn();
+    owner = await ownerCtx;
+  }
   const appr = await owner.ok<{ digest: string; version: number }>(`/approvals/${approvalId}`);
   const r = await owner.post(`/approvals/${approvalId}/decision`, { decision: 'approve', digest: appr.digest, expected_version: appr.version });
   expect(r.status, `owner approve HTTP ${r.status} ${brief(r.body)}`).toBe(200);
