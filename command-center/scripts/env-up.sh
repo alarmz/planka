@@ -31,7 +31,9 @@ if [ ! -f "$ENV_FILE" ]; then
 fi
 if is_engine_stack; then
   # ADR-0012 §1: synthetic project owner and viewer identities, added to an existing env file when missing (0600 kept)
-  for r in OWNER VIEWER; do
+  # USERADMIN (ADR-0026 §2.1): the stack's standing user administrator. The last active one cannot be removed, so tests
+  # that lend the role to another identity can always take it back.
+  for r in OWNER VIEWER USERADMIN; do
     grep -q "^CC_${r}_USERNAME=" "$ENV_FILE" || ( umask 077; lc="$(echo "$r" | tr 'A-Z' 'a-z')"
       { echo "CC_${r}_USERNAME=cc_$lc"; echo "CC_${r}_PASSWORD=$(openssl rand -hex 12)Aa1!"; } >> "$ENV_FILE"; )
   done
@@ -44,6 +46,8 @@ if is_engine_stack; then
     bash "$CC_ROOT/scripts/engine-admin.sh" ensure-user --username "$CC_OUTSIDER_USERNAME" --password-env CC_OUTSIDER_PASSWORD >/dev/null
     bash "$CC_ROOT/scripts/engine-admin.sh" ensure-user --username "$CC_OWNER_USERNAME" --password-env CC_OWNER_PASSWORD >/dev/null
     bash "$CC_ROOT/scripts/engine-admin.sh" ensure-user --username "$CC_VIEWER_USERNAME" --password-env CC_VIEWER_PASSWORD >/dev/null
+    bash "$CC_ROOT/scripts/engine-admin.sh" ensure-user --username "$CC_USERADMIN_USERNAME" --password-env CC_USERADMIN_PASSWORD >/dev/null
+    bash "$CC_ROOT/scripts/engine-admin.sh" grant --username "$CC_USERADMIN_USERNAME" --role user_admin >/dev/null
     bash "$CC_ROOT/scripts/engine-admin.sh" bootstrap-planka --webhook-url "http://engine:8000/api/v1/integrations/planka/webhook" >/dev/null
     # the human who drags cards in the Planka UI acts as the CC operator (ADR-0010 §3 step 4; internal review S1)
     bash "$CC_ROOT/scripts/engine-admin.sh" link-planka-user --username "$CC_OPERATOR_USERNAME" --planka-identifier "$CC_ADMIN_EMAIL" >/dev/null )
