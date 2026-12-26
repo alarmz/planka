@@ -11,11 +11,11 @@ def load(path: Path) -> bytes:
     try:
         with path.open("rb") as f:
             info = os.fstat(f.fileno())
-            if stat.S_ISREG(info.st_mode) and not info.st_mode & 0o077 and info.st_size == 32:
+            if stat.S_ISREG(info.st_mode) and not info.st_mode & 0o007 and info.st_size == 32:
                 return f.read()
     except OSError:
         pass
-    raise ValueError("master.key must exist, contain 32 raw bytes and have owner-only permissions")
+    raise ValueError("master.key must exist, contain 32 raw bytes and deny access to others")
 
 
 def seal(key: bytes, value: bytes) -> bytes:

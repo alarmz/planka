@@ -12,6 +12,8 @@ def test_authenticated_encryption(tmp_path):  # N7-R3
         secretbox.load(path)
     path.write_bytes(os.urandom(32))
     path.chmod(0o640)
+    assert secretbox.load(path) == path.read_bytes()
+    path.chmod(0o604)
     with pytest.raises(ValueError):
         secretbox.load(path)
     path.chmod(0o600)

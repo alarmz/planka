@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -13,27 +14,59 @@ from cc_engine.domain.errors import ApiError, not_found
 
 Row = dict[str, Any]
 ADR = Path(__file__).resolve().parents[3] / "docs/adr"
-RESTRICTED = re.compile(r"(?i)\b(?:ntn_|secret_)[\w-]{10,}|(?:password|token|api[_ -]?key)\s*[:=]\s*\S+|bearer\s+[\w.-]{10,}|diff --git |\.state/")
+RESTRICTED = re.compile(
+    r"(?P<notion>\b(?:ntn_|secret_)[\w-]{10,})"
+    r"""|(?P<credential>(?:password|token|api[_ -]?key)["']?\s*"""
+    r"""(?:=|:(?!\s*[a-z]+\s+\S))\s*["']?[a-z0-9_+./~@!#$%&*=-]{7,})"""
+    r"|(?P<bearer>bearer\s+[\w.-]{10,})|(?P<diff>diff --git )",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def adr_directory() -> Path:
+    directory = Path(os.getenv("CC_ADR_DIR") or ADR)
+    if not directory.is_dir():
+        raise ApiError(503, "adr_directory_unavailable", "ADR directory unavailable. Check CC_ADR_DIR and the server image.")
+    return directory
 
 
 def adr_choices() -> list[str]:
-    return sorted(p.name for p in ADR.glob("ADR-*.md") if re.fullmatch(r"ADR-\d{4}-[\w.-]+\.md", p.name) and p.is_file() and not p.is_symlink())
+    return sorted(p.name for p in adr_directory().glob("ADR-*.md") if re.fullmatch(r"ADR-\d{4}-[\w.-]+\.md", p.name) and p.is_file() and not p.is_symlink())
 
 
 def scan(text: str) -> None:
-    if secret_scan(text.encode()) or RESTRICTED.search(text):
-        raise ApiError(422, "secret_detected", "Refused export of suspected secret or restricted content")
+    for number, line in enumerate(text.splitlines(), 1):
+        match = RESTRICTED.search(line)
+        rule = match.lastgroup if match else None
+        if not rule and secret_scan(line.encode()):
+            rule = "secret_scan"
+        if rule:
+            raise ApiError(422, "secret_detected", f"Refused export of suspected secret or restricted content ({rule}, line {number})",
+                           {"rule": rule, "line": number})
+
+
+def segments(text: str) -> Iterator[Row]:
+    # The UTF-16 limit also bounds the number of code points.
+    start = units = 0
+    for index, char in enumerate(text):
+        width = 2 if ord(char) > 0xFFFF else 1
+        if units + width > 2000:
+            yield {"type": "text", "text": {"content": text[start:index]}}
+            start, units = index, 0
+        units += width
+    if text:
+        yield {"type": "text", "text": {"content": text[start:]}}
 
 
 def rich(text: str) -> list[Row]:
-    return [{"type": "text", "text": {"content": text}}]
+    return list(segments(text))
 
 
 def batches(text: str) -> Iterator[list[Row]]:
     group: list[Row] = []
     size = 0
-    for i in range(0, len(text), 2000):
-        block = {"object": "block", "type": "paragraph", "paragraph": {"rich_text": rich(text[i : i + 2000])}}
+    for segment in segments(text):
+        block = {"object": "block", "type": "paragraph", "paragraph": {"rich_text": [segment]}}
         n = len(json.dumps(block).encode())
         if len(group) == 100 or size + n > 480000:
             yield group
@@ -45,14 +78,16 @@ def batches(text: str) -> Iterator[list[Row]]:
 
 
 def render(kind: str, r: Row) -> Row:
-    fields: Row = {"link": r["link"]}
+    fields: Row = {"link": r["link"]} if r["link"] else {}
     if kind == "spec":
         fields.update(proposal=r["proposal"], approver=r.get("approver"), decided_at=r.get("decided_at"))
     elif kind == "task":
         for name in ("mr", "commit", "verdicts", "questions", "requirement_ids"):
             fields[name] = r.get(name)
     elif kind == "run":
-        fields.update(verdict=r["status"], evidence_links=r.get("evidence_links", []), results=[[x["case_id"], x["status"]] for x in r["results"]])
+        if r["link"]:
+            fields["evidence_links"] = r.get("evidence_links", [])
+        fields.update(verdict=r["status"], results=[[x["case_id"], x["status"]] for x in r["results"]])
     text = r["title"] + "\n" + json.dumps(fields, ensure_ascii=False, default=str, indent=2)
     if kind in ("spec", "adr"):
         text += "\n" + r["content_markdown"]
@@ -65,7 +100,7 @@ def render(kind: str, r: Row) -> Row:
 def read(conn: Conn, pid: str, kind: str, doc: str, url: str) -> Row:
     row: Row | None = None
     if kind == "adr":
-        path = ADR / doc
+        path = adr_directory() / doc
         if doc in adr_choices():
             row = dict(title=doc, content_markdown=path.read_text(), link=f"{url}/projects/{pid}")
     elif kind == "spec":
@@ -108,6 +143,8 @@ def read(conn: Conn, pid: str, kind: str, doc: str, url: str) -> Row:
             row["results"] = conn.execute("select case_id,status from engine.test_results where run_id=%s order by case_id", [doc]).fetchall()
     if not row:
         raise not_found("archivable document")
+    if not url:
+        row["link"] = ""
     return render(kind, row)
 
 
@@ -116,12 +153,14 @@ def payload(conn: Conn, settings: Row, kind: str, doc: str, url: str, stamp: str
     data = read(conn, pid, kind, doc, url.rstrip("/"))
     project = settings["name"]
     scan(project)
-    digest = hashlib.sha256(json.dumps([data, project, str(settings["destination"]), settings["kind"]], sort_keys=True).encode()).hexdigest()
+    identity = [data, project, str(settings["destination"]), settings["kind"], settings.get("title_column")]
+    digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     database = settings["kind"] == "database"
-    props: Row = {"標題" if database else "title": {"title": rich(data["title"][:2000])}}
+    props: Row = {(settings.get("title_column") or "標題") if database else "title": {"title": rich(data["title"])}}
     if database:
         for k, v in (("類型", kind), ("專案", project), ("版本", data["version"]), ("狀態", data["status"])):
             props[k] = {"rich_text": rich(v)}
-        props["Command Center"] = {"url": data["link"]}
+        if data["link"]:
+            props["Command Center"] = {"url": data["link"]}
         props["歸檔時間"] = {"date": {"start": stamp}}
     return {"digest": digest, "parent": {settings["kind"] + "_id": str(settings["destination"])}, "properties": props, "batches": list(batches(data["text"]))}

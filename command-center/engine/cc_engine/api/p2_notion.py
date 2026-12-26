@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import Body, FastAPI, Header, Request
 
@@ -33,6 +34,8 @@ def summary(conn: Conn) -> Row:
         state = "configured" if value else "unset"
     except ApiError:
         source, value, state = ("file" if (n.root() / "notion/token").exists() else "database"), "", "invalid"
+    if source == "file" and n.file_invalid(value):
+        state = "invalid"
     if source != "database":
         row = None
     return {
@@ -76,8 +79,12 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
         with tx(cfg.db_dsn) as conn:
             u = user(conn, request)
             admin(conn, u)
-            if n.endpoint() == n.BASE and request.url.scheme != "https":
+            public = urlsplit(cfg.public_url or "")
+            local = public.scheme == "http" and public.hostname in ("localhost", "127.0.0.1")
+            if not remove and cfg.public_url and not local and request.url.scheme != "https":
                 raise ApiError(403, "tls_required", "HTTPS required")
+            if u["auth_source"] != "local":
+                raise ApiError(403, "forbidden", "這個動作需要本機帳號")
             if not isinstance(body, dict) or set(body) != ({"password"} if remove else {"password", "key"}):
                 raise base._bad("Invalid credential fields")
             password = body["password"]
@@ -85,6 +92,8 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
             if not (isinstance(password, str) and stored and throttle.allow(str(u["id"])) and auth.verify_password(password, stored)):
                 raise ApiError(403, "forbidden", "Password verification failed")
             if remove:
+                if (n.root() / "notion/token").exists():
+                    raise conflict("file_credential", "Remove the Notion token file from the server first")
                 conn.execute("delete from engine.integration_secrets where integration='notion'")
             else:
                 value = body["key"]
@@ -101,7 +110,7 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
                     [encrypted, u["id"]],
                 )
             if not (n.root() / "notion/token").exists():
-                conn.execute("update engine.notion_settings set confirmed='{}',since=clock_timestamp(),version=version+1")
+                conn.execute("update engine.notion_settings set confirmed='{}',version=version+1")
                 conn.execute("delete from engine.notion_previews")
                 conn.execute("""update engine.notion_archives set state='failed',last_error='credential changed',generation=gen_random_uuid()
                     where state='pending'""")
@@ -116,7 +125,7 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
             c = n.client(conn)
         invalid = False
         try:
-            c.call("GET", "/users/me")
+            c.check_identity()
         except n.Failure as error:
             if error.status != 401:
                 raise ApiError(502, "notion_unavailable", str(error)) from None
@@ -128,6 +137,8 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
                 raise conflict("credential_changed", "Retry connection test")
             if source == "database":
                 conn.execute("update engine.integration_secrets set invalid=%s", [invalid])
+            elif source == "file":
+                n.set_file_status(value, invalid)
             audit(conn, u, request, "test")
             result = summary(conn)
             if invalid:
@@ -141,15 +152,26 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
             base._grant(conn, user(conn, request), pid)
             return project_summary(n.settings(conn, pid))
 
-    @app.get(project + "/destinations")
-    def notion_destinations(project_id: str, request: Request) -> Row:
+    def shared(pid: str, request: Request, database: str | None = None) -> tuple[list[Row], str | None]:
         with tx(cfg.db_dsn) as conn:
-            base._grant(conn, user(conn, request), base._uuid(project_id, "project"), "owner")
+            base._grant(conn, user(conn, request), pid, "owner")
             c = n.client(conn)
         try:
-            return {"items": n.destinations(c), "hint": "Share a page or database with the Notion integration first"}
+            items = n.destinations(c)
+            title = None
+            if database and any(x["kind"] == "database" and x["id"] == database for x in items):
+                title = n.database_title(c, database)
+            return items, title
         except n.Failure as error:
+            if error.status == 401:
+                with tx(cfg.db_dsn) as conn:
+                    n.invalidate(conn, c)
             raise ApiError(502, "notion_unavailable", str(error)) from None
+
+    @app.get(project + "/destinations")
+    def notion_destinations(project_id: str, request: Request) -> Row:
+        items, _ = shared(base._uuid(project_id, "project"), request)
+        return {"items": items, "hint": "Share a page or database with the Notion integration first"}
 
     @app.put(project)
     def notion_settings(project_id: str, request: Request, body: Any = Body(...)) -> Row:
@@ -158,8 +180,11 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
         dest = base._valid_uuid(b["destination"], "destination")
         if b["kind"] not in ("page", "database") or any(x not in ("spec", "task", "run") for x in b["auto"]):
             raise base._bad("Invalid destination or automatic document kind")
-        if b["enabled"] and not any(x["id"] == dest and x["kind"] == b["kind"] for x in notion_destinations(pid, request)["items"]):
-            raise conflict("not_shared", "Share the destination with the Notion integration first")
+        title = None
+        if b["enabled"]:
+            items, title = shared(pid, request, dest if b["kind"] == "database" else None)
+            if not any(x["id"] == dest and x["kind"] == b["kind"] for x in items):
+                raise conflict("not_shared", "Share the destination with the Notion integration first")
         with tx(cfg.db_dsn) as conn:
             u = user(conn, request)
             base._grant(conn, u, pid, "owner")
@@ -171,10 +196,12 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
             if not b["enabled"] and changed:
                 raise base._bad("Disable the existing destination without changing it")
             conn.execute(
-                """insert into engine.notion_settings as s(project_id,destination,kind,auto,enabled) values(%s,%s,%s,%s,%s)
+                """insert into engine.notion_settings as s(project_id,destination,kind,auto,enabled,title_column) values(%s,%s,%s,%s,%s,%s)
               on conflict(project_id) do update set version=s.version+1,destination=excluded.destination,kind=excluded.kind,
-              auto=excluded.auto,enabled=excluded.enabled,since=clock_timestamp(),confirmed=case when %s then '{}' else s.confirmed end""",
-                [pid, dest, b["kind"], b["auto"], b["enabled"], changed],
+              auto=excluded.auto,enabled=excluded.enabled,title_column=excluded.title_column,
+              since=case when %s or (not s.enabled and excluded.enabled) then clock_timestamp() else s.since end,
+              confirmed=case when %s then '{}' else s.confirmed end""",
+                [pid, dest, b["kind"], b["auto"], b["enabled"], title, changed, changed],
             )
             conn.execute("delete from engine.notion_previews where project_id=%s", [pid])
             conn.execute(
@@ -235,7 +262,7 @@ def register(app: FastAPI, cfg: Settings, api: str) -> None:
                                   and doc_id=%s and user_id=%s""",
                 args,
             ).fetchone()
-            stamp = prior["stamp"] if prior and not preview else datetime.now(UTC).isoformat()
+            stamp = prior["stamp"] if prior and not preview and "confirm" in b else datetime.now(UTC).isoformat()
             payload = docs.payload(conn, s, kind, doc, cfg.public_url or "", stamp)
             if preview:
                 conn.execute(
