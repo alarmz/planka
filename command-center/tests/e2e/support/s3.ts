@@ -16,6 +16,15 @@ export function revoke(who: 'owner' | 'operator' | 'viewer' | 'outsider', projec
   engineAdmin('revoke', '--username', userOf(who), '--project-id', projectId);
 }
 
+/** The `outsider` identity has no project on this stack (P3 and G7 cases start from that). A test that makes it the owner of
+ *  something (an import it starts, a project it proposes) calls this afterwards. */
+export function dropOutsiderGrants() {
+  const rows = dbq<{ project_id: string }>(
+    'select g.project_id::text as project_id from engine.project_grants g join engine.users u on u.id = g.user_id where u.username = $1',
+    [userOf('outsider')]);
+  for (const r of rows) revoke('outsider', r.project_id);
+}
+
 // ---------------------------------------------------------------- Spec Studio (ADR-0012 §2, §3)
 export type Spec = { id: string; project_id: string; title: string };
 export type Revision = { id: string; spec_id: string; revision: number; content_digest: string; status: string; version: number;

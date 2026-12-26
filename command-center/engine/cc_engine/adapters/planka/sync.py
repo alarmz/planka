@@ -252,7 +252,7 @@ class PlankaSync:
             # ADR-0010 §3 step 4 / SPEC §3.2: the drag is a request of the Command Center user bound to that Planka user, who
             # needs at least operator on the project; anybody else's drag is undone (internal review S1)
             with tx(self.dsn) as conn:
-                who = conn.execute("select id, username from engine.users where planka_user_id = %s and not disabled",
+                who = conn.execute("select id, username from engine.users where planka_user_id = %s and not disabled and not must_change_password",
                                    [user_id]).fetchone() if user_id else None
                 role = access.role_in(conn, who, t["project_id"]) if who else None
                 if role is None or access.RANK[role] < access.RANK["operator"]:
@@ -342,7 +342,7 @@ class PlankaSync:
             digest, previous = service.idempotent(conn, scope, comment_id, {})
             if previous:
                 return str(previous[1]["reply"])
-            users = conn.execute("select id, username from engine.users where planka_user_id = %s and not disabled limit 2",
+            users = conn.execute("select id, username from engine.users where planka_user_id = %s and not disabled and not must_change_password limit 2",
                                  [author]).fetchall()
             user = users[0] if len(users) == 1 else None
             result = commands.execute(conn, user, task, cmd, f"planka-{comment_id}")

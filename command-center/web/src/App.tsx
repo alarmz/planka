@@ -1,6 +1,6 @@
 // Command Center web shell (W5/W7, ADR-0010 §7): login, project list, task detail, test-run page.
 // data-testid / data-state attributes carry raw enums for tests; visible text is zh-TW.
-import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, ApiError, post, put, type Agent, type Approval, type Attempt, type Attention, type Dashboard, type EligibleAgents, type Project,
   type Question, type Sync, type Task, type TestRun } from './api';
 import { AGENT_LABEL, canWrite, Crumb, Denied, fmt, Link, PollWarnings, STATE_LABEL, usePoll } from './common';
@@ -17,6 +17,13 @@ import { InsightsPage } from './insights';
 import { MilestoneSelect, MilestonesPage } from './milestones';
 import { Palette, PaletteButton } from './palette';
 import { NAV_EVENT } from './route';
+import { Login, LogoutButton, NoAccessHint, PasswordGate, type Me } from './login';
+import { AuthSettingsPage } from './p2-auth';
+import { ImportPage } from './p2-import';
+import { ArchiveButton, IntegrationsPage, ProjectNotionPage } from './p2-notion';
+import { canArchiveTask, paletteMounted, shellMode } from './shell';
+import { ProposalPage, ProposalsPage } from './p2-proposals';
+import { ProjectMembersPage, UsersPage } from './p2-users';
 import { TasksPage } from './tasks';
 const ATTEMPT_LABEL: Record<Attempt['state'], string> = {
   queued: '排隊中', leased: '已指派', running: '執行中', succeeded: '成功', failed: '失敗', canceled: '已取消', recovery_pending: '復原中',
@@ -73,8 +80,27 @@ function SyncStatus() {
 }
 
 function Shell({ children, go }: { children: ReactNode; go: (p: string) => void }) {
-  const me = usePoll(() => api<{ username: string; roles: string[] }>('/me'), 0, []);
-  const logout = async () => { await api('/auth/logout', { method: 'POST' }).catch(() => undefined); window.location.assign('/login'); };
+  const me = usePoll(() => api<Me>('/me'), 0, []);
+  const has = (r: string) => !!me.data?.roles.includes(r);
+  const nav = (to: string, label: string, testid: string) => (
+    <a href={to} data-testid={testid} onClick={(e) => { e.preventDefault(); go(to); }}>{label}</a>
+  );
+  const mode = shellMode(me);
+  // Nothing of the signed-in app is rendered before the Engine said who this is (review P2-RW4 #1).
+  // (the command menu sits at the same place as in the full frame below, so one opened this early stays open)
+  if (mode === 'loading') return <div className="app" data-testid="shell-loading">{null}<main><p className="muted">載入中…</p></main>{paletteMounted(mode) && <Palette go={go} />}</div>;
+  if (mode === 'failed') {
+    return (
+      <div className="app" data-testid="shell-failed">
+        <main>
+          <div className="banner error" role="alert" data-testid="error-banner">無法確認你的登入身分（伺服器沒有回應或發生錯誤）。頁面內容在確認之前不會顯示。</div>
+          <p><button data-testid="shell-retry" onClick={me.reload}>重試</button></p>
+        </main>
+      </div>
+    );
+  }
+  // A person who must change their password gets that form alone: no menu, no sync status, no command menu.
+  if (mode === 'password') return <div className="app"><main><PasswordGate me={me.data ?? null}>{null}</PasswordGate></main></div>;
   return (
     <div className="app">
       <header className="top">
@@ -87,51 +113,25 @@ function Shell({ children, go }: { children: ReactNode; go: (p: string) => void 
           <a href="/agents" onClick={(e) => { e.preventDefault(); go('/agents'); }}>Agent 群組</a>
           <a href="/insights" data-testid="nav-insights" onClick={(e) => { e.preventDefault(); go('/insights'); }}>Insights</a>
           <a href="/tests" data-testid="nav-tests" onClick={(e) => { e.preventDefault(); go('/tests'); }}>測試中心</a>
-          {me.data?.roles.includes('repo_admin') && (
-            <a href="/settings/repos" data-testid="nav-repos" onClick={(e) => { e.preventDefault(); go('/settings/repos'); }}>Repo 設定</a>
-          )}
+          {nav('/proposals', '提案', 'nav-proposals')}
+          {has('repo_admin') && nav('/settings/repos', 'Repo 設定', 'nav-repos')}
+          {has('repo_admin') && nav('/settings/integrations', '整合', 'nav-integrations')}
+          {has('user_admin') && nav('/settings/users', '使用者', 'nav-users')}
+          {has('user_admin') && nav('/settings/auth', '登入設定', 'nav-auth')}
         </nav>
-        <div className="top-right"><PaletteButton /><SyncStatus /><button className="link" onClick={logout}>登出</button></div>
+        <div className="top-right"><PaletteButton /><SyncStatus /><LogoutButton /></div>
       </header>
-      <main><PollWarnings>{children}</PollWarnings></main>
-      <Palette go={go} />
+      <main>
+        <PasswordGate me={me.data ?? null}><PollWarnings>{children}</PollWarnings></PasswordGate>
+      </main>
+      {paletteMounted(mode) && <Palette go={go} />}
     </div>
   );
 }
 
 // ------------------------------------------------------------------ pages
-function Login() {
-  const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const submit = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const f = new FormData(e.currentTarget);
-    setBusy(true);
-    setErr(null);
-    try {
-      await api('/auth/login', { method: 'POST', body: JSON.stringify({ username: f.get('username'), password: f.get('password') }) });
-      const next = new URLSearchParams(window.location.search).get('next');
-      window.location.assign(next && next.startsWith('/') && !next.startsWith('//') ? next : '/projects');
-    } catch (ex) {
-      setErr((ex as ApiError).status === 429 ? '嘗試次數過多，請稍後再試。' : '帳號或密碼錯誤。');
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="login-wrap">
-      <form className="card login" data-testid="login-form" onSubmit={submit}>
-        <h1>Command Center</h1>
-        <p className="muted">以 Command Center 帳號登入（與 Planka 帳號分開）。</p>
-        <label>帳號<input name="username" type="text" autoComplete="username" required /></label>
-        <label>密碼<input name="password" type="password" autoComplete="current-password" required /></label>
-        {err && <div className="banner error" role="alert">{err}</div>}
-        <button type="submit" disabled={busy}>{busy ? '登入中…' : '登入'}</button>
-      </form>
-    </div>
-  );
-}
-
 function Projects({ go }: { go: (p: string) => void }) {
+  const me = usePoll(() => api<Me>('/me'), 0, []);
   const { data, error } = usePoll(() => api<{ items: Project[] }>('/projects'), 5000, []);
   const [open, setOpen] = useState<string | null>(null);
   const tasks = usePoll(() => (open ? api<{ items: Task[] }>(`/projects/${open}/tasks`) : Promise.resolve({ items: [] as Task[] })), 5000, [open]);
@@ -139,7 +139,12 @@ function Projects({ go }: { go: (p: string) => void }) {
   return (
     <section>
       <h2>專案</h2>
-      {!data ? <p className="muted">載入中…</p> : data.items.length === 0 ? <p className="muted">你目前沒有任何專案的權限。</p> : (
+      <p className="small" data-testid="project-new-links">
+        <Link to="/proposals?new=1" go={go}>提出新專案</Link>・<Link to="/projects/import" go={go}>匯入既有專案</Link>
+      </p>
+      {!data ? <p className="muted">載入中…</p> : data.items.length === 0 ? (
+        <><p className="muted">你目前沒有任何專案的權限。</p><NoAccessHint me={me.data ?? null} /></>
+      ) : (
         <ul className="list">
           {data.items.map((p) => (
             <li key={p.id} className="card" data-testid="project-row" data-project-id={p.id}>
@@ -151,6 +156,9 @@ function Projects({ go }: { go: (p: string) => void }) {
                 <span className="proj-links small" data-testid="project-links">
                   <Link to={`/projects/${p.id}/graph`} go={go}>依賴圖</Link>・<Link to={`/projects/${p.id}/specs`} go={go}>規格</Link>・
                   <Link to={`/projects/${p.id}/repository`} go={go}>Repository</Link>
+                </span>
+                <span className="proj-links small" data-testid="project-links-p2">
+                  <Link to={`/projects/${p.id}/members`} go={go}>成員</Link>・<Link to={`/projects/${p.id}/notion`} go={go}>Notion</Link>
                 </span>
               </div>
               {open === p.id && (
@@ -241,6 +249,7 @@ function TaskPage({ taskId, go }: { taskId: string; go: (p: string) => void }) {
           <p className="muted small">任務</p>
           <h2>{t.title}</h2>
           <p className="muted small"><code>{t.id}</code></p>
+          {canArchiveTask(t.state) && <ArchiveButton projectId={t.project_id} kind="task" docId={t.id} role={role} />}
         </div>
         <div className="kv">
           <div><span className="muted">狀態</span><span className={`pill big st-${t.state}`} data-testid="task-state" data-state={t.state}>{STATE_LABEL[t.state] ?? t.state}</span></div>
@@ -510,6 +519,10 @@ export default function App() {
   const repo = path.match(/^\/projects\/([0-9a-f-]{36})\/repository\/?$/);
   const milestones = path.match(/^\/projects\/([0-9a-f-]{36})\/milestones\/?$/);
   const guidance = path.match(/^\/projects\/([0-9a-f-]{36})\/guidance\/?$/);
+  const members = path.match(/^\/projects\/([0-9a-f-]{36})\/members\/?$/);
+  const notion = path.match(/^\/projects\/([0-9a-f-]{36})\/notion\/?$/);
+  const proposal = path.match(/^\/proposals\/([0-9a-f-]{36})\/?$/);
+  const imported = path.match(/^\/projects\/import(?:\/([0-9a-f-]{36}))?\/?$/);
   let page: ReactNode;
   if (task) page = <TaskPage key={task[2]} taskId={task[2]} go={go} />;
   else if (run) page = <RunPage key={run[1]} runId={run[1]} go={go} />;
@@ -519,6 +532,14 @@ export default function App() {
   else if (repo) page = <ProjectRepositoryPage key={repo[1]} projectId={repo[1]} go={go} />;
   else if (milestones) page = <MilestonesPage key={milestones[1]} projectId={milestones[1]} go={go} />;
   else if (guidance) page = <GuidancePage key={guidance[1]} projectId={guidance[1]} go={go} />;
+  else if (members) page = <ProjectMembersPage key={members[1]} projectId={members[1]} go={go} />;
+  else if (notion) page = <ProjectNotionPage key={notion[1]} projectId={notion[1]} go={go} />;
+  else if (proposal) page = <ProposalPage key={proposal[1]} proposalId={proposal[1]} go={go} />;
+  else if (imported) page = <ImportPage key={imported[1] ?? 'new'} importId={imported[1] ?? null} go={go} />;
+  else if (path === '/proposals') page = <ProposalsPage go={go} />;
+  else if (path === '/settings/users') page = <UsersPage go={go} />;
+  else if (path === '/settings/auth') page = <AuthSettingsPage go={go} />;
+  else if (path === '/settings/integrations') page = <IntegrationsPage go={go} />;
   else if (path === '/tasks') page = <TasksPage go={go} />;
   else if (path === '/inbox') page = <InboxPage go={go} />;
   else if (path === '/insights') page = <InsightsPage go={go} />;

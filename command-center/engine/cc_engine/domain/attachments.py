@@ -20,7 +20,8 @@ TEXT_TYPES = ("text/plain", "text/markdown")
 INLINE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
 _BAD = re.compile(r'[\x00-\x1f\x7f/\\:*?"<>|]')
 _SECRETS = [re.compile(p) for p in (rb"glpat-[A-Za-z0-9_-]{20,}", rb"sk-ant-[A-Za-z0-9_-]{10,}", rb"ghp_[A-Za-z0-9]{36}",
-                                     rb"AKIA[0-9A-Z]{16}", rb"-----BEGIN [A-Z ]*PRIVATE KEY-----")]
+                                     rb"AKIA[0-9A-Z]{16}", rb"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+                                     rb"\bntn_[A-Za-z0-9]{30,}", rb"\bsecret_[A-Za-z0-9]{40,}")]   # Notion tokens
 
 
 class AttachmentRejected(ApiError):

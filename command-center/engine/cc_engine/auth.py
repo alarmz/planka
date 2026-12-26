@@ -32,21 +32,45 @@ def verify_password(password: str, stored: str) -> bool:
 _DUMMY = hash_password(secrets.token_hex(8))  # equalizes timing for unknown usernames
 
 
-def login(conn: Conn, username: str, password: str, ttl_s: int) -> str | None:
-    u = conn.execute("select id, password_hash, disabled from engine.users where username = %s", [username]).fetchone()
+def _session(conn: Conn, user_id: Any, ttl_s: int) -> str:
+    token = secrets.token_urlsafe(32)
+    conn.execute("insert into engine.sessions (token_hash, user_id, expires_at) values (%s, %s, now() + make_interval(secs => %s))",
+                 [hashlib.sha256(token.encode()).hexdigest(), user_id, ttl_s])
+    return token
+
+
+def login(conn: Conn, username: str, password: str, ttl_s: int, ad_settings: Any = None) -> str | None:
+    """A session token, or None for every refusal. A name that is a local account is only ever checked locally (ADR-0023
+    §2.2: the directory never takes a local name over); any other name is asked of AD when it is configured, and
+    ad.AdUnavailable passes through so that an outage is not reported as a wrong password."""
+    if "\x00" in username:   # not an account name, and PostgreSQL text cannot hold it
+        return None
+    u = conn.execute("select id, password_hash, disabled, auth_source from engine.users where username = %s", [username]).fetchone()
+    if ad_settings is not None and (u is None or u["auth_source"] == "ad"):
+        from cc_engine.domain import ad_login  # the directory client is only loaded where AD is configured
+        row = ad_login.login(conn, ad_settings, username, password)
+        return _session(conn, row["id"], ttl_s) if row else None
+    if u and (u["auth_source"] != "local" or not u["password_hash"]):
+        return None
     ok = verify_password(password, u["password_hash"] if u else _DUMMY)
     if not u or not ok or u["disabled"]:
         return None
-    token = secrets.token_urlsafe(32)
-    conn.execute("insert into engine.sessions (token_hash, user_id, expires_at) values (%s, %s, now() + make_interval(secs => %s))",
-                 [hashlib.sha256(token.encode()).hexdigest(), u["id"], ttl_s])
-    return token
+    # Recheck under lock in case an administrator disabled or reset the account during scrypt.
+    current = conn.execute(
+        "select id, password_hash, disabled, auth_source from engine.users where id=%s and username=%s for update",
+        [u["id"], username],
+    ).fetchone()
+    if current != u:
+        return None
+    conn.execute("update engine.users set last_login_at=now() where id=%s", [u["id"]])
+    return _session(conn, u["id"], ttl_s)
 
 
 def session_user(conn: Conn, token: str | None) -> dict[str, Any] | None:
     if not token:
         return None
-    return conn.execute("""select u.id, u.username from engine.sessions s join engine.users u on u.id = s.user_id
+    return conn.execute("""select u.id, u.username, u.auth_source, u.display_name, u.must_change_password, u.version
+                           from engine.sessions s join engine.users u on u.id = s.user_id
                            where s.token_hash = %s and s.expires_at > now() and not u.disabled""",
                         [hashlib.sha256(token.encode()).hexdigest()]).fetchone()
 

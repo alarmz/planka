@@ -68,7 +68,11 @@ def start(settings: Settings, sync: PlankaSync) -> threading.Event:
     def gitlab() -> None:  # ADR-0018 §4: network to GitLab only here, never under a DB lock
         gitlab_flow.work(settings.db_dsn, gitflow.git_root())
 
-    loops = [("event-sequencer", 0.2, sequencer, None), ("gitlab", 2.0, gitlab, None),
+    def notion_archiver() -> None:
+        from cc_engine.domain import notion
+        notion.work(settings)
+
+    loops = [("notion_archiver", 1.0, notion_archiver, None), ("event-sequencer", 0.2, sequencer, None), ("gitlab", 2.0, gitlab, None),
              ("planka-drain", 0.5, drain, None), ("reconcile", settings.reconcile_every_s, sync.reconcile, sync.mark_error),
              ("lease-sweeper", 2.0, sweep, None), ("question-reminders", 15.0, remind_questions, None)]
     for name, every, fn, on_err in loops:

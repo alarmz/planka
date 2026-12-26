@@ -32,7 +32,7 @@ export type AttachmentMeta = { id: string; filename: string; content_type: strin
 export type Spec = { id: string; project_id: string; title: string; created_at: string | null; role?: string | null };
 export type SpecMessage = { id: string; seq: number; author_kind: 'user' | 'agent'; author: string; body_markdown: string; attachment_ids: string[];
   attachments: AttachmentMeta[]; proposal: Proposal | null; created_at: string | null };
-export type SpecRevision = { id: string; spec_id: string; revision: number; content_markdown: string; attachment_ids: string[]; proposal: Proposal;
+export type SpecRevision = { id: string; spec_id: string; revision: number; author_kind?: string | null; author_agent_id?: string | null; content_markdown: string; attachment_ids: string[]; proposal: Proposal;
   proposal_digest: string; content_digest: string; status: 'draft' | 'approved' | 'superseded'; approval_id: string | null; version: number;
   created_at: string | null; materialized_task_ids?: string[] };
 export type Approval = { id: string; subject: string; digest: string; decision: string; version: number };

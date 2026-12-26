@@ -45,9 +45,10 @@ tags:
 paths:
   /auth/login:
     post: { tags: [health], operationId: login, security: [],
-      description: "Independent Command Center login (SPEC §2); sets cc_session cookie (HttpOnly, SameSite=Strict). Never trusts a browser-supplied user id.",
+      description: "Independent Command Center login (SPEC §2); sets cc_session cookie (HttpOnly, SameSite=Strict). Never trusts a browser-supplied user id. 400: a field is too long or malformed. 503 ad_unavailable: the directory could not be asked (ADR-0023 §2.1); nothing is said about the password.",
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [username, password], additionalProperties: false, properties: { username: { type: string, maxLength: 128 }, password: { type: string, maxLength: 256 } } } } } },
-      responses: { '200': { description: logged in }, '401': { $ref: '#/components/responses/Error' }, '429': { $ref: '#/components/responses/Error' } } }
+      responses: { '200': { description: logged in }, '400': { $ref: '#/components/responses/Error' }, '401': { $ref: '#/components/responses/Error' }, '429': { $ref: '#/components/responses/Error' },
+        '503': { $ref: '#/components/responses/Error' } } }
   /auth/logout:
     post: { tags: [health], operationId: logout,
       description: "Ends the cc_session (server-side session row deleted, cookie cleared). Idempotent.",
@@ -186,11 +187,6 @@ paths:
       description: "ADR-0013 §1: read-only git bundle of the attempt's pinned commit (dev: base on main; review/validation: the candidate). Fenced; no credential is ever handed out.",
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Fence' } } } },
       responses: { '200': { description: source bundle, content: { application/json: { schema: { type: object, required: [sha, bundle_b64, bundle_sha256], properties: { sha: { type: string, pattern: '^[0-9a-f]{40}$' }, bundle_b64: { type: string }, bundle_sha256: { $ref: '#/components/schemas/Digest' } } } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
-  /attempts/{attemptId}/instructions:
-    post: { tags: [runner], operationId: attemptInstructions, security: [{ runnerIdentity: [] }], parameters: [{ $ref: '#/components/parameters/AttemptId' }],
-      description: "ADR-0027: what a live provider has to know. Task title, approved specification text and, for a dev rework, the findings of the last negative review/validation. Fenced; only the lease holder while the attempt is live.",
-      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Fence' } } } },
-      responses: { '200': { description: task instructions, content: { application/json: { schema: { type: object, required: [task_id, title, project, stage_kind, requirement_ids, spec, rework, clarifications], properties: { ci_failure: { type: [object, 'null'], description: "dev only: why the task's newest pipeline failed (cleaned end of the failed job's log)", properties: { pipeline_id: { type: integer }, candidate_sha: { type: string }, job: { type: string }, log: { type: string } } }, clarifications: { type: array, items: { type: object }, description: "answered questions of this task (ADR-0020), for every stage" }, guidance: { type: [object, 'null'], description: "PM-9: the project owner's guidance text the attempt was given at claim time", properties: { content: { type: string }, revision: { type: integer } } }, task_id: { $ref: '#/components/schemas/Uuid' }, title: { type: string }, project: { type: string }, stage_kind: { type: string, enum: [dev, review, validation] }, capability: { type: string }, requirement_ids: { type: array, items: { type: string } }, spec: { type: [object, 'null'], properties: { revision: { type: integer }, markdown: { type: string } } }, rework: { type: [object, 'null'], properties: { stage_kind: { type: string }, verdict: { type: string }, findings: { type: array, items: { type: object } } } } } } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
   /attempts/{attemptId}/recovery-report:
     post: { tags: [runner], operationId: attemptRecoveryReport, security: [{ runnerIdentity: [] }], parameters: [{ $ref: '#/components/parameters/AttemptId' }, { $ref: '#/components/parameters/IdempotencyKey' }],
       description: "Old worker of a lost lease confirms its provider tree stopped (ADR-0011 §6). Fenced by the attempt's last lease epoch+token. 409 lease_active while the lease is not reclaimed yet.",
@@ -215,9 +211,6 @@ paths:
     post: { tags: [integrations], operationId: gitlabWebhook, security: [{ gitlabToken: [] }],
       requestBody: { required: true, content: { application/json: { schema: { type: object } } } },
       responses: { '202': { description: accepted or duplicate }, '401': { $ref: '#/components/responses/Error' } } }
-  /me:
-    get: { tags: [repos], operationId: getMe,
-      responses: { '200': { description: "the session user and global roles", content: { application/json: { schema: { type: object, required: [username, roles, owns_projects], properties: { username: { type: string }, roles: { type: array, items: { enum: [fleet_admin, repo_admin] } }, owns_projects: { type: boolean } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
   /repo-settings:
     get: { tags: [repos], operationId: getRepoSettings, description: "ADR-0019: repo_admin only. Secret files are reported present/missing/bad_mode, never their content.",
       responses: { '200': { description: connections with their targets, content: { application/json: { schema: { type: object, required: [connections, allowed_hosts], properties: { connections: { type: array, items: { $ref: '#/components/schemas/RepoConnection' } }, allowed_hosts: { type: array, items: { type: string } } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
@@ -310,6 +303,1305 @@ paths:
     put: { tags: [pm], operationId: putGuidance, parameters: [{ name: projectId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }], requestBody: { required: true, content: { application/json: { schema: { type: object } } } }, responses: { '200': { description: "saved as a new revision", content: { application/json: { schema: { type: object } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
   /projects/{projectId}/guidance/{revision}:
     get: { tags: [pm], operationId: getGuidanceRevision, parameters: [{ name: projectId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }, { name: revision, in: path, required: true, schema: { type: integer, minimum: 1 } }], responses: { '200': { description: "that revision", content: { application/json: { schema: { type: object } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  # ---- Phase 2 / F7 accounts and permissions (ADR-0026)
+  /me:
+    get:
+      operationId: getMe
+      tags: [users]
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, username, display_name, auth_source, roles, version, owns_projects, must_change_password]
+                properties:
+                  id: {$ref: '#/components/schemas/Uuid'}
+                  username: {type: string}
+                  display_name:
+                    type: [string, 'null']
+                  auth_source:
+                    enum: [local, ad]
+                  roles:
+                    type: array
+                    items:
+                      enum: [fleet_admin, repo_admin, user_admin, project_creator]
+                  version: {type: integer}
+                  owns_projects: {type: boolean}
+                  must_change_password: {type: boolean}
+        4XX: {$ref: '#/components/responses/Error'}
+  /auth/change-password:
+    post:
+      operationId: changePassword
+      tags: [users]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version, current_password, new_password]
+              properties:
+                expected_version: {type: integer}
+                current_password: {type: string}
+                new_password: {type: string, minLength: 12, maxLength: 256, writeOnly: true}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, must_change_password]
+                properties:
+                  version: {type: integer}
+                  must_change_password: {type: boolean}
+        4XX: {$ref: '#/components/responses/Error'}
+  /users/{user_id}:
+    patch:
+      operationId: setUserDisabled
+      tags: [users]
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version, disabled]
+              properties:
+                expected_version: {type: integer}
+                disabled: {type: boolean}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, disabled]
+                properties:
+                  version: {type: integer}
+                  disabled: {type: boolean}
+        4XX: {$ref: '#/components/responses/Error'}
+  /users/{user_id}/reset-password:
+    post:
+      operationId: resetUserPassword
+      tags: [users]
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version]
+              properties:
+                expected_version: {type: integer}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, temporary_password]
+                properties:
+                  version: {type: integer}
+                  temporary_password: {type: string}
+        4XX: {$ref: '#/components/responses/Error'}
+  /users/{user_id}/roles/{role}:
+    put:
+      operationId: grantGlobalRole
+      tags: [users]
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      - name: role
+        in: path
+        required: true
+        schema:
+          enum: [fleet_admin, repo_admin, user_admin, project_creator]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version]
+              properties:
+                expected_version: {type: integer}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version]
+                properties:
+                  version: {type: integer}
+        4XX: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: revokeGlobalRole
+      tags: [users]
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      - name: role
+        in: path
+        required: true
+        schema:
+          enum: [fleet_admin, repo_admin, user_admin, project_creator]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version]
+              properties:
+                expected_version: {type: integer}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version]
+                properties:
+                  version: {type: integer}
+        4XX: {$ref: '#/components/responses/Error'}
+  /projects/{project_id}/members/{user_id}:
+    get:
+      operationId: getProjectMember
+      tags: [users]
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      - name: user_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user_id, username, display_name, role, version]
+                properties:
+                  user_id: {$ref: '#/components/schemas/Uuid'}
+                  username: {type: string}
+                  display_name:
+                    type: [string, 'null']
+                  role:
+                    enum: [owner, operator, viewer, null]
+                  version: {type: integer}
+        4XX: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: setProjectMember
+      tags: [users]
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      - name: user_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version, role]
+              properties:
+                expected_version: {type: integer}
+                role:
+                  enum: [owner, operator, viewer]
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, role]
+                properties:
+                  version: {type: integer}
+                  role:
+                    enum: [owner, operator, viewer, null]
+        4XX: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: removeProjectMember
+      tags: [users]
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      - name: user_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version]
+              properties:
+                expected_version: {type: integer}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, role]
+                properties:
+                  version: {type: integer}
+                  role:
+                    enum: [owner, operator, viewer, null]
+        4XX: {$ref: '#/components/responses/Error'}
+  /default-grants:
+    get:
+      operationId: listDefaultGrants
+      tags: [users]
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, user_id, role, created_by, created_at]
+                      properties:
+                        id: {$ref: '#/components/schemas/Uuid'}
+                        user_id: {$ref: '#/components/schemas/Uuid'}
+                        role:
+                          enum: [owner, operator, viewer]
+                        created_by: {$ref: '#/components/schemas/Uuid'}
+                        created_at: {type: string, format: date-time}
+        4XX: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createDefaultGrant
+      tags: [users]
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_id, role]
+              properties:
+                user_id: {$ref: '#/components/schemas/Uuid'}
+                role:
+                  enum: [owner, operator, viewer]
+              additionalProperties: false
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, user_id, role]
+                properties:
+                  id: {$ref: '#/components/schemas/Uuid'}
+                  user_id: {$ref: '#/components/schemas/Uuid'}
+                  role:
+                    enum: [owner, operator, viewer]
+        4XX: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deleteDefaultGrant
+      tags: [users]
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_id]
+              properties:
+                user_id: {$ref: '#/components/schemas/Uuid'}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, user_id, role]
+                properties:
+                  id: {$ref: '#/components/schemas/Uuid'}
+                  user_id: {$ref: '#/components/schemas/Uuid'}
+                  role:
+                    enum: [owner, operator, viewer]
+        4XX: {$ref: '#/components/responses/Error'}
+  /default-grants/apply:
+    post:
+      operationId: applyDefaultGrants
+      tags: [users]
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm]
+              properties:
+                confirm: {const: true}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [added]
+                properties:
+                  added: {type: integer}
+        4XX: {$ref: '#/components/responses/Error'}
+  # ---- Phase 2 / F6 Notion archive (ADR-0025)
+  /integrations/notion:
+    get:
+      tags:
+      - integrations
+      operationId: getNotionStatus
+      responses:
+        '200':
+          description: Write-only credential status for repo_admin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotionStatus'
+        4XX:
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+  /projects/{projectId}/notion/{kind}/{docId}:
+    get:
+      tags:
+      - integrations
+      operationId: getNotionArchive
+      parameters:
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      - name: kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - spec
+          - task
+          - run
+          - adr
+      - name: docId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: Revision/task/run UUID or ADR filename
+      responses:
+        '200':
+          description: Archive delivery status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotionArchive'
+        4XX:
+          $ref: '#/components/responses/Error'
+  # ---- Phase 2 / F3 planning agents (ADR-0022)
+  /proposals:
+    get:
+      tags: [specs]
+      operationId: listProjectProposals
+      responses:
+        '200':
+          description: "Visible proposals and draft requests, newest first"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/ProjectProposal'}}
+    post:
+      tags: [specs]
+      operationId: submitProjectProposal
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [idea]
+              properties:
+                idea: {type: string, minLength: 1, maxLength: 20000}
+                owner_id: {$ref: '#/components/schemas/Uuid'}
+                owner_username:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  description: >-
+                    The owner by exact account name, for a proposer without the user directory. Not together with owner_id.
+                    An unknown or disabled name is 400 validation_failed with details.field = owner_username.
+                repo_target_id: {$ref: '#/components/schemas/Uuid'}
+                attachment_ids: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/Uuid'}}
+                send_attachments: {type: boolean, default: false}
+      responses:
+        '201': {$ref: '#/components/responses/PlanningResult'}
+        '403': {description: Project creator or owner required}
+        '409': {description: "Consent, repository check or idempotency conflict"}
+        '422': {description: Sensitive input}
+  /projects/{projectId}/spec-drafts:
+    post:
+      tags: [specs]
+      operationId: requestSpecDraft
+      parameters: [{$ref: '#/components/parameters/ProjectId'}, {$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [note]
+              properties:
+                note: {type: string, minLength: 1, maxLength: 20000}
+                spec_id: {$ref: '#/components/schemas/Uuid'}
+      responses:
+        '201': {$ref: '#/components/responses/PlanningResult'}
+        '403': {description: Operator or owner required}
+        '404': {description: Project or specification not visible}
+  /proposals/{proposalId}:
+    get:
+      tags: [specs]
+      operationId: getProjectProposal
+      parameters: [{$ref: '#/components/parameters/ProposalId'}]
+      responses:
+        '200': {$ref: '#/components/responses/PlanningResult'}
+        '404': {description: Proposal not visible}
+  /attempts/{attemptId}/proposals:
+    post:
+      tags: [runner]
+      operationId: suggestProject
+      security: [{runnerIdentity: []}]
+      parameters: [{$ref: '#/components/parameters/AttemptId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [event, fencing_token]
+              properties:
+                fencing_token: {type: string}
+                event:
+                  type: object
+                  additionalProperties: false
+                  required: [attempt_id, epoch, seq, kind, at, data]
+                  properties:
+                    attempt_id: {$ref: '#/components/schemas/Uuid'}
+                    epoch: {type: integer}
+                    seq: {type: integer}
+                    kind: {const: proposal}
+                    at: {type: string, format: date-time}
+                    data:
+                      type: object
+                      required: [idea]
+                      additionalProperties: false
+                      properties: {idea: {type: string, minLength: 1, maxLength: 20000}}
+      responses:
+        '202':
+          description: Fenced proposal event accepted or replayed
+          content:
+            application/json:
+              schema: {type: object, properties: {accepted: {type: integer}, control: {type: [object, 'null']}}}
+        '409': {description: "Lease, sequence, owner or pending proposal limit conflict"}
+  # ---- Phase 2 / F5 import wizard (ADR-0024)
+  /imports/{importId}/repository:
+    put: { tags: [imports], operationId: importRepository, parameters: [{ $ref: '#/components/parameters/ImportId' }],
+      description: "Step 4 (starter, owner of the project): the same binding as PUT /projects/{id}/repository to the import's target. 409 needs_board / target_not_checked / binding_locked.",
+      responses: { '200': { description: the import, content: { application/json: { schema: { $ref: '#/components/schemas/ProjectImport' } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /imports/{importId}/grants:
+    put: { tags: [imports], operationId: importGrants, parameters: [{ $ref: '#/components/parameters/ImportId' }],
+      description: "Step 5 (starter, owner): add or change project roles; never removes anyone; not your own entry. 400 unknown or disabled user.",
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [grants], additionalProperties: false, properties: { grants: { type: array, maxItems: 50,
+        items: { type: object, required: [username, role], additionalProperties: false, properties: { username: { type: string, minLength: 1, maxLength: 128 }, role: { enum: [owner, operator, viewer] } } } } } } } } },
+      responses: { '200': { description: the import, content: { application/json: { schema: { $ref: '#/components/schemas/ProjectImport' } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  # ---- Phase 2 / F4 AD login settings (ADR-0023)
+  /settings/auth:
+    get: { tags: [health], operationId: getAuthSettings,
+      description: "ADR-0023 §2.4: user_admin only. Whether AD (LDAPS) login is configured, the domain controller's host name, when its certificate expires (null when a verified TLS connection cannot be made) and the state of the query account's password file. Never any password. May take up to the AD timeout (10 s) when the directory does not answer.",
+      responses: { '200': { description: AD login settings, content: { application/json: { schema: { $ref: '#/components/schemas/AuthSettings' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /settings/auth/test:
+    post: { tags: [health], operationId: testAuthSettings,
+      description: "ADR-0023 §2.4: user_admin only. Connection test in three steps: TLS (certificate and host name verified), bind as the query account, search for the one named account (alice, alice@domain and DOMAIN\\alice are the same). A failed step leaves the later ones `skipped`. 409 ad_not_configured when AD login is off. Writes one audit row (auth.ad_test, result ok/failed).",
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [username], additionalProperties: false, properties: { username: { type: string, minLength: 1, maxLength: 128 } } } } } },
+      responses: { '200': { description: "result of every step (200 also when a step failed)", content: { application/json: { schema: { $ref: '#/components/schemas/AuthSettingsTest' } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  # ---- Phase 2 / F7 (review fixes)
+  /users:
+    get:
+      operationId: listUsers
+      tags: [users]
+      parameters:
+      - in: query
+        name: q
+        schema: {type: string}
+      - in: query
+        name: page
+        schema: {type: integer, minimum: 1, default: 1}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_page]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, username, display_name, auth_source, roles, version, email, disabled, last_login_at, project_count]
+                      properties:
+                        id: {$ref: '#/components/schemas/Uuid'}
+                        username: {type: string}
+                        display_name:
+                          type: [string, 'null']
+                        auth_source:
+                          enum: [local, ad]
+                        roles:
+                          type: array
+                          items:
+                            enum: [fleet_admin, repo_admin, user_admin, project_creator]
+                        version: {type: integer}
+                        email:
+                          type: [string, 'null']
+                        disabled: {type: boolean}
+                        last_login_at:
+                          type: [string, 'null']
+                          format: date-time
+                        project_count: {type: integer}
+                  next_page:
+                    type: [integer, 'null']
+        4XX: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createUser
+      description: >-
+        Leading or trailing username whitespace returns 400. A case-insensitive
+        username collision returns 409. Retrying with the same key and account
+        fields replays the first result even if the valid password differs.
+      tags: [users]
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: {type: string, minLength: 1, maxLength: 128}
+                password: {type: string, minLength: 12, maxLength: 256, writeOnly: true}
+                display_name: {type: string}
+                email: {type: string}
+              additionalProperties: false
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, version]
+                properties:
+                  id: {$ref: '#/components/schemas/Uuid'}
+                  version: {type: integer}
+        4XX: {$ref: '#/components/responses/Error'}
+  /projects/{project_id}/members:
+    get:
+      operationId: listProjectMembers
+      tags: [users]
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Uuid'}
+      - name: username
+        in: query
+        required: false
+        description: >-
+          Exact case-sensitive account name. Returns zero or one item, with
+          null role for a nonmember. Omit to list current members.
+        schema: {type: string}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [user_id, username, display_name, role, version]
+                      properties:
+                        user_id: {$ref: '#/components/schemas/Uuid'}
+                        username: {type: string}
+                        display_name:
+                          type: [string, 'null']
+                        role:
+                          enum: [owner, operator, viewer, null]
+                        version: {type: integer}
+        4XX: {$ref: '#/components/responses/Error'}
+  # ---- Phase 2 / F6 (review fixes)
+  /integrations/notion/credential:
+    put:
+      tags:
+      - integrations
+      operationId: setNotionCredential
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - key
+              - password
+              properties:
+                key:
+                  type: string
+                  minLength: 8
+                  maxLength: 1024
+                  writeOnly: true
+                password:
+                  type: string
+                  format: password
+                  writeOnly: true
+      responses:
+        '200':
+          description: Write-only credential status for repo_admin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotionStatus'
+        4XX:
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+      description: Requires local repo_admin password and HTTPS except for unset or
+        loopback HTTP public URL.
+    delete:
+      tags:
+      - integrations
+      operationId: removeNotionCredential
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - password
+              properties:
+                password:
+                  type: string
+                  format: password
+                  writeOnly: true
+      responses:
+        '200':
+          description: Write-only credential status for repo_admin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotionStatus'
+        4XX:
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: file_credential requires removal of the server token file
+  /integrations/notion/test:
+    post:
+      tags:
+      - integrations
+      operationId: testNotionCredential
+      responses:
+        '200':
+          description: Write-only credential status for repo_admin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotionStatus'
+        4XX:
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+          description: Notion unavailable or malformed response
+  /projects/{projectId}/notion:
+    get:
+      tags:
+      - integrations
+      operationId: getNotionSettings
+      parameters:
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      responses:
+        '200':
+          description: Project settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotionSettings'
+        4XX:
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+    put:
+      tags:
+      - integrations
+      operationId: setNotionSettings
+      parameters:
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - expected_version
+              - enabled
+              - destination
+              - kind
+              - auto
+              additionalProperties: false
+              properties:
+                expected_version:
+                  type: integer
+                  minimum: 0
+                enabled:
+                  type: boolean
+                destination:
+                  $ref: '#/components/schemas/Uuid'
+                kind:
+                  enum:
+                  - page
+                  - database
+                auto:
+                  type: array
+                  items:
+                    enum:
+                    - spec
+                    - task
+                    - run
+      responses:
+        '200':
+          description: Project settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotionSettings'
+        4XX:
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+          description: Version conflict, unshared destination or database_schema with
+            details.required mapping missing or incorrect names to expected types
+  /projects/{projectId}/notion/destinations:
+    get:
+      tags:
+      - integrations
+      operationId: searchNotionDestinations
+      parameters:
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      responses:
+        '200':
+          description: Shared pages and databases
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  hint:
+                    type: string
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        kind:
+                          enum:
+                          - page
+                          - database
+                        title:
+                          type: string
+        4XX:
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+          description: Notion unavailable or malformed response
+  /projects/{projectId}/notion/adrs:
+    get:
+      tags:
+      - integrations
+      operationId: listNotionAdrs
+      parameters:
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      responses:
+        '200':
+          description: Admin-selectable ADR filenames
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: string
+        4XX:
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: adr_directory_unavailable when the ADR directory is missing
+  /projects/{projectId}/notion/{kind}/{docId}/preview:
+    post:
+      tags:
+      - integrations
+      operationId: previewNotionArchive
+      parameters:
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      - name: kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - spec
+          - task
+          - run
+          - adr
+      - name: docId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: Revision/task/run UUID or ADR filename
+      responses:
+        '200':
+          description: Exact destination, properties and ordered groups of children
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - digest
+                - parent
+                - properties
+                - batches
+                properties:
+                  digest:
+                    $ref: '#/components/schemas/Digest'
+                  parent:
+                    type: object
+                  properties:
+                    type: object
+                  batches:
+                    type: array
+                    items:
+                      type: array
+                      maxItems: 100
+                      items:
+                        type: object
+        4XX:
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: adr_directory_unavailable when the ADR directory is missing
+        '422':
+          $ref: '#/components/responses/Error'
+          description: secret_detected with details.rule and one-based details.line
+      description: Uses the validated database title property. Omits Command Center
+        links when no public URL is configured.
+  /projects/{projectId}/notion/{kind}/{docId}/archive:
+    post:
+      tags:
+      - integrations
+      operationId: enqueueNotionArchive
+      description: First delivery of each kind requires owner preview and matching
+        confirm digest. Retry a failed delivery with a fresh idempotency key.
+      parameters:
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      - name: kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - spec
+          - task
+          - run
+          - adr
+      - name: docId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: Revision/task/run UUID or ADR filename
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                confirm:
+                  $ref: '#/components/schemas/Digest'
+      responses:
+        '200':
+          description: Archive delivery status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotionArchive'
+        4XX:
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+          description: adr_directory_unavailable when the ADR directory is missing
+        '422':
+          $ref: '#/components/responses/Error'
+          description: secret_detected with details.rule and one-based details.line
+  # ---- Phase 2 / F3 (review fixes)
+  /proposals/{proposalId}/{action}:
+    post:
+      tags:
+      - specs
+      operationId: decideProjectProposal
+      parameters:
+      - $ref: '#/components/parameters/ProposalId'
+      - name: action
+        in: path
+        required: true
+        schema:
+          enum:
+          - accept
+          - create
+          - return
+          - answer
+          - reject
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - expected_version
+              properties:
+                expected_version:
+                  type: integer
+                feedback:
+                  type: string
+                  minLength: 1
+                  maxLength: 20000
+                  description: Required only for return
+                selected:
+                  type: array
+                  items:
+                    type: string
+                  description: Answer only
+                text:
+                  type: string
+                  maxLength: 2000
+                  description: Answer only
+      responses:
+        '200':
+          $ref: '#/components/responses/PlanningResult'
+        '403':
+          description: Insufficient role
+        '409':
+          description: Stale version or wrong state
+        '502':
+          description: Planka board creation failed
+        '404':
+          description: Proposal missing or invisible
+      description: Reject requires only expected_version. The designated owner, proposer
+        or project_creator may reject a visible pending, planning, needs_input, awaiting_owner
+        or failed proposal.
+  /attempts/{attemptId}/instructions:
+    post:
+      tags:
+      - runner
+      operationId: attemptInstructions
+      security:
+      - runnerIdentity: []
+      parameters:
+      - $ref: '#/components/parameters/AttemptId'
+      description: 'ADR-0027: what a live provider has to know. Task title, approved
+        specification text and, for a dev rework, the findings of the last negative
+        review/validation. Fenced; only the lease holder while the attempt is live.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Fence'
+      responses:
+        '200':
+          description: Task or planning instructions, or a terminal planning failure.
+            On failure the Engine has released the lease.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - type: object
+                  required:
+                  - task_id
+                  - title
+                  - project
+                  - stage_kind
+                  - requirement_ids
+                  - spec
+                  - rework
+                  - clarifications
+                  properties:
+                    ci_failure:
+                      type:
+                      - object
+                      - 'null'
+                      description: 'dev only: why the task''s newest pipeline failed
+                        (cleaned end of the failed job''s log)'
+                      properties:
+                        pipeline_id:
+                          type: integer
+                        candidate_sha:
+                          type: string
+                        job:
+                          type: string
+                        log:
+                          type: string
+                    clarifications:
+                      type: array
+                      items:
+                        type: object
+                      description: answered questions of this task (ADR-0020), for
+                        every stage
+                    guidance:
+                      type:
+                      - object
+                      - 'null'
+                      description: 'PM-9: the project owner''s guidance text the attempt
+                        was given at claim time'
+                      properties:
+                        content:
+                          type: string
+                        revision:
+                          type: integer
+                    task_id:
+                      $ref: '#/components/schemas/Uuid'
+                    title:
+                      type: string
+                    project:
+                      type: string
+                    stage_kind:
+                      type: string
+                      enum:
+                      - dev
+                      - review
+                      - validation
+                    capability:
+                      type: string
+                    requirement_ids:
+                      type: array
+                      items:
+                        type: string
+                    spec:
+                      type:
+                      - object
+                      - 'null'
+                      properties:
+                        revision:
+                          type: integer
+                        markdown:
+                          type: string
+                    rework:
+                      type:
+                      - object
+                      - 'null'
+                      properties:
+                        stage_kind:
+                          type: string
+                        verdict:
+                          type: string
+                        findings:
+                          type: array
+                          items:
+                            type: object
+                - $ref: '#/components/schemas/PlanningInstructions'
+                - $ref: '#/components/schemas/PlanningInstructionFailure'
+        '409':
+          $ref: '#/components/responses/Error'
+        4XX:
+          $ref: '#/components/responses/Error'
+  # ---- Phase 2 / F5 (review fixes)
+  /imports:
+    post:
+      tags:
+      - imports
+      operationId: startImport
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      description: 'Step 1 (project_creator or repo_admin, else 403): choose a repo target. 404 unknown target; 409 target_not_checked when its 測試連線 has not passed.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - repo_target_id
+              additionalProperties: false
+              properties:
+                repo_target_id:
+                  $ref: '#/components/schemas/Uuid'
+      responses:
+        '201':
+          description: started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectImport'
+        '409':
+          $ref: '#/components/responses/Error'
+        4XX:
+          $ref: '#/components/responses/Error'
+    get: { tags: [imports], operationId: listImports,
+      description: "Imports the caller may see now, newest first (created_at, id), `limit` per page (default 50, 1-100) with next_cursor for the next page (null on the last). repo_admin sees every import; anyone else only their own, and only while they hold project_creator / repo_admin or a grant on the import's project (RE5-3, RE5-11). 400 on a cursor this list did not return or a limit outside 1-100.",
+      parameters: [ { name: cursor, in: query, required: false, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,200}$' } },
+                    { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } } ],
+      responses: { '200': { description: one page of imports, content: { application/json: { schema: { $ref: '#/components/schemas/ProjectImportPage' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /imports/targets:
+    get: { tags: [imports], operationId: listImportTargets,
+      description: "Step 1 choices (project_creator or repo_admin, else 403; agent token 401/403): every repo target with whether it can be chosen and, if not, why (RE5-4). A target can be chosen once its 測試連線 reached the project (secrets, tls, token, project passed, or the whole check passed); main protection, webhook or CI only block step 4.",
+      responses: { '200': { description: choices, content: { application/json: { schema: { type: object, required: [items], additionalProperties: false, properties: { items: { type: array, items: { $ref: '#/components/schemas/ImportTargetChoice' } } } } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /imports/{importId}:
+    get: { tags: [imports], operationId: getImport, parameters: [{ $ref: '#/components/parameters/ImportId' }],
+      description: "Checked against what the caller may do now (RE5-3): repo_admin and the starter (while they hold project_creator / repo_admin or a grant on the project) get the whole import (view = full); a fleet_admin who is neither gets only what step 6 needs (view = fleet_admin); anyone else 404.",
+      responses: { '200': { description: the import, content: { application/json: { schema: { $ref: '#/components/schemas/ProjectImportView' } } } }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /imports/{importId}/assess:
+    post: { tags: [imports], operationId: assessImport, parameters: [{ $ref: '#/components/parameters/ImportId' }],
+      description: "Step 2 (starter): read-only GitLab assessment, stored as the import's assessment. A failed item never blocks; an unreachable GitLab leaves the step todo. No text read from the repository is stored or returned: a test command is one of the fixed tool names (RE5-1). 409 target_not_checked when the target can no longer be chosen; 409 target_changed when its connection or check changed while GitLab was read; 409 assessment_superseded when a later assessment was started meanwhile (RE5-8). In those cases nothing is saved.",
+      responses: { '200': { description: the import, content: { application/json: { schema: { $ref: '#/components/schemas/ProjectImport' } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /imports/{importId}/board:
+    put: { tags: [imports], operationId: importBoard, parameters: [{ $ref: '#/components/parameters/ImportId' }],
+      description: "Step 3 (starter): create the six-column board (board_factory key import:<id>) or bind an existing board. Idempotent. Existing board: a malformed list_mapping is 400 before any board is looked at; the caller must be an editor member of the Planka board through the Planka identity linked to their account (engine.users.planka_user_id), read with the service user. No linked identity, not a member, viewer only, no such board, or a board the service user cannot see are all the same 409 board_not_available (RE5-6). 400 when a mapped list is not on the board; 409 board_already_bound (also when two imports race for one board, RE5-10) / import_has_board.",
+      requestBody: { required: true, content: { application/json: { schema: { oneOf: [
+        { type: object, required: [mode, name], additionalProperties: false, properties: { mode: { const: create }, name: { type: string, minLength: 1, maxLength: 100 } } },
+        { type: object, required: [mode, board_id, list_mapping], additionalProperties: false, properties: { mode: { const: existing }, board_id: { type: string, pattern: '^[0-9]{1,30}$' },
+          list_mapping: { type: object, required: [backlog, ready, running, waiting, review, done], additionalProperties: false, description: "six different lists of that board",
+            properties: { backlog: { type: string }, ready: { type: string }, running: { type: string }, waiting: { type: string }, review: { type: string }, done: { type: string } } } } } ] } } } },
+      responses: { '200': { description: the import, content: { application/json: { schema: { $ref: '#/components/schemas/ProjectImport' } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /imports/{importId}/agents:
+    put: { tags: [imports], operationId: importAgents, parameters: [{ $ref: '#/components/parameters/ImportId' }],
+      description: "Step 6 (fleet_admin only, else 403 with details.code needs_fleet_admin): allow these agents on the project; adds, never removes. 400 unknown agent. The answer is the import as the caller may see it (a fleet_admin who did not start it gets view = fleet_admin).",
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [agent_ids], additionalProperties: false, properties: { agent_ids: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/Uuid' } } } } } } },
+      responses: { '200': { description: the import, content: { application/json: { schema: { $ref: '#/components/schemas/ProjectImportView' } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
+  /imports/{importId}/spec:
+    put: { tags: [imports], operationId: importFirstSpec, parameters: [{ $ref: '#/components/parameters/ImportId' }],
+      description: "Step 7 (starter, owner): ai = planning.request_spec_draft (ADR-0022 entry B); the step is done only when the draft revision exists (spec_state drafted). While the request is requested / planning / needs_input, ai again returns the same request and self is 409 spec_draft_in_progress. After it failed, ai asks again (a new request) and self is done (RE5-7).",
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [mode], additionalProperties: false, properties: { mode: { enum: [ai, self] }, note: { type: ['string', 'null'], maxLength: 2000 } } } } } },
+      responses: { '200': { description: the import, content: { application/json: { schema: { $ref: '#/components/schemas/ProjectImport' } } } }, '409': { $ref: '#/components/responses/Error' }, '4XX': { $ref: '#/components/responses/Error' } } }
   /health/live:
     get: { tags: [health], operationId: live, security: [], responses: { '200': { description: process alive } } }
   /health/ready:
@@ -332,8 +1624,11 @@ components:
     Cursor: { name: cursor, in: query, schema: { type: string, maxLength: 512 } }
     Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
     IdempotencyKey: { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 8, maxLength: 128 } }
+    ProposalId: { name: proposalId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
+    ImportId: { name: importId, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
   responses:
     Error: { description: error, content: { application/json: { schema: { $ref: '../schemas/error.schema.json' } } } }
+    PlanningResult: { description: "the current proposal or draft request", content: { application/json: { schema: { $ref: '#/components/schemas/ProjectProposal' } } } }
   schemas:
     Uuid: { type: string, format: uuid }
     Sha: { type: string, pattern: '^[0-9a-f]{40}$' }
@@ -485,3 +1780,261 @@ components:
     SyncStatus: { type: object, required: [state, last_reconciled_at], properties: { state: { enum: [live, stale, offline] }, last_reconciled_at: { type: ['string', 'null'], format: date-time }, lag_seconds: { type: ['number', 'null'] } } }
     TestRunRequest: { type: object, required: [case_ids, commit_sha, env], additionalProperties: false, description: "whitelisted case IDs only; no shell", properties: { case_ids: { type: array, items: { type: string, pattern: '^[A-Z][0-9]-[0-9]{3}$' }, minItems: 1 }, commit_sha: { $ref: '#/components/schemas/Sha' }, env: { enum: [fake, sandbox, live] } } }
     TestRun: { type: object, required: [run_id, status, commit_sha], properties: { run_id: { $ref: '#/components/schemas/Uuid' }, case_ids: { type: array, items: { type: string } }, status: { $ref: '../schemas/common.schema.json#/$defs/testStatus' }, commit_sha: { $ref: '#/components/schemas/Sha' }, candidate_sha: { type: ['string', 'null'] }, retry_index: { type: integer } } }
+    NotionStatus:
+      type: object
+      required: [status, source, fake, last4, configured_by, configured_at]
+      properties:
+        status: {enum: [unset, configured, invalid]}
+        source: {enum: [none, file, database]}
+        fake: {type: boolean}
+        last4: {type: [string, 'null'], maxLength: 4}
+        configured_by: {type: [string, 'null']}
+        configured_at: {type: [string, 'null'], format: date-time}
+    NotionSettings:
+      type: object
+      required:
+      - version
+      - enabled
+      - destination
+      - kind
+      - auto
+      - confirmed
+      properties:
+        version:
+          type: integer
+        enabled:
+          type: boolean
+        destination:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        kind:
+          enum:
+          - page
+          - database
+          - null
+        auto:
+          type: array
+          items:
+            enum:
+            - spec
+            - task
+            - run
+        confirmed:
+          type: array
+          items:
+            enum:
+            - spec
+            - task
+            - run
+            - adr
+    NotionArchive:
+      type: object
+      required: [state]
+      properties:
+        state: {enum: [null, pending, done, failed]}
+        attempts: {type: integer}
+        last_error: {type: [string, 'null']}
+        doc_digest: {$ref: '#/components/schemas/Digest'}
+        url: {type: [string, 'null'], format: uri}
+        archived_at: {type: [string, 'null'], format: date-time}
+    PlanningDocument:
+      type: object
+      required: [name, content_markdown, proposal]
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 1, maxLength: 128}
+        content_markdown: {type: string, minLength: 1, maxLength: 200000}
+        proposal: {$ref: '#/components/schemas/Proposal'}
+    PlanningEnvelope:
+      type: object
+      required: [stage_kind, proposal_id, capabilities, allowed_repo, base_sha, workspace, deadlines, budget]
+      properties:
+        stage_kind: {const: plan}
+        proposal_id: {$ref: '#/components/schemas/Uuid'}
+        capabilities: {const: [plan]}
+        allowed_repo: {type: string}
+        base_sha: {type: [string, 'null']}
+        workspace: {const: read-only}
+        deadlines:
+          type: object
+          properties:
+            ack_s: {type: integer}
+            heartbeat_s: {type: integer}
+            lease_s: {type: integer}
+            inactivity_s: {type: integer}
+            total_s: {type: integer}
+        budget: {type: object, properties: {max_attempts: {const: 3}}}
+    PlanningInstructions:
+      type: object
+      required: [stage_kind, idea, feedback, previous, reason, messages, spec, answers, attachments]
+      properties:
+        stage_kind: {const: plan}
+        idea: {type: string}
+        feedback: {type: [string, 'null']}
+        previous: {oneOf: [{$ref: '#/components/schemas/PlanningDocument'}, {type: 'null'}]}
+        reason: {type: [string, 'null']}
+        messages: {type: array, items: {type: string}}
+        spec: {type: [object, 'null']}
+        answers: {type: array, items: {type: object}}
+        attachments: {type: array, items: {type: object, properties: {filename: {type: string}, text: {type: string}}}}
+    AuthSettings: { type: object, required: [enabled, host, certificate_expires_at, bind_password], additionalProperties: false, properties: {
+      enabled: { type: boolean, description: "true when CC_AD_* describe a complete, valid configuration" },
+      host: { type: ['string', 'null'] },
+      certificate_expires_at: { type: ['string', 'null'], format: date-time },
+      bind_password: { enum: [present, missing, bad_mode], description: "$CC_SECRETS_DIR/ad/bind_password: 已設定 / 缺少 / 權限錯誤 (not a regular file, or readable by others)" } } }
+    ProjectProposal:
+      type: object
+      required:
+      - id
+      - status
+      - owner_id
+      - idea
+      - version
+      - created_at
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        status:
+          enum:
+          - pending
+          - planning
+          - needs_input
+          - awaiting_owner
+          - created
+          - drafted
+          - failed
+          - rejected
+        proposer_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        owner_id:
+          $ref: '#/components/schemas/Uuid'
+        origin_agent_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        author_agent_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        project_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        spec_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        revision_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        repo_target_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        attachment_ids:
+          type: array
+          items:
+            $ref: '#/components/schemas/Uuid'
+        idea:
+          type: string
+        document:
+          oneOf:
+          - $ref: '#/components/schemas/PlanningDocument'
+          - type: 'null'
+        feedback:
+          type:
+          - string
+          - 'null'
+        question:
+          type:
+          - object
+          - 'null'
+        answers:
+          type: array
+          items:
+            type: object
+        reason:
+          type:
+          - string
+          - 'null'
+        failures:
+          type: integer
+        version:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+    PlanningInstructionFailure:
+      type: object
+      additionalProperties: false
+      required:
+      - stage_kind
+      - failure_class
+      properties:
+        stage_kind:
+          const: plan
+        failure_class:
+          type: string
+    ImportAssessment: { type: object, required: [complete, checked_at, error, items, first_task_suggestion], properties: {
+      complete: { type: boolean, description: "false only when GitLab could not be read; then every item is unknown" },
+      checked_at: { type: ['string', 'null'], format: date-time }, error: { type: ['string', 'null'] }, first_task_suggestion: { type: ['string', 'null'] },
+      items: { type: array, items: { type: object, required: [name, status, detail, value, consequence], properties: {
+        name: { enum: [has_main, main_protected, has_ci, has_test_command, repo_size, open_mrs] }, status: { enum: [pass, fail, warn, unknown] },
+        detail: { type: string },
+        value: { description: "has_test_command: a fixed tool name (pytest, unittest, npm test, pnpm test, yarn test, go test, cargo test, mvn, gradle, make test, dotnet test, tox, ctest, phpunit, rspec) or null, never the command line; repo_size: bytes; open_mrs: the real count (every page; at most 10,000, then the detail says 至少)" },
+        consequence: { type: ['string', 'null'], description: "set when status is fail or warn" } } } } } }
+    ImportTargetChoice: { type: object, required: [id, connection_name, project_path, gitlab_project_id, selectable, reason, checked_at], additionalProperties: false, properties: {
+      id: { $ref: '#/components/schemas/Uuid' }, connection_name: { type: string }, project_path: { type: string }, gitlab_project_id: { type: integer },
+      selectable: { type: boolean }, reason: { type: ['string', 'null'], description: "why it cannot be chosen; null when selectable" },
+      checked_at: { type: ['string', 'null'], format: date-time } } }
+    ImportAgent: { type: object, required: [id, unix_user, capabilities, state, available], properties: {
+      id: { type: string }, unix_user: { type: string }, capabilities: { type: array, items: { type: string } }, state: { type: string, description: "engine.agents.state" },
+      available: { type: boolean, description: "false for draining / disabled / quarantined / auth_required (fleet.HELD): assigned but takes no work" } } }
+    ImportStep: { type: object, required: [step, key, status, reason, code], properties: {
+      step: { type: integer, minimum: 1, maximum: 7 }, key: { enum: [repo, assess, board, repository, grants, agents, spec] }, status: { enum: [done, todo, blocked] },
+      reason: { type: ['string', 'null'], description: "null exactly when done" },
+      code: { type: ['string', 'null'], enum: [needs_board, needs_fleet_admin, binding_locked, target_not_checked, spec_requested, spec_planning, spec_needs_input, spec_failed, null],
+        description: "target_not_checked (repository): binding needs the whole 測試連線 to pass; the reason lists the items that did not" },
+      first_task_suggestion: { type: ['string', 'null'], description: "assess" }, project_id: { type: string, description: "board" }, board_id: { type: ['string', 'null'], description: "board" },
+      additive_only: { type: boolean, description: "grants, agents: always true. The step only adds or changes; anyone left out of a later request keeps their access (show as additions, not as a replacement list)" },
+      grants: { type: array, description: "grants", items: { type: object, properties: { username: { type: string }, role: { enum: [owner, operator, viewer] } } } },
+      assigned_agents: { type: array, description: "agents: every agent allowed on the project", items: { $ref: '#/components/schemas/ImportAgent' } },
+      available_agents: { type: array, description: "agents: the assigned agents that can take work", items: { $ref: '#/components/schemas/ImportAgent' } },
+      missing_capabilities: { type: array, description: "agents: dev / review / validation no available agent has", items: { enum: [dev, review, validation] } },
+      hint: { type: ['string', 'null'], description: "agents: missing capabilities; spec: no available plan agent on the project" },
+      mode: { type: ['string', 'null'], enum: [ai, self, null] }, request_id: { type: ['string', 'null'], description: "spec: the planning request (E3 proposal id)" },
+      spec_state: { type: ['string', 'null'], enum: [requested, planning, needs_input, failed, drafted, null], description: "spec, mode ai: requested = waiting for a plan agent; planning = an agent is drafting; drafted = the draft revision exists (the only done state)" },
+      revision_id: { type: ['string', 'null'], description: "spec: the drafted spec revision (author_kind agent)" },
+      plan_agent_available: { type: boolean, description: "spec: an available agent with the plan capability is assigned to the project" } } }
+    ProjectImport: { type: object, required: [id, view, created_by, created_at, updated_at, project_id, repo_target, assessment, steps, complete, next_step, can_edit], properties: {
+      id: { $ref: '#/components/schemas/Uuid' }, view: { const: full }, created_by: { type: ['string', 'null'] }, created_at: { type: string, format: date-time }, updated_at: { type: string, format: date-time },
+      project_id: { type: ['string', 'null'] },
+      repo_target: { oneOf: [{ type: 'null' }, { type: object, required: [id, connection_name, project_path, gitlab_project_id, check_ok, selectable], properties: { id: { type: string }, connection_name: { type: string }, project_path: { type: string }, gitlab_project_id: { type: integer }, check_ok: { type: boolean, description: "the whole 測試連線 passed (step 4 can bind)" }, selectable: { type: boolean, description: "it could be chosen in step 1 now" } } }] },
+      assessment: { oneOf: [{ type: 'null' }, { $ref: '#/components/schemas/ImportAssessment' }] },
+      steps: { type: array, minItems: 7, maxItems: 7, items: { $ref: '#/components/schemas/ImportStep' } },
+      complete: { type: boolean }, next_step: { type: ['integer', 'null'] }, can_edit: { type: boolean, description: "the caller started it and may still import" } } }
+    ImportFleetView: { type: object, required: [id, view, project_id, project_name, steps], additionalProperties: false,
+      description: "A fleet_admin who neither started the import nor is repo_admin: only what finishing step 6 needs (RE5-3). No members, repo path or assessment.",
+      properties: { id: { $ref: '#/components/schemas/Uuid' }, view: { const: fleet_admin }, project_id: { type: ['string', 'null'] }, project_name: { type: ['string', 'null'] },
+        steps: { type: array, minItems: 1, maxItems: 1, items: { $ref: '#/components/schemas/ImportStep' }, description: "step 6 (agents) only" } } }
+    ProjectImportView: { oneOf: [ { $ref: '#/components/schemas/ProjectImport' }, { $ref: '#/components/schemas/ImportFleetView' } ] }
+    ProjectImportPage: { type: object, required: [items, next_cursor], additionalProperties: false, properties: {
+      items: { type: array, items: { $ref: '#/components/schemas/ProjectImport' } }, next_cursor: { type: ['string', 'null'] } } }
+    AuthSettingsTest: { type: object, required: [ok, steps], additionalProperties: false, properties: {
+      ok: { type: boolean, description: "every step passed" },
+      steps: { type: array, minItems: 3, maxItems: 3, items: { type: object, required: [step, result, detail], additionalProperties: false, properties: {
+        step: { enum: [tls, bind, search] },
+        result: { enum: [pass, fail, skipped] },
+        detail: { type: string, description: "empty on pass/skipped; on fail one of: connect, configuration, timeout (tls) · rejected, connect, bind, timeout, bind_password_missing, bind_password_bad_mode (bind) · not_found, ambiguous, incomplete, search, timeout (search). `timeout`: the three steps share one deadline (the AD timeout, at most 10 s) and it passed during this step. `incomplete`: the server cut the search short (size, time or administrative limit), so the answer is not taken as one account." } } } } } }

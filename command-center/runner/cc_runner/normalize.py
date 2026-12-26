@@ -26,6 +26,9 @@ _SECRET_PATTERNS = [
     re.compile(r"(?i)bearer\s+[A-Za-z0-9._\-]{12,}"),
     re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----", re.S),
     re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),
+    # Notion integration tokens: letters and digits only after the prefix (the Engine's ci_log._SECRETS has the same two)
+    re.compile(r"\bntn_[A-Za-z0-9]{30,}"),
+    re.compile(r"\bsecret_[A-Za-z0-9]{40,}"),
 ]
 
 

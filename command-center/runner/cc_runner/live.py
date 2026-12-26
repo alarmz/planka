@@ -31,6 +31,9 @@ _CODEX_SANDBOX = {"dev": "workspace-write", "review": "read-only", "validation":
 
 
 def command(dialect: str, stage: str) -> list[str]:
+    if stage == "plan":
+        from cc_runner import plan
+        return plan.command(dialect)
     if dialect not in DIALECTS or stage not in STAGES:
         raise ValueError(f"no live provider for {dialect}/{stage}")
     if dialect == "codex":
@@ -91,6 +94,9 @@ _VERDICT_RULES = """\
 
 def prompt(instr: dict[str, Any], envelope: dict[str, Any]) -> str:
     stage = str(envelope.get("stage_kind", "dev"))
+    if stage == "plan":
+        from cc_runner import plan
+        return plan.prompt(instr)
     if stage not in STAGES:
         raise ValueError(f"no live provider for stage {stage}")
     base, cand = envelope.get("base_sha"), envelope.get("candidate_sha")
@@ -150,6 +156,8 @@ def prompt(instr: dict[str, Any], envelope: dict[str, Any]) -> str:
                "\n  (for example BusyBox instead of GNU tools). Fix the cause of the CI failure shown above; keep to portable commands."]
               if ci.get("log") else []),
             _QUESTION_RULES,
+            '- If you discover an idea worth a separate project, you may send a standalone message {"kind":"proposal","idea":"..."}. '
+            'It is only a suggestion. Planning requires human acceptance.',
             "- Finish with a short summary of what you changed and how you checked it.",
         ]
     elif stage == "review":

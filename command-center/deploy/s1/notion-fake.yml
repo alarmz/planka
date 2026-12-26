@@ -1,0 +1,27 @@
+# ADR-0025 §3: overlay for the S1 compose. Acceptance of the Notion archive never calls the real API: this adds a local
+# stand-in (tools/cc_testkit/fake_notion.py) and points the Engine at it. scripts/lib.sh adds the file only after
+# scripts/notion-fake.sh provisioned it, and only for the ccs1 test stack. The settings page shows "測試用假 Notion".
+services:
+  notion-fake:
+    image: ${CC_ENGINE_IMAGE:-cc-engine:s1-local}   # only for its pinned Python; the stand-in is standard library
+    restart: "no"
+    init: true
+    command: ["python", "/fake/fake_notion.py"]
+    environment:
+      - CC_FAKE_NOTION_HOST=0.0.0.0
+      - CC_FAKE_NOTION_PORT=9900
+    ports:
+      - "127.0.0.1:${CC_NOTION_FAKE_PORT:?run scripts/notion-fake.sh}:9900"   # loopback only: the tests read /calls and set /control
+    volumes:
+      - ../../tools/cc_testkit/fake_notion.py:/fake/fake_notion.py:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  engine:
+    environment:
+      - CC_ALLOW_FAKE_NOTION=1
+      - CC_NOTION_API_BASE=http://notion-fake:9900
+    depends_on:
+      notion-fake:
+        condition: service_started

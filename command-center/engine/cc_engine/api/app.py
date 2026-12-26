@@ -31,7 +31,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from cc_engine import auth, workers
 from cc_engine.adapters.planka.client import Planka
 from cc_engine.adapters.planka.sync import PlankaSync
-from cc_engine.api import pm
+from cc_engine.api import p2, pm
 from cc_engine.config import Settings, from_env
 from cc_engine.db.conn import Conn, must, tx
 from cc_engine.domain import (
@@ -111,10 +111,31 @@ def _bearer(h: str | None) -> str | None:
 
 
 # ---------------------------------------------------------------- access helpers
+def _ad_standing(request: Request, u: JSON_T) -> bool:
+    """ADR-0023 §2.3: an AD account is asked of the directory again once per CC_AD_RECHECK_S (ad_login.recheck decides
+    whether it is due). False: the directory says the account is gone or disabled and its sessions are now revoked - in a
+    transaction of its own, so that the revocation commits although the caller's request ends in 401. Local accounts and
+    an Engine without AD are never asked."""
+    if u.get("auth_source") != "ad":
+        return True
+    from cc_engine.domain import ad, ad_login
+    settings = ad.settings_from_env()
+    if settings is None:
+        return True
+    with tx(request.app.state.db_dsn) as own:
+        return bool(ad_login.recheck(own, settings, u))
+
+
 def _user(conn: Conn, request: Request) -> JSON_T:
+    if _bearer(request.headers.get("authorization")):
+        raise ApiError(401, "unauthenticated", "session required")
     u = auth.session_user(conn, request.cookies.get(COOKIE))
     if not u:
         raise ApiError(401, "unauthenticated", "login required")
+    if not _ad_standing(request, u):
+        raise ApiError(401, "unauthenticated", "login required")
+    if u.get("must_change_password") is True and request.url.path not in ("/api/v1/me", "/api/v1/auth/change-password", "/api/v1/auth/logout"):
+        raise ApiError(403, "password_change_required", "change your password first")
     return u
 
 
@@ -211,6 +232,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     SPA_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; "
                "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
     app = FastAPI(title="cc-engine", openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
+    app.state.db_dsn = cfg.db_dsn   # _user re-checks AD accounts in a transaction of its own
 
     public_origin = cfg.public_url.rstrip("/") if cfg.public_url else None
 
@@ -276,15 +298,52 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         b = _shape(body, {"username": str, "password": str})
         if len(b["username"]) > 128 or len(b["password"]) > 256:
             raise _bad("field too long")
-        if not limiter.allow(b["username"]):
+        from cc_engine.domain import ad
+        ad_settings = ad.settings_from_env()
+        # With AD on, `alice`, `CORP\alice` and `alice@corp` are one account and share one budget (ADR-0023 §2.1).
+        if not limiter.allow(ad.normalize(b["username"]) if ad_settings is not None else b["username"]):
             raise ApiError(429, "rate_limited", "too many login attempts; retry later")
-        with tx(cfg.db_dsn) as conn:
-            token = auth.login(conn, b["username"], b["password"], cfg.session_ttl_s)
-            service.audit(conn, f"user:{b['username']}", "auth.login", "session", "ok" if token else "denied", request.state.cid)
+        who = "user:(invalid name)" if "\x00" in b["username"] else f"user:{b['username']}"   # PostgreSQL text holds no NUL
+        try:
+            with tx(cfg.db_dsn) as conn:
+                token = auth.login(conn, b["username"], b["password"], cfg.session_ttl_s, ad_settings=ad_settings)
+                service.audit(conn, who, "auth.login", "session", "ok" if token else "denied", request.state.cid)
+        except ad.AdUnavailable:
+            # ADR-0023 §2.1: an outage is not a wrong password. Local accounts never get here (auth.login asks AD only for
+            # names that are not local accounts).
+            with tx(cfg.db_dsn) as conn:
+                service.audit(conn, who, "auth.login", "session", "ad_unavailable", request.state.cid)
+            raise ApiError(503, "ad_unavailable", "AD cannot be reached right now; try again later") from None
         if not token:
             raise ApiError(401, "unauthenticated", "invalid username or password")
         response.set_cookie(COOKIE, token, max_age=cfg.session_ttl_s, httponly=True, samesite="strict", path="/")
         return {"username": b["username"]}
+
+    @app.post(f"{api}/auth/change-password")
+    def change_password(request: Request, body: Any = Body(None)) -> JSON_T:
+        import hashlib
+
+        from cc_engine.domain import users
+
+        with tx(cfg.db_dsn) as conn:
+            u = _user(conn, request)
+            b = _shape(body, {"expected_version": int, "current_password": str, "new_password": str})
+            row = users.lock_user(conn, u["id"], b["expected_version"])
+            if row["auth_source"] != "local":
+                raise conflict("external_account", "AD passwords cannot be changed here")
+            users.validate_password(b["new_password"])
+            if b["new_password"] == b["current_password"]:
+                raise _bad("choose a different password")
+            stored = must(conn.execute("select password_hash from engine.users where id=%s", [u["id"]]).fetchone())
+            if not stored["password_hash"] or not auth.verify_password(b["current_password"], stored["password_hash"]):
+                raise ApiError(403, "forbidden", "current password incorrect")
+            conn.execute("update engine.users set password_hash=%s,must_change_password=false,version=version+1 where id=%s",
+                         [auth.hash_password(b["new_password"]), u["id"]])
+            conn.execute("delete from engine.sessions where user_id=%s and token_hash<>%s",
+                         [u["id"], hashlib.sha256(request.cookies[COOKIE].encode()).hexdigest()])
+            users.record(conn, f"user:{u['username']}", "user.change_password", f"user:{u['id']}",
+                         row["must_change_password"], False, request.state.cid)
+            return {"version": row["version"] + 1, "must_change_password": False}
 
     @app.post(f"{api}/auth/logout")
     def logout(request: Request, response: Response) -> JSON_T:
@@ -312,7 +371,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                    from engine.projects p join engine.project_grants g on g.project_id = p.id and g.user_id = %s
                                    order by p.created_at desc, p.id limit 201 offset %s""", [u["id"], offset]).fetchall()
             more, rows = len(rows) > 200, rows[:200]
-            snap = conn.execute("select coalesce(max(aggregate_version), 0) v, count(*) n from engine.outbox").fetchone()
+            # Only the events of projects this person may see are counted: the count of the whole outbox told someone
+            # with no grant at all how busy everybody else's projects are (review P2-RE4 #10).
+            snap = conn.execute("""select count(*) n from engine.outbox o
+                                   where o.project_id in (select project_id from engine.project_grants where user_id = %s)""",
+                                [u["id"]]).fetchone()
         items = [{"id": str(r["id"]), "name": r["name"], "progress": None, "counts": r["counts"] or {},
                   "last_updated": service.iso(r["last_updated"] or r["created_at"])} for r in rows]
         return {"items": items, "next_cursor": f"p{offset + 200}" if more else None, "snapshot_version": int(snap["n"]) if snap else 0}
@@ -823,7 +886,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             with tx(cfg.db_dsn) as conn:
                 alive = auth.session_user(conn, request.cookies.get(COOKIE)) is not None
                 evs, projects = events.read(conn, user, c)
-                return evs, projects, alive
+            # a stream that stays open makes no other request: it has to ask the directory itself (review P2-VB #3)
+            return evs, projects, alive and _ad_standing(request, user)
 
         async def gen() -> AsyncIterator[str]:
             c = cur
@@ -856,7 +920,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             u = _user(conn, request)
             roles = [r["role"] for r in conn.execute("select role from engine.user_roles where user_id = %s order by role", [u["id"]]).fetchall()]
             owns = conn.execute("select 1 from engine.project_grants where user_id = %s and role = 'owner' limit 1", [u["id"]]).fetchone()
-        return {"username": u["username"], "roles": roles, "owns_projects": owns is not None}
+        return {"username": u["username"], "roles": roles, "owns_projects": owns is not None,
+                "id": str(u["id"]), "version": u["version"], "display_name": u["display_name"],
+                "auth_source": u["auth_source"], "must_change_password": u["must_change_password"]}
 
     def _repo_admin(conn: Conn, request: Request) -> JSON_T:
         u = _user(conn, request)
@@ -1179,6 +1245,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return dict(_run_for(conn, _user(conn, request), run_id)["manifest"])
 
     pm.register(app, cfg, api)  # ADR-0028: the PM work orders' routes, one module each
+    p2.register(app, cfg, api)  # ADR-0022..0026: phase 2 routes, one module per work package
 
     # ------------------------------------------------------------ web (same origin)
     if (WEB_DIR / "index.html").exists():
