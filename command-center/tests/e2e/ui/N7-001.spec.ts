@@ -8,6 +8,9 @@ import { engineAdmin, engineLogin, engineUrl, s1Env, seedBoard, webLogin } from 
 import { approveRevision, createSpec, grant, proposalFixture, saveRevision } from '../support/s3';
 
 // N7-004 僅驗手動重送、005 僅驗目的地及長段落、006 僅驗設定及確認。背景派送由 E6 驗證。
+let restoreRole: (() => void) | undefined;
+test.afterEach(() => { restoreRole?.(); restoreRole = undefined; });
+
 test('N7-001~003 | 假 Notion 設定、審閱與歸檔', {
   annotation: ['001','002','003'].map(n => ({ type: 'case_id', description: 'N7-' + n })),
 }, async ({ page, request, browser, consoleGuard }, info) => {
@@ -20,7 +23,13 @@ test('N7-001~003 | 假 Notion 設定、審閱與歸檔', {
   grant('owner', projectId);
   grant('operator', projectId);
   grant('viewer', projectId);
-  engineAdmin('grant', '--username', s1Env().CC_OWNER_USERNAME, '--role', 'repo_admin');
+  // The owner identity is not a repo_admin on this stack (R4-001 and PM8-003 start from that): the role is taken back after
+  // the test when this test was the one that added it.
+  const ownerName = s1Env().CC_OWNER_USERNAME;
+  if (!(await (await engineLogin(request, 'owner')).ok<{ roles: string[] }>('/me')).roles.includes('repo_admin')) {
+    engineAdmin('grant', '--username', ownerName, '--role', 'repo_admin');
+    restoreRole = () => { engineAdmin('revoke', '--username', ownerName, '--role', 'repo_admin'); };
+  }
   const owner = await engineLogin(request, 'owner');
   let author: Awaited<ReturnType<typeof engineLogin>> | undefined;
   // the Given "no key yet": a run that stopped half way leaves its key behind; take it out the way an administrator would
