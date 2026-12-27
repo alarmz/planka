@@ -109,9 +109,15 @@ def make_board(c: Client, imp: dict[str, Any], name: str = "") -> dict[str, Any]
 
 
 def projects_of(c: Client) -> set[str]:
-    r = c.get("/api/v1/projects")
-    assert r.status == 200, r.body
-    return {p["id"] for p in r.body["items"]}
+    found: set[str] = set()                # every page: on a long-lived stack one person is a member of more than 200 projects
+    cursor: str | None = None
+    while True:
+        r = c.get("/api/v1/projects" + (f"?cursor={cursor}" if cursor else ""))
+        assert r.status == 200, r.body
+        found |= {p["id"] for p in r.body["items"]}
+        cursor = r.body.get("next_cursor")
+        if not cursor:
+            return found
 
 
 def refusal(r: Any) -> tuple[int, str, str, str]:
