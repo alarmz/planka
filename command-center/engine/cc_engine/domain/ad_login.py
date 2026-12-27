@@ -2,87 +2,24 @@
 
 A person is recognised by objectGUID (`engine.users.external_id`), never by name: a rename in AD keeps the same row, and an
 account re-created under an old name is a different person. A user name that belongs to a local account always stays local.
-The first login creates the row with no role and no project grant. Passwords are passed straight to the bind and nowhere else.
+The first login creates the row with no role, no project grant and no Planka user. Passwords are passed straight to the bind and nowhere else.
 
-No row lock is held while the directory or Planka is being asked (either may block for its timeout).
+No row lock is held while the directory is being asked (it may block for its timeout).
 """
 from __future__ import annotations
 
 import logging
 import os
-from collections import OrderedDict
-from collections.abc import Callable
-from threading import Lock
-from time import monotonic
 from typing import Any
 
 import psycopg
 
-from cc_engine import config
-from cc_engine.adapters.planka.client import Planka
 from cc_engine.db.conn import Conn, tx
-from cc_engine.domain import ad, service, users
+from cc_engine.domain import ad, users
 
 log = logging.getLogger("cc_engine.ad")
 
 _COLUMNS = "id, username, auth_source, display_name, email, external_id, disabled, last_login_at"
-_PLANKA_TIMEOUT_S = 3
-
-# planka_ids(email) -> the ids of the Planka users whose e-mail address is exactly this one (letter case aside).
-PlankaIds = Callable[[str], list[str]]
-
-
-def planka_ids_by_email(email: str) -> list[str]:
-    """The default lookup: the Engine's own Planka client as the service user. A read; Planka is never written to."""
-    cfg = config.from_env()
-    if not cfg.planka_url or not cfg.planka_api_key:
-        return []
-    items = Planka(cfg.planka_url, api_key=cfg.planka_api_key, timeout=_PLANKA_TIMEOUT_S).req("GET", "/api/users")["items"]
-    wanted = email.strip().lower()
-    return [str(u["id"]) for u in items if isinstance(u.get("email"), str) and u["email"].strip().lower() == wanted]
-
-
-_misses: OrderedDict[tuple[str, str], float] = OrderedDict()
-_misses_lock = Lock()
-
-
-def _planka_match(who: ad.AdIdentity, planka_ids: PlankaIds | None) -> str | None:
-    """Only a unique match can bind. Keep bounded, process-local misses, never a positive identity."""
-    if not who.email:
-        return None
-    key = (who.external_id, who.email.strip().lower())
-    try:
-        retry = int(os.environ.get("CC_AD_PLANKA_RETRY_S", "3600"))
-    except ValueError:
-        retry = 3600
-    with _misses_lock:
-        last = _misses.get(key)
-        if last is not None and monotonic() - last < (retry if retry > 0 else 3600):
-            return None
-        _misses.pop(key, None)
-    try:
-        found = list((planka_ids or planka_ids_by_email)(who.email))
-    except Exception as e:  # noqa: BLE001 - Planka failures must not fail AD login
-        log.warning("Planka user lookup for an AD login failed (%s)", type(e).__name__)
-        found = []
-    if len(found) == 1:
-        return str(found[0])
-    with _misses_lock:
-        _misses[key] = monotonic()
-        if len(_misses) > 4096:
-            _misses.popitem(last=False)
-    return None
-
-
-def _bind_planka(conn: Conn, row: dict[str, Any], planka_id: str | None) -> None:
-    """Bind only a user who has no Planka identity yet to a Planka identity no other account holds."""
-    if planka_id is None:
-        return
-    done = conn.execute("""update engine.users set planka_user_id = %s where id = %s and planka_user_id is null
-                           and not exists (select 1 from engine.users o where o.planka_user_id = %s)""", [planka_id, row["id"], planka_id])
-    if done.rowcount == 1:
-        service.audit(conn, f"user:{row['username']}", "user.link_planka", f"user:{row['id']}", "ok", None)
-
 
 def _is_local_name(conn: Conn, name: str) -> bool:
     return conn.execute("select 1 from engine.users where lower(username) = %s and auth_source = 'local'", [name]).fetchone() is not None
@@ -107,11 +44,11 @@ def _refresh(conn: Conn, known: dict[str, Any], who: ad.AdIdentity) -> dict[str,
     return conn.execute(statement, [known["username"], who.display_name, who.email, known["id"]]).fetchone()
 
 
-def login(conn: Conn, settings: ad.AdSettings | None, username: str, password: str, connect: ad.Connect = ad.ldap_connect,
-          planka_ids: PlankaIds | None = None) -> dict[str, Any] | None:
+def login(conn: Conn, settings: ad.AdSettings | None, username: str, password: str,
+          connect: ad.Connect = ad.ldap_connect) -> dict[str, Any] | None:
     """The engine.users row of the AD account that just proved its password, created on first login. None for every refusal;
-    ad.AdUnavailable when the directory cannot be asked. The caller creates the session. `planka_ids` is the injectable
-    Planka lookup of §2.6 (None = `planka_ids_by_email`)."""
+    ad.AdUnavailable when the directory cannot be asked. The caller creates the session. The Planka user that acts for the
+    account is never set here (§2.6): an administrator states it with `engine-admin link-planka-user`."""
     if settings is None or not password:
         return None
     name = ad.normalize(username)
@@ -122,13 +59,11 @@ def login(conn: Conn, settings: ad.AdSettings | None, username: str, password: s
     who = ad.authenticate(settings, name, password, connect)
     if who is None or _is_local_name(conn, who.username):
         return None
-    # Planka is asked now, before any row is locked, and only when this login can still succeed and has nothing bound yet.
-    seen = conn.execute("select planka_user_id, disabled from engine.users where external_id = %s", [who.external_id]).fetchone()
+    seen = conn.execute("select disabled from engine.users where external_id = %s", [who.external_id]).fetchone()
     if seen is None and not settings.auto_create:
         return None
     if seen is not None and seen["disabled"]:
         return None
-    planka_id = _planka_match(who, planka_ids) if seen is None or seen["planka_user_id"] is None else None
 
     known = _locked(conn, who.external_id)
     row: dict[str, Any] | None = None
@@ -150,8 +85,6 @@ def login(conn: Conn, settings: ad.AdSettings | None, username: str, password: s
         if known["disabled"] or known["auth_source"] != "ad":
             return None
         row = _refresh(conn, known, who)
-    if row is not None:
-        _bind_planka(conn, row, planka_id)
     return row
 
 

@@ -439,7 +439,7 @@ def test_d7_006_no_password_in_audit_or_users(stack, directory, user_admin):  # 
     assert found == {}
 
 
-# ---------------------------------------------------------------- ADR-0023 §2.6: bound to the Planka user with the same e-mail address
+# ---------------------------------------------------------------- ADR-0023 §2.6 (2026-12-27): only an administrator links a Planka user
 def _planka_user(pk: Client, email: str) -> tuple[str, bool]:
     """(id, created here) of the Planka user with this e-mail address; created when there is none."""
     name = f"d7p{uuid4().hex[:10]}"
@@ -451,24 +451,33 @@ def _planka_user(pk: Client, email: str) -> tuple[str, bool]:
     return str(existing[0]["id"]), False
 
 
-def test_ad_user_is_bound_to_the_planka_user_with_the_same_email(stack, directory):  # ADR-0023 §2.6
+def test_only_an_administrator_links_a_planka_user_and_one_planka_user_acts_for_one_account(stack, directory):  # ADR-0023 §2.6
     pw = directory["CC_LDAP_USER_PASSWORD"]
     pk = stack.planka()
     planka_id, mine = _planka_user(pk, "alice@cctest.invalid")       # the seed's mail attribute of alice
+    guid_of = "select coalesce(planka_user_id, '-') from engine.users where external_id = :'x'"
     try:
-        holders = execute("select count(*) from engine.users where planka_user_id = :'p'", p=planka_id)
-        assert holders == ["0"], "that Planka identity is already bound to an account this module did not create"
-        assert login(stack, "alice", pw)[1].status == 200
-        assert execute("select coalesce(planka_user_id, '-') from engine.users where external_id = :'x'", x=GUID["alice"]) == [planka_id]
-        assert login(stack, "bob", pw)[1].status == 200              # nobody in Planka has bob's address: bound to nothing
-        assert execute("select coalesce(planka_user_id, '-') from engine.users where external_id = :'x'", x=GUID["bob"]) == ["-"]
-        # a second login changes nothing, and a binding made by hand is never replaced
-        execute("update engine.users set planka_user_id = 'd7-by-hand' where external_id = :'x'", x=GUID["bob"])
-        assert login(stack, "alice", pw)[1].status == 200 and login(stack, "bob", pw)[1].status == 200
-        assert execute("select planka_user_id from engine.users where external_id = :'x'", x=GUID["alice"]) == [planka_id]
-        assert execute("select planka_user_id from engine.users where external_id = :'x'", x=GUID["bob"]) == ["d7-by-hand"]
-        assert execute("""select count(*) from engine.audit a join engine.users u on a.object = 'user:' || u.id
-                          where a.action = 'user.link_planka' and u.external_id = :'x'""", x=GUID["alice"]) == ["1"]
+        assert execute("select count(*) from engine.users where planka_user_id = :'p'", p=planka_id) == ["0"]
+        # a Planka user with the very same e-mail address exists: signing in, twice, links nothing
+        assert login(stack, "alice", pw)[1].status == 200 and login(stack, "alice", pw)[1].status == 200
+        assert login(stack, "bob", pw)[1].status == 200
+        assert execute(guid_of, x=GUID["alice"]) == ["-"] and execute(guid_of, x=GUID["bob"]) == ["-"]
+        # the administrator's command links, and says so in the audit log
+        assert admin("link-planka-user", "--username", "alice", "--planka-identifier", "alice@cctest.invalid")["planka_user_id"] == planka_id
+        assert execute(guid_of, x=GUID["alice"]) == [planka_id]
+        assert execute("""select a.actor || '|' || a.result from engine.audit a join engine.users u on a.object = 'user:' || u.id
+                          where a.action = 'user.link_planka' and u.external_id = :'x'""", x=GUID["alice"]) == [f"admin|{planka_id}"]
+        # that Planka user cannot act for a second account: the command refuses, and so does the database on its own
+        refused = run_script("engine-admin.sh", "link-planka-user", "--username", "bob", "--planka-identifier", "alice@cctest.invalid")
+        assert refused.returncode == 2 and "alice" in refused.stderr and "unlink-planka-user" in refused.stderr
+        with pytest.raises(RuntimeError, match="users_planka_user_id_key"):
+            execute("update engine.users set planka_user_id = :'p' where external_id = :'x'", p=planka_id, x=GUID["bob"])
+        assert execute(guid_of, x=GUID["bob"]) == ["-"]
+        # a later sign-in keeps the link; after unlink the Planka user is free for the other account
+        assert login(stack, "alice", pw)[1].status == 200 and execute(guid_of, x=GUID["alice"]) == [planka_id]
+        assert admin("unlink-planka-user", "--username", "alice")["planka_user_id"] is None
+        assert admin("link-planka-user", "--username", "bob", "--planka-identifier", "alice@cctest.invalid")["planka_user_id"] == planka_id
+        assert execute(guid_of, x=GUID["alice"]) == ["-"] and execute(guid_of, x=GUID["bob"]) == [planka_id]
     finally:
         execute("update engine.users set planka_user_id = null where external_id = any(string_to_array(:'g', ','))", g=SEED_GUIDS)
         if mine:

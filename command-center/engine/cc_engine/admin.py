@@ -109,19 +109,44 @@ def cmd_disable_user(a: argparse.Namespace) -> int:
 
 
 def cmd_link_planka_user(a: argparse.Namespace) -> int:
-    """Bind a Command Center user to the Planka user who acts for them on boards (ADR-0010 §3 step 4)."""
+    """State which Planka user acts for a Command Center user on boards (ADR-0010 §3 step 4). This command is the only way
+    an account gets one (ADR-0023 §2.6): nothing is derived from an e-mail address. One Planka user acts for one account."""
     pk = planka_admin()
-    users = pk.req("GET", "/api/users")["items"]
-    pu = next((u for u in users if a.planka_identifier in (u.get("email"), u.get("username"))), None)
-    if pu is None:
+    found = [u for u in pk.req("GET", "/api/users")["items"] if a.planka_identifier in (u.get("email"), u.get("username"))]
+    if not found:
         print("no such Planka user", file=sys.stderr)
         return 2
-    with tx(dsn()) as conn:
-        r = conn.execute("update engine.users set planka_user_id = %s where username = %s returning id", [str(pu["id"]), a.username]).fetchone()
-    if r is None:
-        print("no such Command Center user", file=sys.stderr)
+    if len(found) > 1:
+        print("more than one Planka user has that e-mail address or user name; use one that names only the user you mean", file=sys.stderr)
         return 2
-    return out({"user_id": str(r["id"]), "planka_user_id": str(pu["id"])})
+    planka_id = str(found[0]["id"])
+    with tx(dsn()) as conn:
+        me = conn.execute("select id, planka_user_id from engine.users where username = %s for update", [a.username]).fetchone()
+        if me is None:
+            print("no such Command Center user", file=sys.stderr)
+            return 2
+        holder = conn.execute("select username from engine.users where planka_user_id = %s and id <> %s", [planka_id, me["id"]]).fetchone()
+        if holder is not None:
+            print(f"that Planka user already acts for {holder['username']}; run unlink-planka-user --username {holder['username']} first",
+                  file=sys.stderr)
+            return 2
+        if me["planka_user_id"] != planka_id:
+            conn.execute("update engine.users set planka_user_id = %s where id = %s", [planka_id, me["id"]])
+            service.audit(conn, "admin", "user.link_planka", f"user:{me['id']}", planka_id, None)
+    return out({"user_id": str(me["id"]), "planka_user_id": planka_id})
+
+
+def cmd_unlink_planka_user(a: argparse.Namespace) -> int:
+    """Take the Planka user away from an account: card moves and `/cc` comments of that Planka user act for nobody."""
+    with tx(dsn()) as conn:
+        me = conn.execute("select id, planka_user_id from engine.users where username = %s for update", [a.username]).fetchone()
+        if me is None:
+            print("no such Command Center user", file=sys.stderr)
+            return 2
+        if me["planka_user_id"] is not None:
+            conn.execute("update engine.users set planka_user_id = %s where id = %s", [None, me["id"]])
+            service.audit(conn, "admin", "user.unlink_planka", f"user:{me['id']}", str(me["planka_user_id"]), None)
+    return out({"user_id": str(me["id"]), "planka_user_id": None})
 
 
 def cmd_bootstrap_planka(a: argparse.Namespace) -> int:
@@ -541,6 +566,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--username", required=True)
     s.add_argument("--planka-identifier", required=True, help="Planka email or username")
     s.set_defaults(fn=cmd_link_planka_user)
+    s = sub.add_parser("unlink-planka-user")
+    s.add_argument("--username", required=True)
+    s.set_defaults(fn=cmd_unlink_planka_user)
     s = sub.add_parser("bind-board")
     s.add_argument("--planka-board-id", required=True)
     s.add_argument("--list-mapping", required=True)

@@ -743,6 +743,7 @@ scripts/engine-admin.sh board-add-waiting --all                        # 所有�
 這不是錯誤。請專案的 owner 到「成員」頁把你加進專案，或請 `user_admin` 處理（§15）。如果管理員設了預設授權規則，之後新建立的專案會自動出現。
 
 - 之後每次登入，系統會更新你的顯示名稱與 Email。
+- 公司帳號**不會**自動對應到 Planka 帳號。要在 Planka 拖卡片、留 `/cc` 指令（§12），或在匯入時綁定既有看板（§18），請管理員先執行附錄 A 的 `link-planka-user`。只用 Command Center 網頁的人不需要。
 - 帳號在公司目錄被停用或刪除後，下次登入就會失敗；已經登入的裝置也會在系統定期重新確認時被登出。
 - `user_admin` 在「使用者」頁停用某個 AD 帳號後，即使公司密碼正確也無法登入。
 
@@ -1154,7 +1155,8 @@ Notion 區塊最上面一排是目前的狀態：「已設定」、「未設定�
 | 停用帳號 | `scripts/engine-admin.sh disable-user --username alice` |
 | 綁定 Planka 看板 | `scripts/engine-admin.sh bind-board --planka-board-id <看板 ID> --list-mapping '{"backlog":"…","ready":"…","running":"…","review":"…","done":"…"}'` |
 | 替既有看板加「等待處理」欄 | `scripts/engine-admin.sh board-add-waiting --project-id <ID> --create`，或 `--all` 一次處理全部（§12.4） |
-| 讓 Planka 使用者的拖曳和 `/cc` 留言算某個帳號的操作 | `scripts/engine-admin.sh link-planka-user --username alice --planka-identifier <Planka 帳號或 email>` |
+| 讓 Planka 使用者的拖曳和 `/cc` 留言算某個帳號的操作（本機帳號與公司帳號都要用這個指令，系統不會依 Email 自動對應） | `scripts/engine-admin.sh link-planka-user --username alice --planka-identifier <Planka 帳號或 email>`。一位 Planka 使用者只能對應一個帳號；已被別的帳號使用時指令會拒絕並告訴你是哪個帳號 |
+| 解除某個帳號的 Planka 對應 | `scripts/engine-admin.sh unlink-planka-user --username alice` |
 | 授權／撤權 | `grant --username … --project-id … --role owner\|operator\|viewer`、`revoke …` |
 | 給／收回全域角色（§15；第一位 `user_admin` 要用這個指令指定） | `scripts/engine-admin.sh grant --username alice --role user_admin`（可用 `fleet_admin`、`repo_admin`、`user_admin`、`project_creator`，不用給專案 ID）；收回用 `revoke --username alice --role user_admin` |
 | 註冊規劃 agent（§17） | `register-agent --unix-user … --provider claude\|codex --capability plan --token-out …`（只有 plan 能力時可以不給 `--project-id`） |

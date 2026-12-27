@@ -81,17 +81,9 @@ class FakeDb:
             return _Result([{"?column?": 1} for u in self.users if u["username"].lower() == p[0] and u["auth_source"] == "local"])
         if q.startswith("select id, username, auth_source, disabled from engine.users where external_id = %s for update"):
             return _Result([{k: u[k] for k in ("id", "username", "auth_source", "disabled")} for u in self.users if u["external_id"] == p[0]])
-        if q.startswith("select planka_user_id, disabled from engine.users where external_id = %s"):
-            assert "for update" not in q        # read before Planka is asked: no row lock is held across that request
-            return _Result([{k: u[k] for k in ("planka_user_id", "disabled")} for u in self.users if u["external_id"] == p[0]])
-        if q.startswith("update engine.users set planka_user_id = %s where id = %s and planka_user_id is null and not exists "
-                        "(select 1 from engine.users o where o.planka_user_id = %s)"):
-            assert p[0] == p[2]
-            u = self.by_id(p[1])
-            if u["planka_user_id"] is not None or any(o["planka_user_id"] == p[0] for o in self.users):
-                return _Result([], 0)
-            u["planka_user_id"] = p[0]
-            return _Result([], 1)
+        if q.startswith("select disabled from engine.users where external_id = %s"):
+            assert "for update" not in q
+            return _Result([{"disabled": u["disabled"]} for u in self.users if u["external_id"] == p[0]])
         if q.startswith("insert into engine.audit (actor, action, object, result, correlation_id)"):
             self.audit.append(tuple(p))
             return _Result([], 1)
@@ -139,9 +131,6 @@ def db(monkeypatch) -> FakeDb:
     from cc_engine.domain import ad_login
 
     database = FakeDb()
-    monkeypatch.setattr(ad_login, "_misses", ad_login.OrderedDict())
-    monkeypatch.setattr(ad_login, "monotonic", lambda: database.now.timestamp())
-    monkeypatch.delenv("CC_AD_PLANKA_RETRY_S", raising=False)
     monkeypatch.setenv("CC_ENGINE_DB_DSN", "postgresql://unused")
     monkeypatch.setattr(ad_login, "tx", lambda dsn: nullcontext(database), raising=False)
     return database
@@ -157,14 +146,10 @@ def settings(tmp_path):
     return make_settings(tmp_path)
 
 
-def no_planka(email: str) -> list[str]:
-    return []
-
-
-def login(db, settings, directory, username="alice", password=ALICE_PW, planka_ids=no_planka):
+def login(db, settings, directory, username="alice", password=ALICE_PW):
     from cc_engine.domain import ad_login
 
-    return ad_login.login(db, settings, username, password, connect=directory.connect, planka_ids=planka_ids)
+    return ad_login.login(db, settings, username, password, connect=directory.connect)
 
 
 # ---------------------------------------------------------------- D7-R7
@@ -491,158 +476,29 @@ def test_a_row_that_is_not_an_ad_account_is_never_returned_by_object_guid(db, se
     assert db.users[0]["username"] == "someone" and db.users[0]["last_login_at"] is None
 
 
-# ---------------------------------------------------------------- ADR-0023 §2.6: the Planka user with the same e-mail address
-class PlankaUsers:
-    def __init__(self, found=None, error: Exception | None = None) -> None:
-        self.found, self.error, self.asked = found or {}, error, []
+# ---------------------------------------------------------------- ADR-0023 §2.6 (owner decision 2026-12-27): AD login never links Planka
+def test_login_never_asks_planka_and_links_nothing(db, settings, directory, monkeypatch):  # ADR-0023 §2.6
+    """Which Planka user acts for an account is an administrator's statement (engine-admin link-planka-user), never something
+    derived from an e-mail address: whoever can edit an address in Planka would otherwise pick whose rights their card moves use."""
+    import inspect
 
-    def __call__(self, email: str) -> list[str]:
-        self.asked.append(email)
-        if self.error is not None:
-            raise self.error
-        return list(self.found.get(email.lower(), []))
-
-
-def test_first_login_binds_the_one_planka_user_with_the_same_email(db, settings, directory):  # ADR-0023 §2.6
-    planka = PlankaUsers({"alice@corp.example": ["1357"]})
-    row = login(db, settings, directory, planka_ids=planka)
-    assert row is not None and set(row) == USER_COLUMNS
-    assert db.by_id(row["id"])["planka_user_id"] == "1357" and planka.asked == ["alice@corp.example"]
-    assert db.audit == [("user:alice", "user.link_planka", f"user:{row['id']}", "ok", None)]
-
-
-def test_a_later_login_binds_a_user_who_was_not_bound_yet(db, settings, directory):  # ADR-0023 §2.6
-    row = login(db, settings, directory)
-    db.now += timedelta(hours=1)  # FIX-E4B #8: retry after the miss expires
-    assert db.by_id(row["id"])["planka_user_id"] is None
-    login(db, settings, directory, planka_ids=PlankaUsers({"alice@corp.example": ["1357"]}))
-    assert db.by_id(row["id"])["planka_user_id"] == "1357" and len(db.audit) == 1
-
-
-@pytest.mark.parametrize("found", [[], ["1357", "2468"]], ids=["none", "two"])
-def test_no_or_several_planka_users_with_that_email_bind_nothing(found, db, settings, directory):  # ADR-0023 §2.6
-    planka = PlankaUsers({"alice@corp.example": found})
-    row = login(db, settings, directory, planka_ids=planka)
-    assert row is not None and db.by_id(row["id"])["planka_user_id"] is None and db.audit == []
-    assert planka.asked == ["alice@corp.example"]
-
-
-def test_planka_identity_bound_to_another_account_is_not_taken(db, settings, directory):  # ADR-0023 §2.6
-    other = db.add_user("operator", planka_user_id="1357")
-    row = login(db, settings, directory, planka_ids=PlankaUsers({"alice@corp.example": ["1357"]}))
-    assert row is not None and db.by_id(row["id"])["planka_user_id"] is None and db.audit == []
-    assert db.by_id(other["id"])["planka_user_id"] == "1357"
-
-
-def test_existing_binding_is_never_replaced_and_planka_is_not_asked(db, settings, directory):  # ADR-0023 §2.6
-    row = login(db, settings, directory)
-    db.by_id(row["id"])["planka_user_id"] = "42"       # linked by hand (engine-admin link-planka-user)
-    planka = PlankaUsers({"alice@corp.example": ["1357"]})
-    assert login(db, settings, directory, planka_ids=planka) is not None
-    assert db.by_id(row["id"])["planka_user_id"] == "42" and planka.asked == [] and db.audit == []
-
-
-def test_without_an_email_planka_is_not_asked(db, settings, directory):  # ADR-0023 §2.6
-    del directory.entries[ALICE_DN]["mail"]
-    planka = PlankaUsers({"": ["1357"]})
-    row = login(db, settings, directory, planka_ids=planka)
-    assert row is not None and db.by_id(row["id"])["planka_user_id"] is None and planka.asked == []
-
-
-def _planka_errors() -> list[Exception]:
-    from cc_engine.adapters.planka.client import PlankaError
-
-    return [PlankaError(403, "/api/users"), PlankaError(500, "/api/users"), OSError("connection refused"), TimeoutError("timed out"),
-            ValueError("not JSON"), KeyError("items"), RuntimeError("anything else")]
-
-
-@pytest.mark.parametrize("index", range(7))
-def test_planka_trouble_never_fails_the_login(index, db, settings, directory, caplog):  # ADR-0023 §2.6
-    caplog.set_level(logging.DEBUG)
-    planka = PlankaUsers(error=_planka_errors()[index])
-    row = login(db, settings, directory, planka_ids=planka)
-    assert row is not None and row["username"] == "alice" and planka.asked == ["alice@corp.example"]
-    assert db.by_id(row["id"])["planka_user_id"] is None and db.audit == []
-    assert ALICE_PW not in " ".join(f"{r.getMessage()} {r.args!r}" for r in caplog.records)
-
-
-@pytest.mark.parametrize("case", ["wrong_password", "local_name", "disabled_here", "unknown", "auto_create_off"])
-def test_planka_is_only_asked_for_a_login_that_can_succeed(case, db, tmp_path, directory):  # ADR-0023 §2.6
-    s = make_settings(tmp_path, auto_create=case != "auto_create_off")
-    planka = PlankaUsers({"alice@corp.example": ["1357"]})
-    username, password = "alice", ALICE_PW
-    if case == "wrong_password":
-        password = WRONG_PW
-    elif case == "local_name":
-        db.add_user("alice")
-    elif case == "disabled_here":
-        db.add_user("alice", password_hash=None, auth_source="ad", external_id=str(ALICE_GUID), disabled=True)
-    elif case == "unknown":
-        username = "nobody"
-    assert login(db, s, directory, username=username, password=password, planka_ids=planka) is None
-    assert all(u["planka_user_id"] is None for u in db.users) and db.audit == []
-    assert planka.asked == []
-
-
-def test_planka_is_asked_before_any_row_is_locked(db, settings, directory):  # ADR-0023 §2.6 (db/conn.py: no network call inside a lock)
-    login(db, settings, directory)
-    db.now += timedelta(hours=1)  # FIX-E4B #8: retry after the miss expires
-    seen: list[int] = []
-
-    def planka(email: str) -> list[str]:
-        seen.append(sum(1 for q, _ in db.sql if "for update" in q))
-        return ["1357"]
-
-    before = sum(1 for q, _ in db.sql if "for update" in q)
-    login(db, settings, directory, planka_ids=planka)
-    assert seen == [before]
-
-
-class _FakePlanka:
-    made: list[_FakePlanka] = []
-    items: list[dict] = []
-
-    def __init__(self, base_url, *, api_key=None, bearer=None, timeout=10) -> None:
-        self.base_url, self.api_key, self.bearer, self.timeout, self.calls = base_url, api_key, bearer, timeout, []
-        _FakePlanka.made.append(self)
-
-    def req(self, method, path, data=None):
-        self.calls.append((method, path, data))
-        return {"items": _FakePlanka.items}
-
-
-def test_default_planka_lookup_uses_the_service_user(monkeypatch):  # ADR-0023 §2.6
     from cc_engine.domain import ad_login
 
-    _FakePlanka.made = []
-    _FakePlanka.items = [{"id": 1357, "email": "Alice@Corp.Example", "username": "al"}, {"id": 2468, "email": "bob@corp.example"},
-                         {"id": 3, "email": None}, {"id": 4}, {"id": 5, "email": "alice@corp.example.evil"}]
-    monkeypatch.setattr(ad_login, "Planka", _FakePlanka)
-    monkeypatch.setenv("CC_ENGINE_DB_DSN", "postgresql://unused")
     monkeypatch.setenv("CC_PLANKA_INTERNAL_URL", "http://planka:1337")
     monkeypatch.setenv("CC_PLANKA_SERVICE_API_KEY", "service-key-0001")
-    assert ad_login.planka_ids_by_email("alice@corp.example") == ["1357"]
-    assert ad_login.planka_ids_by_email("nobody@corp.example") == []
-    pk = _FakePlanka.made[0]
-    assert (pk.base_url, pk.api_key, pk.bearer) == ("http://planka:1337", "service-key-0001", None) and pk.timeout <= 5
-    assert pk.calls == [("GET", "/api/users", None)]                 # a read; nothing is written to Planka
-    monkeypatch.setenv("CC_PLANKA_SERVICE_API_KEY", "")
-    made = len(_FakePlanka.made)
-    assert ad_login.planka_ids_by_email("alice@corp.example") == [] and len(_FakePlanka.made) == made    # not configured: not asked
+    assert not hasattr(ad_login, "Planka") and not hasattr(ad_login, "planka_ids_by_email")     # the module cannot reach Planka
+    assert set(inspect.signature(ad_login.login).parameters) == {"conn", "settings", "username", "password", "connect"}
+    row = login(db, settings, directory)
+    assert row is not None and login(db, settings, directory)["id"] == row["id"]
+    assert db.by_id(row["id"])["planka_user_id"] is None and db.audit == []
+    assert not any("planka_user_id" in q for q, _ in db.sql)
 
 
-def test_default_planka_lookup_is_what_login_uses_and_its_failure_is_harmless(db, settings, directory, monkeypatch):  # ADR-0023 §2.6
-    from cc_engine.domain import ad_login
-
-    asked = []
-
-    def broken(email: str) -> list[str]:
-        asked.append(email)
-        raise OSError("planka is down")
-
-    monkeypatch.setattr(ad_login, "planka_ids_by_email", broken)
-    row = ad_login.login(db, settings, "alice", ALICE_PW, connect=directory.connect)      # the signature auth.login uses
-    assert row is not None and asked == ["alice@corp.example"] and db.by_id(row["id"])["planka_user_id"] is None
+def test_a_link_made_by_an_administrator_survives_logins(db, settings, directory):  # ADR-0023 §2.6
+    row = login(db, settings, directory)
+    db.by_id(row["id"])["planka_user_id"] = "42"       # engine-admin link-planka-user
+    assert login(db, settings, directory) is not None
+    assert db.by_id(row["id"])["planka_user_id"] == "42" and db.audit == []
 
 
 @pytest.mark.parametrize("failure", ["down", "truncated"])
@@ -683,23 +539,3 @@ def test_e4b_7_stale_due_read_loses_claim(db, settings, directory, monkeypatch):
     monkeypatch.setattr(db, "execute", raced)
     assert recheck(db, settings, directory, user)
     assert directory.binds == []
-
-
-@pytest.mark.parametrize(("value", "period"), [(None, 3600), ("15", 15), ("bad", 3600)])
-def test_e4b_8_retry_miss_after_period(db, settings, directory, monkeypatch, value, period):  # FIX-E4B #8
-    from cc_engine.domain import ad_login
-
-    now = 100
-    monkeypatch.setattr(ad_login, "monotonic", lambda: now, raising=False)
-    monkeypatch.delenv("CC_AD_PLANKA_RETRY_S", raising=False)
-    if value:
-        monkeypatch.setenv("CC_AD_PLANKA_RETRY_S", value)
-    planka = PlankaUsers()
-    row = login(db, settings, directory, planka_ids=planka)
-    planka.found["alice@corp.example"] = ["1357"]
-    now += period - 1
-    assert login(db, settings, directory, planka_ids=planka)["id"] == row["id"]
-    assert len(planka.asked) == 1 and db.audit == []
-    now += 1
-    login(db, settings, directory, planka_ids=planka)
-    assert len(planka.asked) == 2 and db.by_id(row["id"])["planka_user_id"] == "1357"
