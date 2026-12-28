@@ -1,0 +1,16 @@
+.notion { padding: 18px; margin-bottom: 16px; overflow-wrap: anywhere; white-space: normal; }
+.notion h3 { margin: 0 0 12px; }
+.notion fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
+.notion label, .notion .controls, .notion-doc { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.notion label { min-width: 0; margin: 8px 0; }
+.notion input, .notion select { min-width: 0; max-width: 100%; }
+.notion input[name=run] { width: 24em; }
+.notion select { font: inherit; padding: 7px; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 6px; }
+.notion [data-testid=notion-fake] { color: var(--card); background: var(--warn); font-size: inherit; }
+.notion [role=status] { margin-inline: 10px; color: var(--ok); }
+.notion-doc { contain: inline-size; white-space: normal; overflow-wrap: anywhere; font-size: 13px; margin-top: 6px; max-width: 28rem; }
+.notion-doc[data-state=failed], .notion [data-state=invalid] { color: var(--bad); }
+dialog.notion { margin: auto; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 10px; width: min(760px, 92vw); max-height: 85vh; }
+dialog.notion::backdrop { background: var(--ink); opacity: .45; }
+dialog.notion pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; background: var(--bg); }
+dialog.notion .controls { position: sticky; bottom: 0; background: var(--card); padding: 10px 0; justify-content: flex-end; }

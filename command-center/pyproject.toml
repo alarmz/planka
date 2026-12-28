@@ -25,6 +25,8 @@ engine = [  # Engine runtime (SPEC §2: FastAPI + Engine PostgreSQL + Alembic); 
     "sqlalchemy==2.0.59",
     "uvicorn==0.37.0",
     "httpx==0.29.0",   # ADR-0018: GitLab API client of the Git broker
+    "ldap3==2.9.1",    # ADR-0023: LDAPS search + bind (pure Python)
+    "cryptography==46.0.3",   # ADR-0025: AES-256-GCM for integration secrets
 ]
 
 [tool.uv]

@@ -65,8 +65,18 @@ Command Center 現在只有本機帳號（`engine.users`，scrypt）。Owner 用
 ### 2.6 Planka
 - Planka 只支援 OIDC 單一登入，不支援直接接 LDAP。要讓 Planka 也用 AD 帳號，需要一個 OIDC 提供者：
   (a) 公司已有的 Entra ID／ADFS；或 (b) 自架輕量 OIDC 橋接（例如 Dex，後端接同一台 LDAPS）。
-- 第一版：Planka 維持自己的帳號；AD 使用者登入 Command Center 後，以 Email 自動對應同 Email 的 Planka 使用者
-  （沿用 `link-planka-user` 的資料表），讓看板拖曳與卡片 `/cc` 指令能對到人。
+- 第一版：Planka 維持自己的帳號。AD 使用者登入 Command Center **不會**自動對應 Planka 使用者；由管理員執行
+  `engine-admin link-planka-user --username <帳號> --planka-identifier <Planka 帳號或 Email>` 指定，之後看板拖曳與卡片
+  `/cc` 指令才會算這個帳號的操作。（2026-12-27 修訂，見下。）
+- **2026-12-27 修訂（owner：「維持最小權限，改由管理員執行對應」）**：原文是「以 Email 自動對應同 Email 的 Planka 使用者」。
+  實作後發現兩件事：(1) Planka 不讓非管理員看到別人的 Email，Engine 的 service user（`projectOwner`）查不到，要自動對應就得
+  把 service user 升成 Planka 管理員；(2) Email 在 Planka 可以被修改，照 Email 對應等於讓能改 Planka Email 的人挑選自己的卡片
+  操作要算誰的權限。因此：
+  - 登入流程不再詢問 Planka，也不寫 `planka_user_id`；service user 維持 `projectOwner`。
+  - 對應只由 `link-planka-user` 建立、`unlink-planka-user` 解除，兩者都寫 audit（`user.link_planka`／`user.unlink_planka`）。
+  - 一位 Planka 使用者最多對應一個帳號：指令會拒絕已被別的帳號使用的 Planka 使用者，資料庫另有唯一索引
+    （migration 0029）擋住同時執行的情況。升級時若已有重複，migration 會停下並列出帳號，由管理員決定保留哪一個。
+  - 還沒對應的帳號可以正常使用 Command Center 網頁；只有「在 Planka 拖卡片／留 `/cc`」與「匯入時綁定既有看板」需要先對應。
 - (b) 橋接列為後續獨立項目，另案決定。
 
 ### 2.7 測試方式

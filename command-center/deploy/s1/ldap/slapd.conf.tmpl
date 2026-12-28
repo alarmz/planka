@@ -1,0 +1,25 @@
+# Test directory for ADR-0023 (D7-*). Rendered by entrypoint.sh on every container start; LDAPS only (see the -h option there).
+include /etc/ldap/schema/core.schema
+include /etc/ldap/schema/cosine.schema
+include /etc/ldap/schema/inetorgperson.schema
+include /opt/cc-ldap/ad.schema
+
+pidfile /run/cc-ldap/slapd.pid
+modulepath /usr/lib/ldap
+moduleload back_mdb
+
+TLSCertificateFile /run/cc-ldap/ldap.crt
+TLSCertificateKeyFile /run/cc-ldap/ldap.key
+TLSProtocolMin 3.3
+
+database mdb
+maxsize 67108864
+directory /var/lib/cc-ldap
+suffix "dc=cctest,dc=invalid"
+rootdn "cn=admin,dc=cctest,dc=invalid"
+rootpw @ADMIN_HASH@
+index objectClass,sAMAccountName eq
+
+# passwords are only ever compared by a bind; the query account reads everything else, a user reads only itself
+access to attrs=userPassword by anonymous auth by * none
+access to * by dn.exact="cn=svc-cc,ou=service,dc=cctest,dc=invalid" read by self read by anonymous auth by * none

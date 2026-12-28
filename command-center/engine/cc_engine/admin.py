@@ -19,7 +19,7 @@ from cc_engine import auth
 from cc_engine.adapters.planka.client import Planka, PlankaError, admin_login
 from cc_engine.db import migrate
 from cc_engine.db.conn import must, tx
-from cc_engine.domain import runner_gateway, service
+from cc_engine.domain import runner_gateway, service, users
 from cc_engine.scheduler.claim import token_hash
 
 UNIX_USERS = {f"{p}-{s}" for p in ("claude", "codex") for s in ("ai01", "ai02", "mis", "alarmchang")}  # contract Agent.unix_user
@@ -81,11 +81,15 @@ def cmd_ensure_user(a: argparse.Namespace) -> int:
         print(f"{a.password_env} missing or shorter than 12 chars", file=sys.stderr)
         return 2
     with tx(dsn()) as conn:
-        old = conn.execute("select id, password_hash from engine.users where username = %s for update", [a.username]).fetchone()
-        if old and auth.verify_password(pw, old["password_hash"]):  # unchanged: keep the hash and the sessions
+        old = conn.execute("select id, password_hash, auth_source from engine.users where username = %s for update", [a.username]).fetchone()
+        if old and old["auth_source"] != "local":
+            print("AD account", file=sys.stderr)
+            return 2
+        if old and old["password_hash"] and auth.verify_password(pw, old["password_hash"]):  # unchanged: keep the hash and the sessions
             return out({"user_id": str(old["id"])})
         r = conn.execute("""insert into engine.users (username, password_hash) values (%s, %s)
-                            on conflict (username) do update set password_hash = excluded.password_hash returning id""",
+                            on conflict (username) do update set password_hash = excluded.password_hash,
+                            must_change_password=false, version=users.version+1 where users.auth_source='local' returning id""",
                          [a.username, auth.hash_password(pw)]).fetchone()
         r = must(r)
         # SPEC §11: a new password ends every session opened with the old one (internal review S5)
@@ -105,37 +109,73 @@ def cmd_disable_user(a: argparse.Namespace) -> int:
 
 
 def cmd_link_planka_user(a: argparse.Namespace) -> int:
-    """Bind a Command Center user to the Planka user who acts for them on boards (ADR-0010 §3 step 4)."""
+    """State which Planka user acts for a Command Center user on boards (ADR-0010 §3 step 4). This command is the only way
+    an account gets one (ADR-0023 §2.6): nothing is derived from an e-mail address. One Planka user acts for one account."""
     pk = planka_admin()
-    users = pk.req("GET", "/api/users")["items"]
-    pu = next((u for u in users if a.planka_identifier in (u.get("email"), u.get("username"))), None)
-    if pu is None:
+    found = [u for u in pk.req("GET", "/api/users")["items"] if a.planka_identifier in (u.get("email"), u.get("username"))]
+    if not found:
         print("no such Planka user", file=sys.stderr)
         return 2
-    with tx(dsn()) as conn:
-        r = conn.execute("update engine.users set planka_user_id = %s where username = %s returning id", [str(pu["id"]), a.username]).fetchone()
-    if r is None:
-        print("no such Command Center user", file=sys.stderr)
+    if len(found) > 1:
+        print("more than one Planka user has that e-mail address or user name; use one that names only the user you mean", file=sys.stderr)
         return 2
-    return out({"user_id": str(r["id"]), "planka_user_id": str(pu["id"])})
+    planka_id = str(found[0]["id"])
+    with tx(dsn()) as conn:
+        me = conn.execute("select id, planka_user_id from engine.users where username = %s for update", [a.username]).fetchone()
+        if me is None:
+            print("no such Command Center user", file=sys.stderr)
+            return 2
+        holder = conn.execute("select username from engine.users where planka_user_id = %s and id <> %s", [planka_id, me["id"]]).fetchone()
+        if holder is not None:
+            print(f"that Planka user already acts for {holder['username']}; run unlink-planka-user --username {holder['username']} first",
+                  file=sys.stderr)
+            return 2
+        if me["planka_user_id"] != planka_id:
+            conn.execute("update engine.users set planka_user_id = %s where id = %s", [planka_id, me["id"]])
+            service.audit(conn, "admin", "user.link_planka", f"user:{me['id']}", planka_id, None)
+    return out({"user_id": str(me["id"]), "planka_user_id": planka_id})
+
+
+def cmd_unlink_planka_user(a: argparse.Namespace) -> int:
+    """Take the Planka user away from an account: card moves and `/cc` comments of that Planka user act for nobody."""
+    with tx(dsn()) as conn:
+        me = conn.execute("select id, planka_user_id from engine.users where username = %s for update", [a.username]).fetchone()
+        if me is None:
+            print("no such Command Center user", file=sys.stderr)
+            return 2
+        if me["planka_user_id"] is not None:
+            conn.execute("update engine.users set planka_user_id = %s where id = %s", [None, me["id"]])
+            service.audit(conn, "admin", "user.unlink_planka", f"user:{me['id']}", str(me["planka_user_id"]), None)
+    return out({"user_id": str(me["id"]), "planka_user_id": None})
 
 
 def cmd_bootstrap_planka(a: argparse.Namespace) -> int:
-    """Service user (boardUser) + its API key (into the env file) + the webhook pointing at the Engine."""
+    """Service user (projectOwner) + its API key (into the env file) + the webhook pointing at the Engine.
+
+    projectOwner, not boardUser: the Engine creates the private project an owner approved (ADR-0022 §2.2 A-3) or an import
+    asked for (ADR-0024 §2.1 step 3). In Planka that role creates and manages its own projects only; it is not an
+    administrator and does not see other people's private projects."""
     pk = planka_admin()
     users = pk.req("GET", "/api/users")["items"]
     svc = next((u for u in users if u["username"] == SERVICE_USERNAME), None)
     if svc is None:
         svc = pk.req("POST", "/api/users", {"email": f"{SERVICE_USERNAME}@cc-test.invalid", "password": secrets.token_urlsafe(24) + "Aa1!",
-                                            "name": "Command Center Engine", "username": SERVICE_USERNAME, "role": "boardUser"})["item"]
+                                            "name": "Command Center Engine", "username": SERVICE_USERNAME, "role": "projectOwner"})["item"]
+    elif svc.get("role") == "boardUser":   # a stack bootstrapped before phase 2
+        svc = pk.req("PATCH", f"/api/users/{svc['id']}", {"role": "projectOwner"})["item"]
     stored = os.environ.get("CC_PLANKA_SERVICE_API_KEY")
     if stored and not a.rotate:
         try:  # the env file outlives the volumes (PURGE=1): a key this Planka never issued must be replaced, not kept
-            Planka(planka_url(), api_key=stored).me()
+            holder = Planka(planka_url(), api_key=stored).me()
         except PlankaError as e:
             if e.status not in (401, 403):
                 raise
             stored = None
+        else:
+            # ...and so must a key Planka accepts for somebody else: the Engine would act as that user (an administrator,
+            # say) while every record names the service user.
+            if str(holder.get("id")) != str(svc["id"]):
+                stored = None
     if not stored or a.rotate:
         key = pk.req("POST", f"/api/users/{svc['id']}/api-key")["included"]["apiKey"]
         set_env_key("CC_PLANKA_SERVICE_API_KEY", key)
@@ -179,6 +219,7 @@ def cmd_bind_board(a: argparse.Namespace) -> int:
         p = conn.execute("insert into engine.projects (name, planka_project_id) values (%s, %s) returning id",
                          [board["item"]["name"], board["item"]["projectId"]]).fetchone()
         p = must(p)
+        users.apply_default_grants(conn, p["id"])
         b = conn.execute("insert into engine.board_bindings (project_id, board_id, list_mapping) values (%s, %s, %s) returning id",
                          [p["id"], a.planka_board_id, json.dumps(mapping)]).fetchone()
         b = must(b)
@@ -271,6 +312,9 @@ def cmd_board_add_waiting(a: argparse.Namespace) -> int:
 
 
 def cmd_register_agent(a: argparse.Namespace) -> int:
+    if not a.project_id and set(a.capability) != {"plan"}:
+        print("--project-id required unless registering a plan-only agent", file=sys.stderr)
+        return 2
     if a.unix_user not in UNIX_USERS:
         print(f"unix user must be one of the eight agent accounts: {sorted(UNIX_USERS)}", file=sys.stderr)
         return 2
@@ -306,19 +350,28 @@ def cmd_agent_state(a: argparse.Namespace) -> int:
     return out({"agent_id": a.agent_id, "state": a.state})
 
 
-def cmd_grant(a: argparse.Namespace) -> int:
-    if a.role in ("fleet_admin", "repo_admin"):  # global roles (ADR-0011 §4, ADR-0019 §2.3): no project
-        if a.project_id:
-            print(f"{a.role} is global: omit --project-id", file=sys.stderr)
-            return 2
+def _global_role(a: argparse.Namespace, add: bool) -> int:
+    from cc_engine.domain.errors import ApiError
+
+    if a.project_id:
+        print(f"{a.role} is global: omit --project-id", file=sys.stderr)
+        return 2
+    try:
         with tx(dsn()) as conn:
-            u = conn.execute("select id from engine.users where username = %s", [a.username]).fetchone()
+            u = conn.execute("select id from engine.users where username=%s for update", [a.username]).fetchone()
             if not u:
                 print("unknown user", file=sys.stderr)
                 return 2
-            conn.execute("insert into engine.user_roles (user_id, role) values (%s, %s) on conflict do nothing", [u["id"], a.role])
-            service.audit(conn, "admin", "role.grant", f"user:{a.username}", a.role, None)
-        return out({"granted": True})
+            changed = users.change_role(conn, u["id"], a.role, add, "admin", None)
+    except ApiError as exc:
+        print(exc.message, file=sys.stderr)
+        return 2
+    return out({"granted": True} if add else {"revoked": int(changed)})
+
+
+def cmd_grant(a: argparse.Namespace) -> int:
+    if a.role in users.GLOBAL_ROLES:
+        return _global_role(a, True)
     if not a.project_id:
         print("--project-id is required for project roles", file=sys.stderr)
         return 2
@@ -335,7 +388,11 @@ def cmd_grant(a: argparse.Namespace) -> int:
 
 
 def cmd_revoke(a: argparse.Namespace) -> int:
-    """Remove a user's project grant (ADR-0012 §1). Open event streams notice within one grant re-check (2 s)."""
+    if a.role:
+        return _global_role(a, False)
+    if not a.project_id:
+        print("provide --project-id or --role", file=sys.stderr)
+        return 2
     with tx(dsn()) as conn:
         u = conn.execute("select id from engine.users where username = %s", [a.username]).fetchone()
         if not u:
@@ -509,6 +566,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--username", required=True)
     s.add_argument("--planka-identifier", required=True, help="Planka email or username")
     s.set_defaults(fn=cmd_link_planka_user)
+    s = sub.add_parser("unlink-planka-user")
+    s.add_argument("--username", required=True)
+    s.set_defaults(fn=cmd_unlink_planka_user)
     s = sub.add_parser("bind-board")
     s.add_argument("--planka-board-id", required=True)
     s.add_argument("--list-mapping", required=True)
@@ -525,7 +585,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--unix-user", required=True)
     s.add_argument("--provider", required=True, choices=("claude", "codex"))
     s.add_argument("--capability", required=True, action="append")
-    s.add_argument("--project-id", required=True, action="append", help="allowed project (repeatable); no project = no work")
+    s.add_argument("--project-id", default=[], action="append", help="allowed project (repeatable); optional for plan-only agents")
     s.add_argument("--token-out", required=True)
     s.set_defaults(fn=cmd_register_agent)
     s = sub.add_parser("agent-state")
@@ -535,11 +595,12 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("grant")
     s.add_argument("--username", required=True)
     s.add_argument("--project-id")
-    s.add_argument("--role", required=True, choices=("owner", "operator", "viewer", "fleet_admin", "repo_admin"))
+    s.add_argument("--role", required=True, choices=("owner", "operator", "viewer", *users.GLOBAL_ROLES))
     s.set_defaults(fn=cmd_grant)
     s = sub.add_parser("revoke")
     s.add_argument("--username", required=True)
-    s.add_argument("--project-id", required=True)
+    s.add_argument("--project-id")
+    s.add_argument("--role", choices=users.GLOBAL_ROLES)
     s.set_defaults(fn=cmd_revoke)
     s = sub.add_parser("events-horizon")
     s.add_argument("--advance", action="store_true")

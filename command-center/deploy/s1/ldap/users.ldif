@@ -1,0 +1,87 @@
+# Synthetic accounts of the test directory (ADR-0023 §2.7). No real person, no real password: @USER_HASH@ / @BIND_HASH@ are
+# replaced at container start with hashes of the random passwords scripts/ldap-up.sh generated.
+# objectGUID is 16 bytes (base64): alice 0x11.., bob 0x22.., carol 0x33.., dora 0x44.., erin 0x55..
+dn: dc=cctest,dc=invalid
+objectClass: top
+objectClass: dcObject
+objectClass: organization
+dc: cctest
+o: CC test directory
+
+dn: ou=people,dc=cctest,dc=invalid
+objectClass: organizationalUnit
+ou: people
+
+dn: ou=service,dc=cctest,dc=invalid
+objectClass: organizationalUnit
+ou: service
+
+# the query account (CC_AD_BIND_DN); outside ou=people, so it can never log in to the Command Center itself
+dn: cn=svc-cc,ou=service,dc=cctest,dc=invalid
+objectClass: organizationalRole
+objectClass: simpleSecurityObject
+cn: svc-cc
+userPassword: @BIND_HASH@
+
+dn: cn=alice,ou=people,dc=cctest,dc=invalid
+objectClass: inetOrgPerson
+objectClass: user
+cn: alice
+sAMAccountName: alice
+givenName: Alice
+sn: Liddell
+mail: alice@cctest.invalid
+userAccountControl: 512
+objectGUID:: EREREREREREREREREREREQ==
+userPassword: @USER_HASH@
+
+dn: cn=bob,ou=people,dc=cctest,dc=invalid
+objectClass: inetOrgPerson
+objectClass: user
+cn: bob
+sAMAccountName: bob
+givenName: Bob
+sn: Builder
+mail: bob@cctest.invalid
+userAccountControl: 512
+objectGUID:: IiIiIiIiIiIiIiIiIiIiIg==
+userPassword: @USER_HASH@
+
+# carol: a local Command Center account of the same name is created by the test (D7-005: the local account wins)
+dn: cn=carol,ou=people,dc=cctest,dc=invalid
+objectClass: inetOrgPerson
+objectClass: user
+cn: carol
+sAMAccountName: carol
+givenName: Carol
+sn: Danvers
+mail: carol@cctest.invalid
+userAccountControl: 512
+objectGUID:: MzMzMzMzMzMzMzMzMzMzMw==
+userPassword: @USER_HASH@
+
+# dora: disabled in the directory from the start (userAccountControl 514 = 512 + ACCOUNTDISABLE); her password is correct
+dn: cn=dora,ou=people,dc=cctest,dc=invalid
+objectClass: inetOrgPerson
+objectClass: user
+cn: dora
+sAMAccountName: dora
+givenName: Dora
+sn: Disabled
+mail: dora@cctest.invalid
+userAccountControl: 514
+objectGUID:: RERERERERERERERERERERA==
+userPassword: @USER_HASH@
+
+# erin: renamed and disabled by tests through scripts/ldap-up.sh (D7-004, D7-005)
+dn: cn=erin,ou=people,dc=cctest,dc=invalid
+objectClass: inetOrgPerson
+objectClass: user
+cn: erin
+sAMAccountName: erin
+givenName: Erin
+sn: Renamed
+mail: erin@cctest.invalid
+userAccountControl: 512
+objectGUID:: VVVVVVVVVVVVVVVVVVVVVQ==
+userPassword: @USER_HASH@

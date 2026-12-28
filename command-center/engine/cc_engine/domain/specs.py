@@ -94,6 +94,7 @@ def spec_json(s: dict[str, Any]) -> dict[str, Any]:
 
 def revision_json(r: dict[str, Any]) -> dict[str, Any]:
     return {"id": str(r["id"]), "spec_id": str(r["spec_id"]), "project_id": str(r["project_id"]), "revision": r["revision"],
+            "author_kind": r.get("author_kind", "user"), "author_agent_id": str(r["author_agent_id"]) if r.get("author_agent_id") else None,
             "content_markdown": r["content_markdown"], "attachment_ids": [str(x) for x in r["attachment_ids"]], "proposal": r["proposal"],
             "proposal_digest": r["proposal_digest"], "content_digest": r["content_digest"], "status": r["status"],
             "approval_id": str(r["approval_id"]) if r["approval_id"] else None, "version": r["version"],
@@ -145,7 +146,8 @@ def create_spec(conn: Conn, user: dict[str, Any], project_id: Any, title: str, c
     return spec_json(s)
 
 
-def create_revision(conn: Conn, user: dict[str, Any], spec_id: Any, body: dict[str, Any], cid: str) -> dict[str, Any]:
+def create_revision(conn: Conn, user: dict[str, Any], spec_id: Any, body: dict[str, Any], cid: str, *,
+                    author_agent_id: Any = None) -> dict[str, Any]:
     s = spec_for(conn, user, spec_id, "operator", lock=True)
     proposal = body.get("proposal") or {"tasks": []}
     errs = proposal_shape_errors(proposal)
@@ -155,11 +157,14 @@ def create_revision(conn: Conn, user: dict[str, Any], spec_id: Any, body: dict[s
     shas = _attachment_shas(conn, s["project_id"], ids, allow_secret=False)
     n = must(conn.execute("select coalesce(max(revision), 0) + 1 n from engine.spec_revisions where spec_id = %s", [spec_id]).fetchone())["n"]
     r = must(conn.execute("""insert into engine.spec_revisions (spec_id, project_id, revision, content_markdown, attachment_ids, proposal,
-                             proposal_digest, content_digest, created_by) values (%s,%s,%s,%s,%s,%s,%s,%s,%s) returning *""",
+                             proposal_digest, content_digest, created_by, author_kind, author_agent_id)
+                             values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning *""",
                           [spec_id, s["project_id"], n, body["content_markdown"], ids, Jsonb(proposal), proposal_digest(proposal),
-                           content_digest(body["content_markdown"], shas, proposal), user["id"]]).fetchone())
+                           content_digest(body["content_markdown"], shas, proposal), None if author_agent_id else user["id"],
+                           "agent" if author_agent_id else "user", author_agent_id]).fetchone())
     service.emit(conn, s["project_id"], r["id"], 1, "spec.revision_created", {"spec_id": str(spec_id), "revision": n}, cid)
-    service.audit(conn, f"user:{user['username']}", "spec.revision", f"spec_revision:{r['id']}", f"revision {n}", cid)
+    actor = f"runner:{author_agent_id}" if author_agent_id else f"user:{user['username']}"
+    service.audit(conn, actor, "spec.revision", f"spec_revision:{r['id']}", f"revision {n}", cid)
     return revision_json(r)
 
 

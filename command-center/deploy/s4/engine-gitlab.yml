@@ -15,11 +15,6 @@ services:
       - CC_GITLAB_PROJECT_ID=${CC_GITLAB_PROJECT_ID:?run scripts/gitlab-up.sh}
       - CC_GITLAB_PROJECT_PATH=cc-sandbox/app
       - CC_GITLAB_ALLOWED_HOSTS=gitlab.ccs4.test
-      - CC_SECRETS_DIR=/run/cc/secrets
-    group_add:
-      - "${CC_HOST_GID:?set by scripts/lib.sh}"
-    volumes:
-      - ${CC_SECRETS_HOST_DIR:?set by scripts/lib.sh}:/run/cc/secrets:ro
 
 networks:
   sandbox:

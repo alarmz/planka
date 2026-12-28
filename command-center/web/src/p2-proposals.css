@@ -1,0 +1,28 @@
+/* W3 (ADR-0022): proposals, "請 AI 起草", the AI author mark. Colours come from styles.css variables only. */
+[data-testid=proposal-page] > .card, [data-testid=proposals-page] > .card { margin-bottom: 16px; }
+[data-testid=proposal-page] h3, .p2-form h3 { margin: 0 0 8px; }
+[data-testid=proposal-page] h3:not(:first-child) { margin-top: 16px; }
+.p2-proposals td.wrap, .p2-tasks td.wrap { overflow-wrap: anywhere; }
+.p2-proposals td.wrap { min-width: 240px; }
+.p2-form { display: flex; flex-direction: column; gap: 12px; max-width: 760px; }
+.p2-form select, .p2-form input:not([type=checkbox]):not([type=radio]) { max-width: 100%; }
+.p2-fieldset { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; margin: 0; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.p2-fieldset legend { font-weight: 600; font-size: 13px; padding: 0 4px; }
+label.p2-check { flex-direction: row; align-items: center; gap: 8px; font-weight: 400; }
+.p2-files { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.p2-files li { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; overflow-wrap: anywhere; }
+.p2-idea { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 8px; }
+.p2-question { font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+.p2-question .pill { margin-left: 8px; font-weight: 400; }
+.p2-draft { border: 1px solid var(--line); border-radius: 6px; padding: 4px 14px; max-height: 480px; overflow: auto; overflow-wrap: anywhere; }
+.p2-answers { padding-left: 20px; margin: 0; display: flex; flex-direction: column; gap: 8px; overflow-wrap: anywhere; }
+.p2-confirm { border-color: var(--warn); max-width: 760px; }
+.p2-confirm label { margin-bottom: 10px; }
+.banner.p2-info { background: var(--bg); color: var(--ink); border: 1px solid var(--line); }
+.banner.p2-warn { background: var(--bg); color: var(--warn); border: 1px solid var(--warn); }
+.pill.p2-ai-mark { margin-left: 6px; color: var(--accent); border: 1px solid var(--accent); background: var(--card); cursor: help; }
+.pill.p2-ai-mark:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.p2-notes { list-style: none; padding: 8px 12px; margin: 0; display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
+.p2-line { display: block; margin-top: 6px; }
+.p2-ai-draft { margin: 0 0 12px; }
+.p2-ai-draft .banner { margin: 0 0 12px; }

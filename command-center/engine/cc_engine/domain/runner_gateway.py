@@ -12,7 +12,7 @@ from typing import Any
 from psycopg.types.json import Jsonb
 
 from cc_engine.db.conn import Conn, must
-from cc_engine.domain import fleet, gitflow, gitlab_flow, guidance, pipeline, questions, service
+from cc_engine.domain import fleet, gitflow, gitlab_flow, guidance, pipeline, planning, questions, service
 from cc_engine.domain.errors import ApiError, conflict, not_found
 from cc_engine.scheduler import claim
 
@@ -59,9 +59,22 @@ def runner_claim(conn: Conn, agent: dict[str, Any], cid: str) -> dict[str, Any] 
             claim.wait_reasons(conn, project_ids=pids)
             return None
         c = got[0]
+    att = must(conn.execute("select * from engine.attempts where id = %s", [c["attempt_id"]]).fetchone())
+    if att["stage_kind"] == "plan":
+        p = planning.get(conn, att["proposal_id"])
+        fields: dict[str, Any] = {"allowed_repo": gitflow.NO_REPO}
+        if p["project_id"]:
+            # Reuse main snapshot reads only. Never call the candidate or push path.
+            subject = {"project_id": p["project_id"]}
+            pinned = gitflow.pin_attempt(conn, {**att, "stage_kind": "dev"}, subject)
+            fields = gitflow.envelope_fields(conn, pinned, subject)
+        return {**{k: c[k] for k in ("attempt_id", "epoch", "fencing_token", "expires_at")},
+                "envelope": {"stage_kind": "plan", "proposal_id": str(p["id"]), "capabilities": ["plan"],
+                             "allowed_repo": fields["allowed_repo"], "base_sha": fields.get("base_sha"), "workspace": "read-only",
+                             "deadlines": {"ack_s": claim.ACK_TIMEOUT_S, "heartbeat_s": HEARTBEAT_S, "lease_s": LEASE_S,
+                                           "inactivity_s": 600, "total_s": 5400}, "budget": {"max_attempts": 3}}}
     t = conn.execute("select * from engine.tasks where id = %s", [c["task_id"]]).fetchone()
     t = must(t)
-    att = must(conn.execute("select * from engine.attempts where id = %s", [c["attempt_id"]]).fetchone())
     att = gitflow.pin_attempt(conn, att, t)  # ADR-0013 §1: dev works from main, review/validation from the exact candidate
     c["stage_kind"] = att["stage_kind"]
     work = envelope(c, t, agent, gitflow.envelope_fields(conn, att, t))
@@ -78,6 +91,12 @@ def source(conn: Conn, agent: dict[str, Any], attempt_id: Any, body: dict[str, A
     att = f["attempt"]
     if att["state"] not in ("leased", "running"):
         raise conflict("version_conflict", "attempt is not live", attempt_state=att["state"])
+    if att["stage_kind"] == "plan":
+        p = planning.get(conn, att["proposal_id"])
+        if not p["project_id"] or not att["base_sha"]:
+            raise conflict("no_repository", "no planning snapshot")
+        _extend(conn, f["lease"]["id"])
+        return gitflow.source(conn, {**att, "stage_kind": "dev"}, {"project_id": p["project_id"]})
     t = must(conn.execute("select * from engine.tasks where id = %s", [att["task_id"]]).fetchone())
     _extend(conn, f["lease"]["id"])
     return gitflow.source(conn, att, t)
@@ -91,6 +110,20 @@ def instructions(conn: Conn, agent: dict[str, Any], attempt_id: Any, body: dict[
     att = f["attempt"]
     if att["state"] not in ("leased", "running"):
         raise conflict("version_conflict", "attempt is not live", attempt_state=att["state"])
+    if att["stage_kind"] == "plan":
+        _extend(conn, f["lease"]["id"])
+        proposal = planning.get(conn, att["proposal_id"], True)
+        if proposal["status"] == "rejected":
+            reason = "cancel"
+        else:
+            try:
+                return planning.instructions(conn, proposal)
+            except ApiError as exc:
+                reason = exc.code
+                planning.record_failure(conn, proposal, att, reason, terminal=True)
+        # Return a fenced terminal response so the transaction commits the failure.
+        planning.finish_attempt(conn, att, {"exit_code": 1}, reason, str(attempt_id))
+        return {"stage_kind": "plan", "failure_class": reason}
     t = must(conn.execute("select * from engine.tasks where id = %s", [att["task_id"]]).fetchone())
     project = must(conn.execute("select name from engine.projects where id = %s", [t["project_id"]]).fetchone())
     spec = None
@@ -167,10 +200,15 @@ def events(conn: Conn, agent: dict[str, Any], attempt_id: Any, evs: list[dict[st
         if nxt == 0 and e["kind"] != "started":
             raise ApiError(422, "validation_failed", "first event of an attempt must be `started` (the ACK)")
         data = e.get("data") or {}
+        if att["stage_kind"] == "plan":
+            if e["kind"] not in ("started", "progress", "question", "finished") or planning.unsafe(e):
+                raise ApiError(422, "validation_failed", "unsafe planning event")
+        if e["kind"] == "proposal":
+            planning.initiative(conn, att, data, cid)
         if e["kind"] == "question":
             errors = questions.validate_payload(data)
-            if att["stage_kind"] != "dev" or att["state"] != "running":
-                errors.append("only a running dev attempt may ask a question")
+            if att["stage_kind"] not in ("dev", "plan") or att["state"] != "running":
+                errors.append("only a running dev or plan attempt may ask a question")
             if conn.execute("""select 1 from engine.attempt_events where attempt_id = %s
                                and kind in ('question', 'finished') limit 1""", [attempt_id]).fetchone():
                 errors.append("an attempt may submit one question before its finished event")
@@ -186,12 +224,13 @@ def events(conn: Conn, agent: dict[str, Any], attempt_id: Any, evs: list[dict[st
             conn.execute("update engine.attempts set state = 'running', started_at = engine.now(), progress_at = engine.now() where id = %s",
                          [attempt_id])
             att["state"] = "running"
-            t = service.lock_task(conn, att["task_id"])
-            # review/validation: the task is already REVIEWING/VALIDATING since the lease. A cancel that came before the ACK
-            # keeps CANCEL_REQUESTED: the runner learns it from `control` and confirms the stop (review E2)
-            if att["stage_kind"] == "dev" and t["state"] == "LEASED":
-                service.transition(conn, t, "RUNNING", f"runner:{agent['id']}", cid)
-            service.emit(conn, t["project_id"], attempt_id, 2, "attempt.started", {"task_id": str(t["id"]), "stage_kind": att["stage_kind"]}, cid)
+            if att["stage_kind"] != "plan":
+                t = service.lock_task(conn, att["task_id"])
+                # review/validation: the task is already REVIEWING/VALIDATING since the lease. A cancel that came before the ACK
+                # keeps CANCEL_REQUESTED: the runner learns it from `control` and confirms the stop (review E2)
+                if att["stage_kind"] == "dev" and t["state"] == "LEASED":
+                    service.transition(conn, t, "RUNNING", f"runner:{agent['id']}", cid)
+                service.emit(conn, t["project_id"], attempt_id, 2, "attempt.started", {"task_id": str(t["id"]), "stage_kind": att["stage_kind"]}, cid)
         elif e["kind"] not in ("finished",):
             conn.execute("update engine.attempts set progress_at = engine.now() where id = %s", [attempt_id])
         nxt += 1
@@ -239,6 +278,10 @@ def finish(conn: Conn, agent: dict[str, Any], attempt_id: Any, key: str, body: d
                       Jsonb({"exit_code": exit_code, **({"tree_clear": tree_clear} if tree_clear is not None else {})})])
     elif int((last["data"] or {}).get("exit_code", -999)) != exit_code:
         raise conflict("version_conflict", "finish exit_code differs from the recorded finished event")
+    if att["stage_kind"] == "plan":
+        result = planning.complete(conn, att, body, cid)
+        service.remember(conn, scope, key, digest, 200, result)
+        return result
     stop = att["stop_reason"]
     question = None
     fclass: str | None
@@ -330,6 +373,13 @@ def recovery_report(conn: Conn, agent: dict[str, Any], attempt_id: Any, key: str
         raise conflict("version_conflict", "attempt is not waiting for a recovery report", attempt_state=att["state"])
     clear = bool(body["stopped"]) and bool(body["tree_clear"])
     actor = f"runner:{agent['id']}"
+    if att["stage_kind"] == "plan":
+        conn.execute("update engine.attempts set recovery_reported_at=engine.now() where id=%s", [attempt_id])
+        fleet.resolve_key(conn, f"planning-recovery:{attempt_id}", actor, "recovery reported")
+        result = planning.complete(conn, att, {"exit_code": 1, "tree_clear": clear}, cid)
+        result["tree_clear"] = clear
+        service.remember(conn, scope, key, digest, 200, result)
+        return result
     t = service.lock_task(conn, att["task_id"])
     canceled = att["stop_reason"] == "cancel"
     new_state = "canceled" if canceled and clear else ("failed" if clear else "recovery_pending")
@@ -365,6 +415,12 @@ def expire_leases(conn: Conn, cid: str | None = None) -> int:
     for r in rows:
         conn.execute("update engine.leases set released_at = clock_timestamp() where id = %s", [r["lease_id"]])
         conn.execute("update engine.attempts set state = 'recovery_pending', failure_class = 'lease_lost' where id = %s", [r["attempt_id"]])
+        if r["task_id"] is None:
+            fleet.raise_attention(conn, f"planning-recovery:{r['attempt_id']}", "warning",
+                                  "Planning lease expired, waiting for recovery report",
+                                  agent_id=r["agent_id"], attempt_id=r["attempt_id"])
+            service.audit(conn, "engine:lease-sweeper", "planning.lease_lost", f"attempt:{r['attempt_id']}", "recovery_pending", cid)
+            continue
         t = service.lock_task(conn, r["task_id"])
         if t["state"] in ("LEASED", "RUNNING", "REVIEWING", "VALIDATING"):
             service.transition(conn, t, "RECOVERY_PENDING", "engine:lease-sweeper", cid, "lease_lost")
@@ -387,6 +443,11 @@ def watchdog(conn: Conn, cid: str | None = None) -> int:
                              and (a.started_at < engine.now() - make_interval(secs => t.total_s)
                                   or a.progress_at < engine.now() - make_interval(secs => t.inactivity_s))
                            returning a.id, a.stop_reason""").fetchall()
+    rows.extend(conn.execute("""update engine.attempts set stop_reason=case when started_at < engine.now()-interval '5400 seconds'
+                                then 'deadline_exceeded' else 'no_progress' end
+                                where stage_kind='plan' and state='running' and stop_reason is null
+                                and (started_at < engine.now()-interval '5400 seconds' or progress_at < engine.now()-interval '600 seconds')
+                                returning id,stop_reason""").fetchall())
     for r in rows:
         service.audit(conn, "engine:watchdog", "attempt.stop_requested", f"attempt:{r['id']}", r["stop_reason"], cid)
     return len(rows)

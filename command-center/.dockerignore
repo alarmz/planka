@@ -4,4 +4,5 @@
 !web/dist/**
 !deploy/s1/engine/requirements.txt
 !tests/fixtures/spec_conversation/*.json
+!docs/adr/ADR-*.md
 **/__pycache__
